@@ -116,8 +116,12 @@ describe('buildProjectRunMetrics', () => {
     expect(m.totals.tokens.input).toBe(600);
     expect(m.totals.tokens.cacheRead).toBe(240);
     expect(m.totals.totalTokens).toBe(660);
-    expect(m.perCompletedTask?.totalTokens).toBe((220 + 330) / 2);
-    expect(m.perCompletedTask?.durationMs).toBe((4000 + 1000) / 2);
+    expect(m.totals.budgetTokens).toBe(76 + 330 + 38);
+    expect(m.perCompletedTask).toEqual({
+      totalTokens: (220 + 330) / 2,
+      budgetTokens: (76 + 330) / 2,
+      durationMs: (4000 + 1000) / 2,
+    });
   });
 
   it('applies the period cutoff, and all time keeps everything', async () => {
@@ -153,11 +157,11 @@ describe('buildProjectRunMetrics', () => {
     expect(m.qa).toEqual({ tasksWithQa: 2, totalIterations: 3, averageIterations: 1.5 });
   });
 
-  it('counts failed-before-work tasks with or without metrics, not as excluded', async () => {
+  it('counts tasks in error status with or without metrics, not as excluded', async () => {
     writeMetrics('f1', [session()]);
     const m = await build([task('f1', 'error'), task('f2', 'error'), task('q', 'queue'), task('b', 'backlog')]);
-    expect(m.failedBeforeWork.count).toBe(2);
-    expect(m.failedBeforeWork.tasks?.map((t) => t.specId)).toEqual(['f1', 'f2']);
+    expect(m.errorTasks.count).toBe(2);
+    expect(m.errorTasks.tasks?.map((t) => t.specId)).toEqual(['f1', 'f2']);
     expect(m.excluded).toEqual({ missing: 0, corrupt: 0 });
     expect(m.included).toBe(1);
     expect(m.taskCount).toBe(2);
@@ -188,6 +192,7 @@ describe('buildProjectRunMetrics', () => {
     const m = await build([task('a', 'done')]);
     expect(m.totals.sessions).toBe(2);
     expect(m.totals.totalTokens).toBe(110);
+    expect(m.totals.budgetTokens).toBe(38);
   });
 
   it('reports null averages with no completed tasks', async () => {
@@ -196,7 +201,7 @@ describe('buildProjectRunMetrics', () => {
     expect(m.perCompletedTask).toBeNull();
     expect(m.qa.averageIterations).toBeNull();
     expect(m.trend).toEqual([]);
-    expect(m.failedBeforeWork).toEqual({ count: 0 });
+    expect(m.errorTasks).toEqual({ count: 0 });
   });
 
   it('buckets the trend by UTC day of the newest session, ascending', async () => {
