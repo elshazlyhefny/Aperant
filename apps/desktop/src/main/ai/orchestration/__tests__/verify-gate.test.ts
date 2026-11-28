@@ -3,14 +3,20 @@
  * proves is that a task merged with the latest base still passes its checks.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  computeVerificationConfigFingerprint,
+  createEvidenceRecordingGate,
+  readVerificationEvidence,
+} from '../verification-evidence';
+import {
   buildVerifyGateFixRequest,
+  readVerifyTaskHead,
   runVerifyGate,
   type VerifyGateOptions,
 } from '../verify-gate';
@@ -85,27 +91,58 @@ describe('runVerifyGate', { timeout: GIT_TIMEOUT_MS }, () => {
       .toEqual({ status: 'skipped' });
   });
 
-  it('passes in the task worktree when the base is already contained', async () => {
-    const result = await gate(['true', 'echo hello', 'test -f feature.txt']);
-    expect(result).toEqual({ status: 'passed', base: 'origin/main', baseMerged: true, notes: [] });
+  // zeenha fork: commands run through sh or cmd.exe, so use node with
+  // double quotes outside. Set exitCode so piped output can flush on failure.
+  const PASSING = `node -e "process.exitCode = 0"`;
+  const FAILING = `node -e "console.log('boom-output'); console.error('on-stderr'); process.exitCode = 3"`;
+  const checkExists = (file: string, exists = true) =>
+    `node -e "if (require('node:fs').existsSync('${file}') !== ${exists}) process.exitCode = 1"`;
+  const WRITE_RAN_AFTER = `node -e "require('node:fs').writeFileSync(process.env.VERIFY_GATE_MARKER, '')"`;
+
+  it('passes in a detached snapshot when the base is already contained', async () => {
+    mkdirSync(join(worktree, '.auto-claude'));
+    writeFileSync(join(worktree, '.auto-claude', 'task-log.json'), '{}');
+    const checkDetached = `node -e "if (require('node:child_process').execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {encoding: 'utf8'}).trim() !== 'HEAD') process.exitCode = 1"`;
+    const result = await gate([checkDetached, checkExists('feature.txt'), checkExists('.auto-claude', false)]);
+    const baseCommit = gitIn(project, 'rev-parse', 'refs/remotes/origin/main^{commit}');
+    expect(result).toEqual({
+      status: 'passed', base: 'origin/main', baseMerged: true, notes: [],
+      facts: {
+        taskHead: gitIn(worktree, 'rev-parse', 'HEAD^{commit}'),
+        testedTree: gitIn(worktree, 'rev-parse', 'HEAD^{tree}'),
+        baseRef: 'refs/remotes/origin/main', baseCommit, fetchSucceeded: true, fetchedCommit: baseCommit,
+        baseMode: 'fresh_contained', fallbackReason: null, dirtyAtRun: false, snapshot: true,
+      },
+    });
+    expect(worktreeCount()).toBe(2);
   });
 
-  // zeenha fork: the gate runs commands through cmd.exe on Windows, which has no
-  // `;` separator or shell loops. Commands that must behave the same in sh and
-  // cmd.exe are written as `node -e "..."`, with double quotes outside and no `$`.
-  // They set process.exitCode rather than calling process.exit(), which can drop
-  // output still queued for a pipe on Linux and macOS.
-  const FAILING = `node -e "console.log('boom-output'); console.error('on-stderr'); process.exitCode = 3"`;
-  const WRITE_RAN_AFTER = `node -e "require('fs').writeFileSync('ran-after', '')"`;
+  it('does not test uncommitted edits even when they make the task worktree dirty', async () => {
+    writeFileSync(join(worktree, 'feature.txt'), 'uncommitted\n');
+    writeFileSync(join(worktree, 'untracked.txt'), 'not part of the snapshot');
+    const result = await gate([
+      `node -e "if (require('node:fs').readFileSync('feature.txt', 'utf8').trim() !== 'feature') process.exitCode = 1"`,
+      checkExists('untracked.txt', false),
+    ]);
+    expect(result).toMatchObject({
+      status: 'passed',
+      facts: { snapshot: true, dirtyAtRun: true, testedTree: gitIn(worktree, 'rev-parse', 'HEAD^{tree}') },
+    });
+    expect(readFileSync(join(worktree, 'feature.txt'), 'utf-8')).toBe('uncommitted\n');
+    expect(existsSync(join(worktree, 'untracked.txt'))).toBe(true);
+  });
 
   it('stops at the first failing command and reports its output tail', async () => {
-    const result = await gate(['true', FAILING, WRITE_RAN_AFTER]);
+    const marker = join(root, 'ran-after');
+    const result = await gate([PASSING, FAILING, WRITE_RAN_AFTER], { env: { ...process.env, VERIFY_GATE_MARKER: marker } });
     expect(result.status).toBe('failed');
     if (result.status !== 'failed' || result.reason !== 'command_failed') throw new Error('expected command_failed');
     expect(result.command).toBe(FAILING);
     expect(result.outputTail).toContain('boom-output');
     expect(result.outputTail).toContain('on-stderr');
-    expect(existsSync(join(worktree, 'ran-after'))).toBe(false);
+    expect(result.failedCommandIndex).toBe(1);
+    expect(result.facts).toMatchObject({ snapshot: true, baseMode: 'fresh_contained' });
+    expect(existsSync(marker)).toBe(false);
   });
 
   it('keeps only the last 4000 characters of output', async () => {
@@ -120,9 +157,22 @@ describe('runVerifyGate', { timeout: GIT_TIMEOUT_MS }, () => {
     pushToBase('from-base.txt', 'new trunk work\n');
     const headBefore = gitIn(worktree, 'rev-parse', 'HEAD');
 
-    const result = await gate(['test -f from-base.txt', 'test -f feature.txt']);
+    const treeFile = join(root, 'tested-tree');
+    const captureTree = `node -e "const tree = require('node:child_process').execFileSync('git', ['write-tree']); require('node:fs').writeFileSync(process.env.VERIFY_GATE_TREE_FILE, tree)"`;
+    const result = await gate([checkExists('from-base.txt'), checkExists('feature.txt'), captureTree], {
+      env: { ...process.env, VERIFY_GATE_TREE_FILE: treeFile },
+    });
 
-    expect(result).toEqual({ status: 'passed', base: 'origin/main', baseMerged: true, notes: [] });
+    expect(result.status).toBe('passed');
+    const baseCommit = gitIn(project, 'rev-parse', 'refs/remotes/origin/main^{commit}');
+    expect(result).toEqual({
+      status: 'passed', base: 'origin/main', baseMerged: true, notes: [],
+      facts: {
+        taskHead: headBefore, testedTree: readFileSync(treeFile, 'utf-8').trim(),
+        baseRef: 'refs/remotes/origin/main', baseCommit, fetchedCommit: baseCommit, fetchSucceeded: true,
+        baseMode: 'fresh_merged', fallbackReason: null, dirtyAtRun: false, snapshot: true,
+      },
+    });
     expect(gitIn(worktree, 'rev-parse', 'HEAD')).toBe(headBefore);
     expect(existsSync(join(worktree, 'from-base.txt'))).toBe(false);
     expect(worktreeCount()).toBe(2); // project + task; the temporary one is gone
@@ -130,7 +180,7 @@ describe('runVerifyGate', { timeout: GIT_TIMEOUT_MS }, () => {
 
   it('fails a check that only breaks once the latest base is merged in', async () => {
     pushToBase('from-base.txt', 'new trunk work\n');
-    const result = await gate(['test ! -f from-base.txt']);
+    const result = await gate([checkExists('from-base.txt', false)]);
     expect(result).toMatchObject({ status: 'failed', reason: 'command_failed', baseMerged: true });
     expect(worktreeCount()).toBe(2);
   });
@@ -139,19 +189,87 @@ describe('runVerifyGate', { timeout: GIT_TIMEOUT_MS }, () => {
     commit(worktree, 'shared.txt', 'task version\n', 'task edits shared');
     pushToBase('shared.txt', 'base version\n');
 
-    const result = await gate(['true']);
+    const result = await gate([PASSING]);
 
-    expect(result).toEqual({ status: 'failed', reason: 'base_conflict', files: ['shared.txt'], base: 'origin/main', notes: [] });
+    expect(result).toMatchObject({
+      status: 'failed', reason: 'base_conflict', files: ['shared.txt'], base: 'origin/main', notes: [],
+      facts: { snapshot: true, baseMode: 'unmerged', fallbackReason: 'merge_failed', testedTree: null },
+    });
     expect(worktreeCount()).toBe(2);
     expect(readFileSync(join(worktree, 'shared.txt'), 'utf-8')).toBe('task version\n');
   });
 
   it('goes on against the local ref when the fetch fails', async () => {
     gitIn(project, 'remote', 'set-url', 'origin', join(root, 'missing.git'));
-    const result = await gate(['true']);
-    expect(result).toMatchObject({ status: 'passed', base: 'origin/main' });
+    const result = await gate([PASSING]);
+    expect(result).toMatchObject({
+      status: 'passed', base: 'origin/main',
+      facts: {
+        snapshot: true, fetchSucceeded: false, fetchedCommit: null,
+        baseMode: 'local_contained', fallbackReason: 'fetch_failed',
+        testedTree: gitIn(worktree, 'rev-parse', 'HEAD^{tree}'),
+      },
+    });
     if (result.status !== 'passed') throw new Error('expected passed');
     expect(result.notes[0]).toContain('Could not fetch origin/main');
+  });
+
+  it('still tests a clean snapshot when no base ref exists', async () => {
+    writeFileSync(join(worktree, 'untracked.txt'), 'not part of the snapshot');
+    const result = await gate([checkExists('untracked.txt', false)], { baseBranch: 'missing-base' });
+    expect(result).toMatchObject({
+      status: 'passed', base: null, baseMerged: false,
+      facts: {
+        snapshot: true, dirtyAtRun: true, fetchSucceeded: false,
+        baseRef: null, baseCommit: null, baseMode: 'unmerged', fallbackReason: 'base_missing',
+        testedTree: gitIn(worktree, 'rev-parse', 'HEAD^{tree}'),
+      },
+    });
+  });
+
+  it('does not treat a stale tracking ref as fresh after a successful fetch', async () => {
+    gitIn(project, 'config', '--replace-all', 'remote.origin.fetch', '+refs/heads/main:refs/remotes/origin/other-main');
+    const localBase = gitIn(project, 'rev-parse', 'refs/remotes/origin/main^{commit}');
+    pushToBase('new-trunk.txt', 'new trunk work\n');
+    const fetchedBase = gitIn(origin, 'rev-parse', 'refs/heads/main^{commit}');
+    expect(fetchedBase).not.toBe(localBase);
+
+    const result = await gate([checkExists('new-trunk.txt', false)]);
+    expect(result).toMatchObject({
+      status: 'passed', base: 'origin/main', baseMerged: true,
+      facts: {
+        snapshot: true, fetchSucceeded: true, fetchedCommit: fetchedBase,
+        baseRef: 'refs/remotes/origin/main', baseCommit: localBase,
+        baseMode: 'local_contained', fallbackReason: 'fetched_ref_mismatch',
+      },
+    });
+  });
+
+  it('persists the tested snapshot from the real gate to both spec directories', async () => {
+    const specDirs = [worktree, project].map((checkout) => join(checkout, '.auto-claude', 'specs', '001'));
+    for (const dir of specDirs) mkdirSync(dir, { recursive: true });
+    const commands = [PASSING];
+    const configFingerprint = computeVerificationConfigFingerprint({ commands, baseBranch: 'main' });
+    const log = vi.fn();
+    const recordGate = createEvidenceRecordingGate((signal) => gate(commands, { signal }), {
+      specDirs, configFingerprint, commandCount: commands.length,
+      readTaskHead: () => readVerifyTaskHead(worktree),
+      log,
+    });
+
+    expect((await recordGate()).status).toBe('passed');
+    expect(log).not.toHaveBeenCalled();
+    const expected = {
+      kind: 'ok',
+      record: {
+        state: 'passed', configFingerprint, commandCount: 1,
+        testedTree: gitIn(worktree, 'rev-parse', 'HEAD^{tree}'),
+        taskHead: gitIn(worktree, 'rev-parse', 'HEAD^{commit}'),
+        baseRef: 'refs/remotes/origin/main', baseCommit: gitIn(project, 'rev-parse', 'refs/remotes/origin/main^{commit}'),
+        baseMode: 'fresh_contained', fallbackReason: null, snapshot: true, dirtyAtRun: false, fetchSucceeded: true,
+      },
+    };
+    for (const dir of specDirs) expect(await readVerificationEvidence(dir)).toMatchObject(expected);
   });
 });
 

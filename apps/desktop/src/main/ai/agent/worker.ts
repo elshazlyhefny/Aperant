@@ -41,7 +41,12 @@ import type { Tool as AITool } from 'ai';
 import type { SessionConfig, StreamEvent, SessionResult } from '../session/types';
 import { BuildOrchestrator } from '../orchestration/build-orchestrator';
 import { QALoop } from '../orchestration/qa-loop';
-import { runVerifyGate, type VerifyGateResult } from '../orchestration/verify-gate';
+import {
+  computeVerificationConfigFingerprint,
+  createEvidenceRecordingGate,
+  filterVerifyCommands,
+} from '../orchestration/verification-evidence';
+import { readVerifyTaskHead, runVerifyGate, type VerifyGateResult } from '../orchestration/verify-gate';
 import { readProjectRepoConfig } from '../worktree/project-repo-config';
 import { SpecOrchestrator } from '../orchestration/spec-orchestrator';
 import type { SpecPhase } from '../orchestration/spec-orchestrator';
@@ -403,6 +408,7 @@ async function assemblePrompt(
 /**
  * zeenha fork: the QA verify gate for this task. Commands come from the main
  * checkout's `.aperant.json`, read when the gate runs; none means "skipped".
+ * Record the verdict and tested tree for Create PR in both spec directories.
  */
 function createVerifyGate(
   session: SerializableSessionConfig,
@@ -411,17 +417,27 @@ function createVerifyGate(
   return (signal) => {
     const projectPath = session.mainProjectDir ?? session.projectDir;
     const repoConfig = readProjectRepoConfig(projectPath);
+    const base = (session.baseBranch ?? repoConfig.baseBranch ?? 'main').trim().replace(/^origin\//, '');
     if (repoConfig.verifyCommands) {
       postLog(`Running the QA verify gate: ${repoConfig.verifyCommands.join(' ; ')}`);
     }
-    return runVerifyGate({
-      worktreePath: session.projectDir,
-      projectPath,
-      baseBranch: session.baseBranch ?? repoConfig.baseBranch ?? 'main',
-      commands: repoConfig.verifyCommands,
-      signal,
-      env: buildChildEnv(process.env, { passthrough: securityProfile.envPassthrough }),
-    });
+    return createEvidenceRecordingGate(
+      (gateSignal) => runVerifyGate({
+        worktreePath: session.projectDir,
+        projectPath,
+        baseBranch: base,
+        commands: repoConfig.verifyCommands,
+        signal: gateSignal,
+        env: buildChildEnv(process.env, { passthrough: securityProfile.envPassthrough }),
+      }),
+      {
+        specDirs: [session.specDir, session.sourceSpecDir],
+        configFingerprint: computeVerificationConfigFingerprint({ commands: repoConfig.verifyCommands, baseBranch: base }),
+        commandCount: filterVerifyCommands(repoConfig.verifyCommands).length,
+        readTaskHead: () => readVerifyTaskHead(session.projectDir),
+        log: postLog,
+      },
+    )(signal);
   };
 }
 

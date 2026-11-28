@@ -16,11 +16,13 @@ import { writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import type { VerificationBaseMode, VerificationFallbackReason } from '../../../shared/types/verification-evidence';
 import { isWindows, killProcessGracefully } from '../../platform';
 import { getIsolatedGitEnv } from '../../utils/git-env';
 import { buildChildEnv } from '../security/child-env';
 import { linkWorktreeDependencies } from '../worktree/worktree-dependency-links';
 import { waitForHostLoad } from './host-load';
+import { filterVerifyCommands, isSafeEvidenceRef } from './verification-evidence';
 
 /** Per-command limit. A full test suite on a loaded laptop can take a while. */
 const DEFAULT_COMMAND_TIMEOUT_MS = 30 * 60 * 1000;
@@ -30,6 +32,21 @@ export const OUTPUT_TAIL_CHARS = 4000;
 /** Output kept in memory while a command runs; only the tail is reported. */
 const OUTPUT_BUFFER_CHARS = 64 * 1024;
 
+/** zeenha fork: identify the committed snapshot the commands ran against. */
+export interface VerifyGateFacts {
+  taskHead: string | null;
+  testedTree: string | null;
+  baseRef: string | null;
+  baseCommit: string | null;
+  fetchSucceeded: boolean;
+  fetchedCommit: string | null;
+  baseMode: VerificationBaseMode;
+  fallbackReason: VerificationFallbackReason | null;
+  dirtyAtRun: boolean | null;
+  snapshot: boolean;
+}
+
+/** Injected gates can report a verdict without evidence; runVerifyGate always supplies it. */
 export type VerifyGateResult =
   | { status: 'skipped' }
   | {
@@ -38,15 +55,19 @@ export type VerifyGateResult =
       base: string | null;
       baseMerged: boolean;
       notes: string[];
+      facts?: VerifyGateFacts;
     }
   | {
       status: 'failed';
       reason: 'command_failed';
       command: string;
       outputTail: string;
+      failedCommandIndex?: number;
+      timedOut?: boolean;
       base: string | null;
       baseMerged: boolean;
       notes: string[];
+      facts?: VerifyGateFacts;
     }
   | {
       status: 'failed';
@@ -54,9 +75,12 @@ export type VerifyGateResult =
       files: string[];
       base: string;
       notes: string[];
+      facts?: VerifyGateFacts;
     };
 
 export type VerifyGateFailure = Extract<VerifyGateResult, { status: 'failed' }>;
+type VerifyGateCheckedResult = Exclude<VerifyGateResult, { status: 'skipped' }> & { facts: VerifyGateFacts };
+type VerifyGateRunResult = { status: 'skipped' } | VerifyGateCheckedResult;
 
 export interface VerifyGateOptions {
   /** The task's worktree (its HEAD is the work being verified). */
@@ -172,8 +196,13 @@ function runShellCommand(
 // Gate
 // =============================================================================
 
-async function refExists(cwd: string, ref: string): Promise<boolean> {
-  return (await git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], cwd)).ok;
+async function revParse(cwd: string, revision: string): Promise<string | null> {
+  const result = await git(['rev-parse', '--verify', '--quiet', revision], cwd);
+  return result.ok ? result.stdout.trim() : null;
+}
+
+export function readVerifyTaskHead(worktreePath: string): Promise<string | null> {
+  return revParse(worktreePath, 'HEAD^{commit}');
 }
 
 async function runCommands(
@@ -182,91 +211,121 @@ async function runCommands(
   base: string | null,
   baseMerged: boolean,
   notes: string[],
-): Promise<VerifyGateResult> {
+  facts: VerifyGateFacts,
+): Promise<VerifyGateCheckedResult> {
   const { commands = [], signal, timeoutMs = DEFAULT_COMMAND_TIMEOUT_MS } = options;
   const env = options.env ?? buildChildEnv(process.env);
   await (options.waitForLoad ?? ((s) => waitForHostLoad({ signal: s })))(signal);
 
-  for (const command of commands) {
+  for (const [failedCommandIndex, command] of commands.entries()) {
     const result = await runShellCommand(command, cwd, timeoutMs, env, signal);
     if (result.exitCode !== 0) {
       let outputTail = result.output.slice(-OUTPUT_TAIL_CHARS);
       if (result.timedOut) {
         outputTail += `\n[verify gate: timed out after ${Math.round(timeoutMs / 60000)} min]`;
       }
-      return { status: 'failed', reason: 'command_failed', command, outputTail, base, baseMerged, notes };
+      return {
+        status: 'failed', reason: 'command_failed', command, outputTail, base, baseMerged, notes, facts,
+        failedCommandIndex, timedOut: result.timedOut,
+      };
     }
   }
-  return { status: 'passed', base, baseMerged, notes };
+  return { status: 'passed', base, baseMerged, notes, facts };
 }
 
 /**
  * Verify the task's committed work against the latest base branch.
- * Never throws for git trouble: anything that prevents a merged check falls
- * back to verifying the task worktree as it is, recorded in `notes`.
+ * Use a detached snapshot even when no merge is needed. A live worktree run
+ * is only a fallback and never supplies a tested tree.
  */
-export async function runVerifyGate(options: VerifyGateOptions): Promise<VerifyGateResult> {
-  const commands = (options.commands ?? []).filter((c) => c.trim() !== '');
+export async function runVerifyGate(options: VerifyGateOptions): Promise<VerifyGateRunResult> {
+  const commands = filterVerifyCommands(options.commands);
   if (commands.length === 0) return { status: 'skipped' };
   const opts = { ...options, commands };
   const { worktreePath, projectPath, baseBranch } = opts;
   const notes: string[] = [];
 
-  // 1. Latest base. A failed fetch is not fatal: the local ref is the best we have.
-  const fetched = await git(['fetch', 'origin', baseBranch], worktreePath, FETCH_TIMEOUT_MS);
+  const taskHead = await readVerifyTaskHead(worktreePath);
+  const status = await git(['status', '--porcelain', '--untracked-files=normal', '--', '.', ':(exclude).auto-claude'], worktreePath);
+
+  // A successful fetch can leave the tracking ref stale (e.g. if the fetch
+  // refspec maps it elsewhere). Compare with FETCH_HEAD and use only the pinned SHA.
+  const fetched = await git(['fetch', '--', 'origin', baseBranch], worktreePath, FETCH_TIMEOUT_MS);
   if (!fetched.ok) {
     notes.push(`Could not fetch origin/${baseBranch}; verified against the local ref instead.`);
   }
 
-  let base: string | null = null;
-  if (await refExists(worktreePath, `refs/remotes/origin/${baseBranch}`)) {
-    base = `origin/${baseBranch}`;
-  } else if (await refExists(worktreePath, `refs/heads/${baseBranch}`)) {
-    base = baseBranch;
-  } else {
+  const remoteRef = `refs/remotes/origin/${baseBranch}`;
+  const localRef = `refs/heads/${baseBranch}`;
+  const resolveBase = (ref: string) => isSafeEvidenceRef(ref) ? revParse(worktreePath, `${ref}^{commit}`) : null;
+  const remoteCommit = await resolveBase(remoteRef);
+  const baseCommit = remoteCommit ?? await resolveBase(localRef);
+  const baseRef = remoteCommit ? remoteRef : baseCommit ? localRef : null;
+  const base = remoteCommit ? `origin/${baseBranch}` : baseCommit ? baseBranch : null;
+  const fetchedCommit = fetched.ok ? await revParse(worktreePath, 'FETCH_HEAD^{commit}') : null;
+  const fresh = fetched.ok && baseRef === remoteRef && baseCommit === fetchedCommit;
+  const fallbackReason = fetched.ok ? (fresh ? null : 'fetched_ref_mismatch')
+    : baseCommit ? 'fetch_failed' : 'base_missing';
+  if (fallbackReason === 'fetched_ref_mismatch') {
+    notes.push(`The fetched ${baseBranch} commit did not match origin/${baseBranch}; could not verify against a fresh tracking ref.`);
+  }
+  if (!baseCommit) {
     notes.push(`Base branch ${baseBranch} not found; verified the task branch without merging it.`);
-    return runCommands(worktreePath, opts, null, false, notes);
   }
 
-  // 2. Base already contained: verify the worktree itself.
-  if ((await git(['merge-base', '--is-ancestor', base, 'HEAD'], worktreePath)).ok) {
-    return runCommands(worktreePath, opts, base, true, notes);
-  }
+  const facts: VerifyGateFacts = {
+    taskHead, testedTree: null, baseRef, baseCommit, fetchSucceeded: fetched.ok, fetchedCommit,
+    baseMode: 'unmerged', fallbackReason, dirtyAtRun: status.ok ? status.stdout.trim() !== '' : null, snapshot: false,
+  };
+  const runInLiveWorktree = () => {
+    notes.push('Could not create a temporary worktree; verified in the live task worktree without a snapshot.');
+    return runCommands(worktreePath, opts, base, false, notes, { ...facts, fallbackReason: 'temp_worktree_failed' });
+  };
 
-  // 3. Base moved on: verify the merged result in a throwaway worktree, so the
-  // task branch itself is never changed by the gate.
+  if (!taskHead) return runInLiveWorktree();
   let tempDir: string;
   try {
     tempDir = mkdtempSync(join(tmpdir(), 'aperant-verify-'));
   } catch {
-    notes.push(`Could not create a temporary worktree; verified the task branch without merging ${base}.`);
-    return runCommands(worktreePath, opts, base, false, notes);
+    return runInLiveWorktree();
   }
-  // `git worktree add` wants to create the directory itself.
-  rmSync(tempDir, { recursive: true, force: true });
 
+  const addSnapshot = () => git(['worktree', 'add', '--detach', tempDir, taskHead], worktreePath);
   let linked: string[] = [];
   try {
-    const added = await git(['worktree', 'add', '--detach', tempDir, 'HEAD'], worktreePath);
-    if (!added.ok) {
-      notes.push(`Could not create a temporary worktree; verified the task branch without merging ${base}.`);
-      return runCommands(worktreePath, opts, base, false, notes);
-    }
+    if (!(await addSnapshot()).ok) return await runInLiveWorktree();
 
-    // --no-commit: the merged tree is all we need, and it needs no git identity.
-    const merged = await git(['merge', '--no-commit', '--no-ff', base], tempDir);
-    if (!merged.ok) {
-      const conflicts = await git(['diff', '--name-only', '--diff-filter=U'], tempDir);
-      const files = conflicts.stdout.split('\n').map((f) => f.trim()).filter(Boolean);
-      if (files.length > 0) {
-        return { status: 'failed', reason: 'base_conflict', files, base, notes };
+    const snapshotFacts: VerifyGateFacts = { ...facts, snapshot: true };
+    if (base && baseCommit) {
+      if ((await git(['merge-base', '--is-ancestor', baseCommit, taskHead], tempDir)).ok) {
+        snapshotFacts.baseMode = fresh ? 'fresh_contained' : 'local_contained';
+      } else {
+        const merged = await git(['merge', '--no-commit', '--no-ff', baseCommit], tempDir);
+        if (merged.ok) {
+          snapshotFacts.baseMode = fresh ? 'fresh_merged' : 'local_merged';
+          const tree = await git(['write-tree'], tempDir);
+          snapshotFacts.testedTree = tree.ok ? tree.stdout.trim() : null;
+        } else {
+          snapshotFacts.fallbackReason = 'merge_failed';
+          const conflicts = await git(['diff', '--name-only', '--diff-filter=U'], tempDir);
+          const files = conflicts.stdout.split('\n').map((f) => f.trim()).filter(Boolean);
+          if (files.length > 0) {
+            return { status: 'failed', reason: 'base_conflict', files, base, notes, facts: snapshotFacts };
+          }
+
+          notes.push(`Could not merge ${base} (${merged.stderr.trim() || 'unknown error'}); verified the task branch without merging.`);
+          // A merge error can leave partial changes. Start from a clean snapshot again.
+          const removed = await git(['worktree', 'remove', '--force', tempDir], worktreePath);
+          if (!removed.ok || !(await addSnapshot()).ok) return await runInLiveWorktree();
+        }
       }
-      notes.push(`Could not merge ${base} (${merged.stderr.trim() || 'unknown error'}); verified the task branch without merging.`);
-      return runCommands(worktreePath, opts, base, false, notes);
     }
 
+    if (snapshotFacts.baseMode !== 'fresh_merged' && snapshotFacts.baseMode !== 'local_merged') {
+      snapshotFacts.testedTree = await revParse(tempDir, `${taskHead}^{tree}`);
+    }
     linked = await linkWorktreeDependencies(projectPath, tempDir);
-    return await runCommands(tempDir, opts, base, true, notes);
+    return await runCommands(tempDir, opts, base, snapshotFacts.baseMode !== 'unmerged', notes, snapshotFacts);
   } finally {
     // Remove the dependency links first, so nothing can follow them into the
     // main checkout's folders while the worktree is deleted.
