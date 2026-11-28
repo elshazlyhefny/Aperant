@@ -16,6 +16,8 @@ import {
 } from './ui/dropdown-menu';
 import { cn, formatRelativeTime, sanitizeMarkdownForDisplay } from '../lib/utils';
 import { PhaseProgressIndicator } from './PhaseProgressIndicator';
+import { QueueWaitBadge } from './QueueWaitBadge';
+import { useTaskQueueStore } from '../stores/task-queue-store';
 import {
   TASK_CATEGORY_LABELS,
   TASK_CATEGORY_COLORS,
@@ -62,6 +64,8 @@ const STUCK_CHECK_INTERVAL_MS = 60_000;
 interface TaskCardProps {
   task: Task;
   onClick: () => void;
+  // zeenha fork: open a dependency from the queue wait details.
+  onOpenTask?: (task: Task) => void;
   onStatusChange?: (newStatus: TaskStatus) => unknown;
   // Optional selectable mode props for multi-selection
   isSelectable?: boolean;
@@ -86,6 +90,7 @@ function taskCardPropsAreEqual(prevProps: TaskCardProps, nextProps: TaskCardProp
   if (
     prevTask === nextTask &&
     prevProps.onClick === nextProps.onClick &&
+    prevProps.onOpenTask === nextProps.onOpenTask &&
     prevProps.onStatusChange === nextProps.onStatusChange &&
     prevProps.isSelectable === nextProps.isSelectable &&
     prevProps.isSelected === nextProps.isSelected &&
@@ -98,6 +103,7 @@ function taskCardPropsAreEqual(prevProps: TaskCardProps, nextProps: TaskCardProp
 
   // Check selectable props first (cheap comparison)
   if (
+    prevProps.onOpenTask !== nextProps.onOpenTask ||
     prevProps.isSelectable !== nextProps.isSelectable ||
     prevProps.isSelected !== nextProps.isSelected ||
     prevProps.holdBlockerTitle !== nextProps.holdBlockerTitle ||
@@ -109,6 +115,7 @@ function taskCardPropsAreEqual(prevProps: TaskCardProps, nextProps: TaskCardProp
   // Compare only the fields that affect rendering
   const isEqual = (
     prevTask.id === nextTask.id &&
+    prevTask.projectId === nextTask.projectId &&
     prevTask.status === nextTask.status &&
     prevTask.title === nextTask.title &&
     prevTask.description === nextTask.description &&
@@ -155,6 +162,7 @@ const DAEMON_STOP_ERROR_KEYS: Record<string, string> = {
 export const TaskCard = memo(function TaskCard({
   task,
   onClick,
+  onOpenTask,
   onStatusChange,
   isSelectable,
   isSelected,
@@ -168,12 +176,14 @@ export const TaskCard = memo(function TaskCard({
   const [isRecovering, setIsRecovering] = useState(false);
   const stuckIntervalRef = useRef<NodeJS.Timeout | null>(null);
 
-  // zeenha fork: a queued task with task dependencies is held until they are Done.
-  // The selector returns a primitive (serialised evaluation) so unrelated store
-  // changes do not re-render every card.
-  const hasTaskDeps = task.status === 'queue' && (task.metadata?.taskDependencies?.length ?? 0) > 0;
+  // zeenha fork: fall back to local dependency evaluation only before the owner
+  // supplies diagnostics (including an unavailable or stale result).
+  const isQueued = task.status === 'queue' && !task.metadata?.archivedAt;
+  const hasQueueDiagnostics = useTaskQueueStore((s) => isQueued && !!s.diagnosticsByProject[task.projectId]);
+  const hasTaskDeps = isQueued && !hasQueueDiagnostics && (task.metadata?.taskDependencies?.length ?? 0) > 0;
+  // Use a primitive selector so unrelated task updates do not re-render the card.
   const heldKey = useTaskStore((s) =>
-    hasTaskDeps ? JSON.stringify(evaluateTaskDependencies(task, s.tasks)) : ''
+    hasTaskDeps ? JSON.stringify(evaluateTaskDependencies(task, s.tasks.filter((t) => t.projectId === task.projectId))) : ''
   );
   const held = useMemo<DependencyEvaluation | null>(() => {
     if (!heldKey) return null;
@@ -470,7 +480,7 @@ export const TaskCard = memo(function TaskCard({
         )}
 
         {/* Metadata badges */}
-        {(task.metadata || held || isStuck || isIncomplete || hasActiveExecution || reviewReasonInfo || isFailed || hasOverlap || isWaiting) && (
+        {(task.metadata || hasQueueDiagnostics || held || isStuck || isIncomplete || hasActiveExecution || reviewReasonInfo || isFailed || hasOverlap || isWaiting) && (
           <div className="mt-2.5 flex flex-wrap gap-1.5">
             {/* Stuck indicator - highest priority */}
             {isStuck && (
@@ -519,7 +529,8 @@ export const TaskCard = memo(function TaskCard({
                   : t('overlap.badge', { title: overlapList[0].title })}
               </Badge>
             )}
-            {/* zeenha fork: queued task held by unfinished / failed task dependencies */}
+            {hasQueueDiagnostics && <QueueWaitBadge task={task} onOpenTask={onOpenTask} />}
+            {/* zeenha fork: client-side dependency fallback before owner diagnostics */}
             {held && (
               <Tooltip>
                 <TooltipTrigger asChild>

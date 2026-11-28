@@ -58,6 +58,7 @@ export const IPC_CHANNELS = {
   TASK_ARCHIVE: 'task:archive',
   TASK_UNARCHIVE: 'task:unarchive',
   TASK_QUEUE_GET_STATE: 'task:queueGetState',
+  TASK_QUEUE_GET_DIAGNOSTICS: 'task:queueGetDiagnostics',  // zeenha fork: read the active owner's wait reasons
   TASK_DAEMON_STOP: 'task:daemonStop',  // zeenha fork: stop a daemon-run task
   TASK_CLEAR_STAGED_STATE: 'task:clearStagedState',
 

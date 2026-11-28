@@ -46,7 +46,7 @@ import type { ScheduleService } from '../schedule-service';
 import { notificationService } from '../notification-service';
 import { setAgentManagerRef, safeSendToRenderer } from './utils';
 import { IPC_CHANNELS } from '../../shared/constants';
-import type { IPCResult, TaskQueueState } from '../../shared/types';
+import type { IPCResult, QueueWaitDiagnosticsResult, TaskQueueState } from '../../shared/types';
 import { projectStore } from '../project-store';
 import { taskStateManager } from '../task-state-manager';
 import { registerDaemonStopHandlers } from './daemon-stop-handlers';
@@ -56,6 +56,7 @@ import { readSettingsFile } from '../settings-utils';
 import { getClaudeProfileManager } from '../claude-profile-manager';
 import { getUsageMonitor } from '../claude-profile/usage-monitor';
 import { ensureQueueLock } from '../desktop-queue-lock';
+import { resolveQueueWaitDiagnostics } from '../queue-diagnostics-resolver';
 import { formatLockHolder } from '../utils/project-queue-lock';
 import { readServeRunningTaskIds } from '../utils/serve-running-file';
 import { applyTaskStatusUpdate } from './task/execution-handlers';
@@ -83,6 +84,12 @@ export function setupIpcHandlers(
   // Wire up agent manager for circuit breaker cleanup
   setAgentManagerRef(agentManager);
 
+  // zeenha fork: attach the active owner's read-only diagnostics to both queue state paths.
+  const withWaitDiagnostics = (projectId: string, state: TaskQueueState): TaskQueueState => ({
+    ...state,
+    waitDiagnostics: resolveQueueWaitDiagnostics(projectId),
+  });
+
   // zeenha fork: the task queue runs in main so queued tasks start whichever view
   // (or no window) is open, instead of depending on a renderer component.
   taskQueueManager.configure({
@@ -91,8 +98,8 @@ export function setupIpcHandlers(
     promote: (taskId) => applyTaskStatusUpdate(agentManager, getMainWindow, taskId, 'in_progress'),
     // zeenha fork: a task in QA (ai_review) still holds its parallel slot
     isRunning: (taskId) => agentManager.isRunning(taskId),
-    emitState: (_projectId, state) =>
-      safeSendToRenderer(getMainWindow, IPC_CHANNELS.TASK_QUEUE_STATE_CHANGE, state),
+    emitState: (projectId, state) =>
+      safeSendToRenderer(getMainWindow, IPC_CHANNELS.TASK_QUEUE_STATE_CHANGE, withWaitDiagnostics(projectId, state)),
     canProcess: (projectId) => {
       const project = projectStore.getProject(projectId);
       if (!project) return { ok: true };
@@ -125,10 +132,21 @@ export function setupIpcHandlers(
     IPC_CHANNELS.TASK_QUEUE_GET_STATE,
     async (_, projectId: string): Promise<IPCResult<TaskQueueState>> => {
       try {
-        return { success: true, data: taskQueueManager.getStateWithLock(projectId) };
+        return { success: true, data: withWaitDiagnostics(projectId, taskQueueManager.getStateWithLock(projectId)) };
       } catch (error) {
         return { success: false, error: error instanceof Error ? error.message : String(error) };
       }
+    }
+  );
+
+  // zeenha fork: refresh diagnostics without going through the queue state lock check.
+  ipcMain.handle(
+    IPC_CHANNELS.TASK_QUEUE_GET_DIAGNOSTICS,
+    (_, projectId: unknown): IPCResult<QueueWaitDiagnosticsResult> => {
+      if (typeof projectId !== 'string' || projectId.length === 0) {
+        return { success: false, error: 'Invalid project id' };
+      }
+      return { success: true, data: resolveQueueWaitDiagnostics(projectId) };
     }
   );
 

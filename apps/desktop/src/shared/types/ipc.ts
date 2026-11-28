@@ -30,7 +30,7 @@ import type {
 import type { PRFeedbackResult, StartPRFollowUpResult } from './pr-feedback';
 import type { DeliveryReceipt } from './delivery-receipt';
 import type { TaskRunMetrics, ProjectRunMetrics } from './run-metrics';
-import type { TaskQueueState, DaemonStopResultEvent } from './task-queue';
+import type { TaskQueueState, DaemonStopResultEvent, QueueWaitDiagnosticsResult } from './task-queue';
 import type { ScreenshotSource } from './screenshot';
 import type {
   Task,
@@ -281,6 +281,8 @@ export interface ElectronAPI extends ScheduleAPI {
   onTaskStatusChange: (callback: (taskId: string, status: TaskStatus, projectId?: string, reviewReason?: ReviewReason, failureReason?: string) => void) => () => void;
   onTaskExecutionProgress: (callback: (taskId: string, progress: ExecutionProgress, projectId?: string) => void) => () => void;
   getTaskQueueState: (projectId: string) => Promise<IPCResult<TaskQueueState>>;
+  // zeenha fork: refresh per-task wait reasons without running a queue pass.
+  getTaskQueueDiagnostics: (projectId: string) => Promise<IPCResult<QueueWaitDiagnosticsResult>>;
   onTaskQueueStateChange: (callback: (state: TaskQueueState) => void) => () => void;
   daemonStopTask: (taskId: string) => Promise<IPCResult>;
   onDaemonStopResult: (callback: (event: DaemonStopResultEvent) => void) => () => void;
