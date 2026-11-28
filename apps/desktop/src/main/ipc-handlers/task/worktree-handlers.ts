@@ -1,6 +1,6 @@
 import { ipcMain, BrowserWindow } from 'electron';
 import { IPC_CHANNELS, AUTO_BUILD_PATHS, getSpecsDir } from '../../../shared/constants';
-import type { IPCResult, WorktreeStatus, WorktreeDiff, WorktreeDiffFile, WorktreeMergeResult, WorktreeDiscardResult, WorktreeListResult, WorktreeListItem, WorktreeCreatePROptions, WorktreeCreatePRResult, WorktreeCreatePRErrorCode } from '../../../shared/types';
+import type { IPCResult, WorktreeStatus, WorktreeDiff, WorktreeDiffFile, WorktreeMergeResult, WorktreeDiscardResult, WorktreeListResult, WorktreeListItem, WorktreeCreatePROptions, WorktreeCreatePRResult, WorktreeCreatePRErrorCode, WorktreeRefreshVerificationOptions, WorktreeRefreshVerificationResult } from '../../../shared/types';
 import path from 'path';
 import { existsSync, statSync, readFileSync, realpathSync, promises as fsPromises } from 'fs';
 import { execFileSync, execFile } from 'child_process';
@@ -8,7 +8,26 @@ import { projectStore } from '../../project-store';
 
 import { MergeOrchestrator } from '../../ai/merge/orchestrator';
 import { pruneFinishedTask } from '../../ai/merge/file-evolution';
-import { createPR, createMR, createBitbucketPR, createAzureDevOpsPR, suggestPRTitleForWorktree, commitsBehindBase } from '../../ai/runners/github/pr-creator';
+import { classifyRefreshVerification } from '../../ai/orchestration/create-pr-verification';
+import {
+  computeVerificationConfigFingerprint,
+  createEvidenceRecordingGate,
+  filterVerifyCommands,
+  readVerificationEvidence,
+  selectEvidenceCopy,
+} from '../../ai/orchestration/verification-evidence';
+import { readVerifyTaskHead, runVerifyGate } from '../../ai/orchestration/verify-gate';
+import {
+  commitPendingWork,
+  createPR,
+  createMR,
+  createBitbucketPR,
+  createAzureDevOpsPR,
+  suggestPRTitleForWorktree,
+  commitsBehindBase,
+  type CreatePRConfig,
+} from '../../ai/runners/github/pr-creator';
+import { readProjectRepoConfig } from '../../ai/worktree/project-repo-config';
 import { capPRTitle } from '../../../shared/utils/pr-title';
 import { findTaskAndProject } from './shared';
 import { updateRoadmapFeatureOutcome } from '../../utils/roadmap-utils';
@@ -22,7 +41,8 @@ import { updateTaskStatusAfterPRCreation, originMatchesInstance, MAX_PR_TITLE_LE
 import { getGitLabConfig } from '../gitlab/utils';
 import { getBitbucketConfig } from '../bitbucket/utils';
 import { azureDevOpsRemoteMatchesConfig, getAzureDevOpsConfig } from '../azuredevops/utils';
-import { refreshGitIndex } from '../../utils/git-isolation';
+import { getIsolatedGitEnv, refreshGitIndex } from '../../utils/git-isolation';
+import { appLogPort } from '../../log-port';
 import { cleanupWorktree } from '../../utils/worktree-cleanup';
 import { taskStateManager } from '../../task-state-manager';
 import { handleWorktreeMerge } from './worktree-merge';
@@ -33,9 +53,10 @@ import {
   summarizeNumstat,
   GIT_BRANCH_REGEX
 } from './worktree-git-utils';
-import { resolveTaskBaseBranch, resolveTaskBaseBranchAsync, resolveTaskBaseBranchWithSource } from '../../base-branch';
+import { detectTrunkBranch, normalizeBranchName, resolveTaskBaseBranch, resolveTaskBaseBranchAsync, resolveTaskBaseBranchWithSource } from '../../base-branch';
 
 const execFileAsync = promisify(execFile);
+const refreshInFlight = new Set<string>();
 
 export { GIT_BRANCH_REGEX } from './worktree-git-utils';
 
@@ -922,16 +943,20 @@ export function registerWorktreeHandlers(
         }
       };
 
-      // zeenha fork: top-level success/error stay as before; the code rides in
-      // data so callers need not match on the message text.
+      // zeenha fork: report when a project relies on human approval alone, even
+      // if the runner fails after branch preparation and omits the notice.
+      let checksNotice: { automatedChecksConfigured?: false } = {};
+
+      // zeenha fork: top-level success/error stay as before; the code and
+      // structured details ride in data so callers need not parse the message.
       const fail = (
         errorCode: WorktreeCreatePRErrorCode,
         error: string,
-        conflictFiles?: string[]
+        extras?: Pick<WorktreeCreatePRResult, 'conflictFiles' | 'verification' | 'automatedChecksConfigured'>
       ): IPCResult<WorktreeCreatePRResult> => ({
         success: false,
         error,
-        data: { success: false, error, errorCode, ...(conflictFiles ? { conflictFiles } : {}) }
+        data: { success: false, error, errorCode, ...checksNotice, ...extras }
       });
 
       try {
@@ -982,6 +1007,27 @@ export function registerWorktreeHandlers(
         // Determine base branch and branch name
         const baseBranch = resolveTaskBaseBranch({ project, specId: task.specId, override: options?.targetBranch });
         const branchName = `auto-claude/${task.specId}`;
+
+        // zeenha fork: use the project's commands and the resolved PR target to
+        // bind verification to the same configuration for every forge.
+        const worktreeSpecDir = path.join(worktreePath, project.autoBuildPath || '.auto-claude', 'specs', task.specId);
+        const commands = filterVerifyCommands(readProjectRepoConfig(project.path).verifyCommands);
+        let verification: NonNullable<CreatePRConfig['verification']>;
+        if (commands.length === 0) {
+          verification = { configured: false };
+          checksNotice = { automatedChecksConfigured: false };
+        } else {
+          const [worktreeRead, mainRead] = await Promise.all([
+            readVerificationEvidence(worktreeSpecDir),
+            readVerificationEvidence(specDir),
+          ]);
+          verification = {
+            configured: true,
+            evidence: selectEvidenceCopy(worktreeRead, mainRead),
+            configFingerprint: computeVerificationConfigFingerprint({ commands, baseBranch }),
+          };
+        }
+
         // zeenha fork: no title sent (the bulk dialog) -> createPR asks the model
         // once the pending work is committed, then falls back to the task title.
         // It used to be `auto-claude: <specId>`.
@@ -1035,10 +1081,8 @@ export function registerWorktreeHandlers(
           taskTitle: task.title ?? '',
           draft: options?.draft,
           gitPath,
-          subtaskProgress: readSubtaskProgress([
-            path.join(worktreePath, project.autoBuildPath || '.auto-claude', 'specs', task.specId),
-            specDir,
-          ]),
+          subtaskProgress: readSubtaskProgress([worktreeSpecDir, specDir]),
+          verification,
         };
 
         debug('Creating PR via TypeScript runner:', { branchName, baseBranch, typedTitle, gitlab: !!gitlabConfig, bitbucket: !!bitbucketConfig, azureDevOps: !!azureDevOpsConfig });
@@ -1096,16 +1140,104 @@ export function registerWorktreeHandlers(
             data: {
               success: true,
               prUrl: result.prUrl,
-              alreadyExists: result.alreadyExists
+              alreadyExists: result.alreadyExists,
+              ...checksNotice,
             }
           };
         }
 
-        return fail(result.errorCode ?? 'UNKNOWN', result.error || 'Failed to create PR', result.conflictFiles);
+        const { conflictFiles, verification: verificationDetails, automatedChecksConfigured } = result;
+        return fail(result.errorCode ?? 'UNKNOWN', result.error || 'Failed to create PR', {
+          ...(conflictFiles ? { conflictFiles } : {}),
+          ...(verificationDetails ? { verification: verificationDetails } : {}),
+          ...(automatedChecksConfigured !== undefined ? { automatedChecksConfigured } : {}),
+        });
       } catch (error) {
         console.error('[CREATE_PR] Exception in handler:', error);
         return fail('UNKNOWN', error instanceof Error ? error.message : 'Failed to create PR');
       }
     }
+  );
+
+  // zeenha fork: regenerate verification evidence without publishing or changing QA/task status.
+  ipcMain.handle(
+    IPC_CHANNELS.TASK_WORKTREE_REFRESH_VERIFICATION,
+    async (_, taskId: string, options?: WorktreeRefreshVerificationOptions): Promise<IPCResult<WorktreeRefreshVerificationResult>> => {
+      const reply = (data: WorktreeRefreshVerificationResult): IPCResult<WorktreeRefreshVerificationResult> => ({ success: true, data });
+      const fail = (description: string) => reply({ state: 'error', description });
+
+      try {
+        const { task, project } = findTaskAndProject(taskId);
+        if (!task || !project) return fail('Task not found');
+
+        const { specId, status } = task;
+        const specPath = path.join(project.autoBuildPath || '.auto-claude', 'specs', specId);
+        const specDir = path.join(project.path, specPath);
+        if (!statSync(specDir, { throwIfNoEntry: false })?.isDirectory()) return fail('Spec directory not found');
+
+        const worktreePath = findTaskWorktree(project.path, specId);
+        if (!worktreePath) return fail('No worktree found for this task');
+        if (options?.targetBranch && !GIT_BRANCH_REGEX.test(options.targetBranch)) return fail('Invalid target branch name');
+
+        const commands = filterVerifyCommands(readProjectRepoConfig(project.path).verifyCommands);
+        if (commands.length === 0) return reply({ state: 'not_configured' });
+        if (status === 'queue' || status === 'in_progress' || status === 'ai_review' || refreshInFlight.has(taskId)) {
+          return reply({ state: 'busy' });
+        }
+
+        refreshInFlight.add(taskId);
+        try {
+          const gitPath = getToolPath('git');
+          const worktreeRoot = realpathSync(worktreePath);
+          if (worktreeRoot === realpathSync(project.path)) return fail('No valid worktree found for this task');
+          // A leftover worktree folder may resolve to the parent checkout. Don't commit there.
+          const { stdout } = await execFileAsync(gitPath, ['rev-parse', '--show-toplevel'], {
+            cwd: worktreePath, encoding: 'utf-8', env: getIsolatedGitEnv(), timeout: 10000,
+          });
+          if (realpathSync(stdout.trim()) !== worktreeRoot) return fail('No valid worktree found for this task');
+
+          const configuredBranch = project.settings?.mainBranch;
+          const baseBranch = resolveTaskBaseBranch({
+            project: {
+              ...project,
+              settings: {
+                // Keep project metadata precedence, but probe shared refs from the worktree
+                // if neither the override, task metadata nor project settings supply a base.
+                get mainBranch() {
+                  return normalizeBranchName(configuredBranch) ? configuredBranch : detectTrunkBranch(worktreePath) ?? 'main';
+                },
+              },
+            },
+            specId,
+            override: options?.targetBranch,
+          });
+          const commitError = await commitPendingWork(worktreePath, gitPath, capPRTitle(task.title) || `auto-claude: ${specId}`);
+          if (commitError !== null) return fail('Could not commit pending work before refreshing verification');
+
+          const worktreeSpecDir = path.join(worktreePath, specPath);
+          const refreshStartedAt = new Date().toISOString();
+          const result = await createEvidenceRecordingGate(
+            (signal) => runVerifyGate({ worktreePath, projectPath: project.path, baseBranch, commands, signal }),
+            {
+              specDirs: [worktreeSpecDir, specDir],
+              configFingerprint: computeVerificationConfigFingerprint({ commands, baseBranch }),
+              commandCount: commands.length,
+              readTaskHead: () => readVerifyTaskHead(worktreePath),
+              log: (message) => appLogPort.warn(`[RefreshVerification] ${message}`),
+            },
+          )();
+
+          const [worktreeRead, mainRead] = await Promise.all([
+            readVerificationEvidence(worktreeSpecDir),
+            readVerificationEvidence(specDir),
+          ]);
+          return reply(classifyRefreshVerification(result, selectEvidenceCopy(worktreeRead, mainRead), { notBefore: refreshStartedAt }));
+        } finally {
+          refreshInFlight.delete(taskId);
+        }
+      } catch {
+        return fail('Failed to refresh verification');
+      }
+    },
   );
 }

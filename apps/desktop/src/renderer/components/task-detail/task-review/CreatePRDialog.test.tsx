@@ -11,7 +11,7 @@ import { render, screen, fireEvent, waitFor, within } from '@testing-library/rea
 import '@testing-library/jest-dom';
 import '../../../../shared/i18n';
 import { CreatePRDialog } from './CreatePRDialog';
-import type { Task, WorktreeStatus } from '../../../../shared/types';
+import type { IPCResult, Task, WorktreeRefreshVerificationResult, WorktreeStatus } from '../../../../shared/types';
 
 // Mock electronAPI
 vi.mock('../../../../preload/api', () => ({}));
@@ -404,6 +404,81 @@ describe('CreatePRDialog', () => {
       expect(screen.getByText(/created/i)).toBeInTheDocument();
       // Should not have any PR link button (no prUrl to display)
       expect(screen.queryByTestId('pr-link-button')).not.toBeInTheDocument();
+    });
+  });
+
+  // zeenha fork: refreshing the evidence must never submit the PR on its own.
+  describe('verification', () => {
+    const api = window.electronAPI as unknown as Record<string, unknown>;
+    const create = () => fireEvent.click(screen.getByRole('button', { name: /create pull request/i }));
+    const renderDialog = () => render(
+      <CreatePRDialog open task={mockTask} worktreeStatus={mockWorktreeStatus}
+        onOpenChange={mockOnOpenChange} onCreatePR={mockOnCreatePR} />
+    );
+
+    afterEach(() => {
+      delete api.refreshWorktreeVerification;
+    });
+
+    it('refreshes the chosen target in isolation and requires an explicit retry', async () => {
+      mockOnCreatePR.mockResolvedValueOnce({
+        success: false, error: 'server error', errorCode: 'VERIFICATION_MISMATCH', verification: { reason: 'base_changed' },
+      });
+      let finishRefresh: (result: IPCResult<WorktreeRefreshVerificationResult>) => void = () => {
+        throw new Error('Refresh did not start');
+      };
+      const refresh = vi.fn(() => new Promise<IPCResult<WorktreeRefreshVerificationResult>>((resolve) => {
+        finishRefresh = resolve;
+      }));
+      api.refreshWorktreeVerification = refresh;
+      renderDialog();
+      fireEvent.change(screen.getByLabelText(/target branch/i), { target: { value: 'release/next' } });
+      create();
+
+      const alert = await screen.findByRole('alert');
+      expect(within(alert).getByText('Nothing was pushed.')).toBeInTheDocument();
+      expect(within(alert).getByText(/target branch changed since the last verification/i)).toBeInTheDocument();
+      expect(screen.queryByText('server error')).not.toBeInTheDocument();
+      const refreshButton = screen.getByRole('button', { name: 'Refresh verification' });
+      const retryButton = screen.getByRole('button', { name: 'Retry Create PR' });
+      fireEvent.click(refreshButton);
+      expect(refresh).toHaveBeenCalledWith(mockTask.id, { targetBranch: 'release/next' });
+      expect(screen.getByRole('status')).toHaveTextContent(/running verification/i);
+      expect(refreshButton).toBeDisabled();
+      expect(retryButton).toBeDisabled();
+
+      finishRefresh({ success: true, data: { state: 'verified_fresh' } });
+      await waitFor(() => expect(retryButton).toBeEnabled());
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(mockOnCreatePR).toHaveBeenCalledTimes(1);
+      fireEvent.click(retryButton);
+      expect(mockOnCreatePR).toHaveBeenNthCalledWith(2, expect.objectContaining({ targetBranch: 'release/next' }));
+      expect(await screen.findByText('https://github.com/test/pr/1')).toBeInTheDocument();
+    });
+
+    it('keeps the refusal visible when verification cannot confirm the branch', async () => {
+      mockOnCreatePR.mockResolvedValueOnce({
+        success: false, errorCode: 'VERIFICATION_UNAVAILABLE', verification: { reason: 'base_unavailable' },
+      });
+      api.refreshWorktreeVerification = vi.fn().mockResolvedValue({ success: true, data: { state: 'fallback' } });
+      renderDialog();
+      create();
+      fireEvent.click(await screen.findByRole('button', { name: 'Refresh verification' }));
+      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/could not verify a clean snapshot/i));
+      expect(screen.getByRole('alert')).toHaveTextContent(/nothing was pushed/i);
+      expect(screen.getByRole('button', { name: 'Retry Create PR' })).toBeDisabled();
+      expect(mockOnCreatePR).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      { success: true, prUrl: 'https://example.com/pull/1' },
+      { success: true, prUrl: 'https://example.com/pull/1', alreadyExists: true },
+      { success: false, error: 'Could not publish' },
+    ])('shows the human approval notice for %j', async (result) => {
+      mockOnCreatePR.mockResolvedValueOnce({ ...result, automatedChecksConfigured: false });
+      renderDialog();
+      create();
+      expect(await screen.findByText(/automated checks are not configured.*human approval only/i)).toBeInTheDocument();
     });
   });
 

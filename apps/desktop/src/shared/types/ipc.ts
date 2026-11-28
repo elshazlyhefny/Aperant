@@ -45,6 +45,8 @@ import type {
   WorktreeListResult,
   WorktreeCreatePROptions,
   WorktreeCreatePRResult,
+  WorktreeRefreshVerificationOptions,
+  WorktreeRefreshVerificationResult,
   TaskRecoveryResult,
   TaskRecoveryOptions,
   TaskMetadata,
@@ -260,6 +262,7 @@ export interface ElectronAPI extends ScheduleAPI {
   mergeWorktree: (taskId: string, options?: { noCommit?: boolean }) => Promise<IPCResult<WorktreeMergeResult>>;
   mergeWorktreePreview: (taskId: string) => Promise<IPCResult<WorktreeMergeResult>>;
   createWorktreePR: (taskId: string, options?: WorktreeCreatePROptions) => Promise<IPCResult<WorktreeCreatePRResult>>;
+  refreshWorktreeVerification: (taskId: string, options?: WorktreeRefreshVerificationOptions) => Promise<IPCResult<WorktreeRefreshVerificationResult>>;
   suggestWorktreePRTitle: (taskId: string, targetBranch?: string) => Promise<IPCResult<string | null>>;
   discardWorktree: (taskId: string, skipStatusChange?: boolean) => Promise<IPCResult<WorktreeDiscardResult>>;
   discardOrphanedWorktree: (projectId: string, specName: string) => Promise<IPCResult<WorktreeDiscardResult>>;
