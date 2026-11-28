@@ -1,10 +1,36 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AUTO_BUILD_PATHS, getSpecsDir } from '../../../shared/constants';
+import type { Project } from '../../../shared/types';
+import { WorkerBridgeCore } from '../../ai/agent/worker-bridge-core';
+import { createDeliveryReceiptRecorder } from '../../delivery-receipts';
+import { createGitHubWriter } from '../../ipc-handlers/forge/github-writer';
+import { buildGitHubIssueImportDescription } from '../../ipc-handlers/github/issue-spec-core';
+import { createOrReuseSpecForIssue, createSpecForIssue } from '../../ipc-handlers/github/spec-utils';
+import { readMetadata } from '../../ipc-handlers/issue-writeback/common';
+import { resolveHeadlessAuth } from '../auth';
+import { runCli } from '../cli';
 import { importGitHubIssue } from '../github-import';
-import type { HeadlessProject } from '../task-store';
+import { createHeadlessSpec } from '../new-spec';
+import { runHeadlessTask } from '../run-task';
+import { runServe } from '../serve';
+import { resolveHeadlessProject } from '../shared';
+import { type HeadlessProject, listHeadlessTasks, queueHeadlessTask } from '../task-store';
+import { resolveHeadlessWritebackSettings } from '../writeback';
+
+vi.mock('../../ai/agent/worker-bridge-core', () => ({ WorkerBridgeCore: vi.fn() }));
+vi.mock('../../settings-utils', () => ({ readSettingsFile: () => undefined }));
+vi.mock('../auth', () => ({ resolveHeadlessAuth: vi.fn() }));
+vi.mock('../new-spec', () => ({ createHeadlessSpec: vi.fn() }));
+vi.mock('../run-task', () => ({ runHeadlessTask: vi.fn() }));
+vi.mock('../serve', () => ({ runServe: vi.fn() }));
+vi.mock('../task-store', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../task-store')>()),
+  queueHeadlessTask: vi.fn(),
+}));
 
 const failState = vi.hoisted(() => ({ on: false }));
 vi.mock('fs', async (importOriginal) => {
@@ -233,5 +259,141 @@ describe('importGitHubIssue', () => {
     expect(await importGitHubIssue(project, { issueNumber: 7 }, { fetch: mockFetch(), env: {} }))
       .toEqual({ ok: false, error: 'Could not import o/r#7: disk full' });
     expect(specEntries()).toEqual([]);
+  });
+});
+
+// zeenha fork: exercise the real desktop writer, CLI, and task readers against the same on-disk format.
+describe('compatibility with desktop, readers and write-back', () => {
+  const roots: string[] = [];
+  const specFiles = [AUTO_BUILD_PATHS.IMPLEMENTATION_PLAN, AUTO_BUILD_PATHS.REQUIREMENTS, 'task_metadata.json'];
+  const labels = ['bug', 'help wanted'];
+  const description = buildGitHubIssueImportDescription({ ...issue, labels });
+  const unexpectedFetch = vi.fn<typeof fetch>().mockRejectedValue(new Error('Unexpected global fetch'));
+  let project: HeadlessProject;
+  let specsDir: string;
+
+  function makeProject(): HeadlessProject {
+    const dir = mkdtempSync(path.join(tmpdir(), 'github-import-compat-'));
+    roots.push(dir);
+    execFileSync('git', ['init', '-q'], { cwd: dir });
+    mkdirSync(path.join(dir, autoBuildPath));
+    writeFileSync(path.join(dir, autoBuildPath, envFile), `GITHUB_REPO=o/r\nGITHUB_TOKEN=${fakeToken}\n`);
+    return resolveHeadlessProject(dir);
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubGlobal('fetch', unexpectedFetch);
+    project = makeProject();
+    specsDir = path.join(project.path, getSpecsDir(project.autoBuildPath));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true });
+    for (const mock of [
+      queueHeadlessTask, runHeadlessTask, createHeadlessSpec, runServe, resolveHeadlessAuth, WorkerBridgeCore, unexpectedFetch,
+    ]) {
+      expect(mock).not.toHaveBeenCalled();
+    }
+  });
+
+  async function importFromCli(result: 'created' | 'already_imported'): Promise<string> {
+    const fetch = mockFetch();
+    const out = vi.fn<(text: string) => void>();
+    const err = vi.fn<(text: string) => void>();
+    const code = await runCli(['import', 'github', '7', '--project', project.path, '--json'], { fetch, env: {}, out, err });
+    expect(code).toBe(0);
+    expect(err).not.toHaveBeenCalled();
+    expect(out).toHaveBeenCalledTimes(1);
+    const [[stdout]] = out.mock.calls;
+    expect(stdout).not.toContain(fakeToken);
+    expect(stdout).not.toContain(issue.body);
+    const response = JSON.parse(stdout) as { specId: string };
+    expect(response).toEqual({
+      specId: expect.any(String), result, forge: 'github', repo: 'o/r', issueNumber: 7, status: 'backlog',
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const [[url, init]] = fetch.mock.calls;
+    expect(url).toBe(endpoint);
+    expect(init?.method ?? 'GET').toBe('GET');
+    expect(init?.body).toBeUndefined();
+    return response.specId;
+  }
+
+  it('creates only a backlog spec that task readers and opt-in write-back recognize', async () => {
+    const specId = await importFromCli('created');
+    const specDir = path.join(specsDir, specId);
+    const relativeSpec = path.join('specs', specId);
+    // Ignore only the lock directory itself: any leftover lock or other file fails this check.
+    const entries = readdirSync(path.join(project.path, autoBuildPath), { recursive: true })
+      .filter((entry) => entry !== '.locks');
+    expect(entries.sort()).toEqual([
+      envFile, 'specs', relativeSpec, ...specFiles.map((file) => path.join(relativeSpec, file)),
+    ].sort());
+    expect(listHeadlessTasks(project)).toEqual([
+      expect.objectContaining({ specId, title: issue.title, status: 'backlog' }),
+    ]);
+    const meta = readMetadata([specDir]);
+    if (!meta) throw new Error('Imported spec has no write-back metadata');
+    expect(meta).toMatchObject({ sourceType: 'github', githubIssueNumber: 7, githubUrl: issue.html_url });
+
+    const post = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({}, { status: 201 }));
+    vi.stubGlobal('fetch', post);
+    const recorder = createDeliveryReceiptRecorder(project.path, specId);
+    const { issue: settings } = resolveHeadlessWritebackSettings({ writeback: { github: true } });
+    const text = 'Aperant: task is ready for review.';
+    await createGitHubWriter(() => ({ token: fakeToken, repo: 'o/r' })).postOutcome({
+      meta, project: project as unknown as Project, event: 'review_ready', text, settings, recorder,
+    });
+    expect(post).toHaveBeenCalledTimes(1);
+    const [[url, init]] = post.mock.calls;
+    expect(url).toBe(`${endpoint}/comments`);
+    expect(init?.method).toBe('POST');
+    expect(init?.body).toBe(JSON.stringify({ body: text }));
+    expect(recorder.snapshot()).toEqual([
+      expect.objectContaining({ operation: 'issue_comment', provider: 'github', event: 'review_ready', status: 'delivered', attempts: 1 }),
+    ]);
+  });
+
+  it('writes the same three files as desktop creation apart from timestamps', async () => {
+    const specId = await importFromCli('created');
+    const desktopProject = makeProject();
+    // Allocate a different spec number in the second project; compare the contents, not the directory names.
+    mkdirSync(path.join(desktopProject.path, getSpecsDir(desktopProject.autoBuildPath), '001-unrelated'), { recursive: true });
+    const desktop = await createSpecForIssue(
+      desktopProject as unknown as Project, 7, issue.title, description, issue.html_url, labels,
+    );
+    expect(desktop.specId).not.toBe(specId);
+
+    function contents(specDir: string, file: string): string {
+      const raw = readFileSync(path.join(specDir, file), 'utf-8');
+      return file === AUTO_BUILD_PATHS.IMPLEMENTATION_PLAN
+        ? raw.replace(/^(\s*"(?:created_at|updated_at)": )"[^"\r\n]*"/gm, '$1"<timestamp>"')
+        : raw;
+    }
+
+    for (const file of specFiles) {
+      expect(contents(path.join(specsDir, specId), file), file).toBe(contents(desktop.specDir, file));
+    }
+  });
+
+  it('converges on one spec when headless and desktop import concurrently', async () => {
+    const [headless, desktop] = await Promise.all([
+      importGitHubIssue(project, { issueNumber: 7 }, { fetch: mockFetch(), env: {} }),
+      createOrReuseSpecForIssue(project as unknown as Project, 7, issue.title, description, issue.html_url, labels),
+    ]);
+    if (!headless.ok) throw new Error(headless.error);
+    expect(headless.result).toBe(desktop.status === 'created' ? 'already_imported' : 'created');
+    expect(headless.specId).toBe(desktop.specId);
+    expect(readdirSync(specsDir)).toEqual([desktop.specId]);
+  });
+
+  it('reuses a spec previously created by the non-deduping desktop path', async () => {
+    const desktop = await createSpecForIssue(
+      project as unknown as Project, 7, 'Earlier issue title', description, issue.html_url, labels,
+    );
+    expect(await importFromCli('already_imported')).toBe(desktop.specId);
+    expect(readdirSync(specsDir)).toEqual([desktop.specId]);
   });
 });
