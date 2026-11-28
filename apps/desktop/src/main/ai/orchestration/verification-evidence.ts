@@ -306,6 +306,9 @@ export function classifyVerificationEvidence(
   if (isFreshBase(baseMode) && snapshot && testedTree !== null && fetchSucceeded && fallbackReason === null) {
     return { ...view, state: 'verified_fresh', reason: null };
   }
+  // A fallback always names its reason. A pass that is neither fresh nor a
+  // recorded fallback (for example, write-tree failed) is not provable.
+  if (fallbackReason === null) return unavailable('unknown');
   return { ...view, state: 'fallback', reason: fallbackReason };
 }
 

@@ -45,7 +45,7 @@ function git(cwd: string, ...args: string[]): string {
 const view = (overrides?: Partial<Parameters<typeof resolveVerificationView>[0]>) =>
   resolveVerificationView({ worktreeSpecDir, mainSpecDir, taskDir, projectPath, baseBranch, ...overrides });
 
-function makePassedRecord(): VerificationEvidenceRecord {
+function makePassedRecord(): Extract<VerificationEvidenceRecord, { state: 'passed' }> {
   return {
     state: 'passed',
     schemaVersion: 1,

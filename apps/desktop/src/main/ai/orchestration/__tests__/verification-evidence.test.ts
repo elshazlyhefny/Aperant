@@ -220,9 +220,18 @@ describe('verification evidence classifier', () => {
     expect(classifyVerificationEvidence(ok(record), current, legacy)).toMatchObject({ state: 'fallback', reason: fallbackReason });
   });
 
-  it.each([{ testedTree: null }, { fetchSucceeded: false }, { snapshot: false, testedTree: null, fallbackReason: 'temp_worktree_failed' }] as const)(
-    'does not upgrade incomplete evidence %o', (changes) => {
-      expect(classifyVerificationEvidence(ok({ ...passed, ...changes }), current, legacy)).toMatchObject({ state: 'fallback' });
+  it('does not upgrade a recorded fallback even with a fresh base mode', () => {
+    const changes = { snapshot: false, testedTree: null, fallbackReason: 'temp_worktree_failed' } as const;
+    expect(classifyVerificationEvidence(ok({ ...passed, ...changes }), current, legacy)).toMatchObject({
+      state: 'fallback', reason: 'temp_worktree_failed',
+    });
+  });
+
+  it.each([{ testedTree: null }, { fetchSucceeded: false }] as const)(
+    'shows incomplete evidence without a fallback reason as unknown %o', (changes) => {
+      expect(classifyVerificationEvidence(ok({ ...passed, ...changes }), current, legacy)).toMatchObject({
+        state: 'unavailable', reason: 'unknown',
+      });
     },
   );
 
