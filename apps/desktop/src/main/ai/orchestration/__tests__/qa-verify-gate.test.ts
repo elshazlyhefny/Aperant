@@ -159,3 +159,132 @@ describe('QALoop with the verify gate', () => {
     expect(skipped.agents).toEqual(['qa_reviewer']);
   });
 });
+
+// zeenha fork: the gate runs after the approval is written. A run stopped in
+// between left an approval no gate had checked, and resuming used to pass it
+// straight to human review.
+describe('resuming a build that QA already approved', () => {
+  async function writeApprovedBuild(): Promise<void> {
+    await writeFile(join(specDir, 'implementation_plan.json'), JSON.stringify({
+      feature: 'f',
+      workflow_type: 'feature',
+      phases: [{ id: 'p1', name: 'Build', subtasks: [{ id: 's1', description: 'Do it', status: 'completed' }] }],
+      qa_signoff: { status: 'approved', timestamp: new Date().toISOString(), qa_session: 1, issues_found: [] },
+    }, null, 2));
+    await writeFile(join(specDir, 'qa_report.md'), 'Status: PASSED');
+  }
+
+  function orchestrator(verifyGate?: () => Promise<VerifyGateResult>) {
+    const agents: string[] = [];
+    const fixRequestsSeen: string[] = [];
+    const runSession = vi.fn(async (config: SessionRunConfig) => {
+      agents.push(config.agentType);
+      if (config.agentType === 'qa_reviewer') {
+        await writeFile(join(specDir, 'qa_report.md'), 'Status: PASSED');
+      } else {
+        fixRequestsSeen.push(await fixRequest());
+      }
+      return completed;
+    });
+    const o = new BuildOrchestrator({
+      specDir, projectDir: specDir, generatePrompt: async () => 'prompt', runSession, verifyGate,
+    });
+    return { run: () => o.run(), agents, fixRequestsSeen };
+  }
+
+  function qaLoop(verifyGate?: () => Promise<VerifyGateResult>) {
+    const agents: string[] = [];
+    const fixRequestsSeen: string[] = [];
+    const loop = new QALoop({
+      specDir,
+      projectDir: specDir,
+      maxIterations: 5,
+      verifyGate,
+      generatePrompt: async () => 'prompt',
+      runSession: async (cfg: QASessionRunConfig) => {
+        agents.push(cfg.agentType);
+        if (cfg.agentType === 'qa_reviewer') {
+          const plan = JSON.parse(await readFile(join(specDir, 'implementation_plan.json'), 'utf-8'));
+          plan.qa_signoff = { status: 'approved', timestamp: new Date().toISOString(), qa_session: 2, issues_found: [] };
+          await writeFile(join(specDir, 'implementation_plan.json'), JSON.stringify(plan, null, 2));
+        } else {
+          fixRequestsSeen.push(await fixRequest());
+        }
+        return completed;
+      },
+    });
+    return { run: () => loop.run(), agents, fixRequestsSeen };
+  }
+
+  beforeEach(writeApprovedBuild);
+
+  describe('BuildOrchestrator', () => {
+    it('runs the gate and completes without another review when it passes', async () => {
+      const verifyGate = gateSequence([PASSED]);
+      const { run, agents } = orchestrator(verifyGate);
+
+      expect((await run()).success).toBe(true);
+      expect(verifyGate).toHaveBeenCalledTimes(1);
+      expect(agents).toEqual([]);
+    });
+
+    it('sends a gate failure straight to the fixer, then reviews and gates again', async () => {
+      const verifyGate = gateSequence([FAILED, PASSED]);
+      const { run, agents, fixRequestsSeen } = orchestrator(verifyGate);
+
+      expect((await run()).success).toBe(true);
+      expect(agents).toEqual(['qa_fixer', 'qa_reviewer']);
+      expect(verifyGate).toHaveBeenCalledTimes(2);
+      expect(fixRequestsSeen[0]).toContain('npm run typecheck');
+      expect(await exists(join(specDir, 'QA_FIX_REQUEST.md'))).toBe(false);
+    });
+
+    it('completes at once without a gate, as before', async () => {
+      const { run, agents } = orchestrator();
+      expect((await run()).success).toBe(true);
+      expect(agents).toEqual([]);
+    });
+  });
+
+  describe('QALoop', () => {
+    it('runs the gate and approves without another review when it passes', async () => {
+      const verifyGate = gateSequence([PASSED]);
+      const { run, agents } = qaLoop(verifyGate);
+
+      expect((await run()).approved).toBe(true);
+      expect(verifyGate).toHaveBeenCalledTimes(1);
+      expect(agents).toEqual([]);
+    });
+
+    it('turns a gate failure into a fix request, then fixes, reviews and gates again', async () => {
+      const verifyGate = gateSequence([FAILED, PASSED]);
+      const { run, agents, fixRequestsSeen } = qaLoop(verifyGate);
+
+      expect((await run()).approved).toBe(true);
+      expect(agents).toEqual(['qa_fixer', 'qa_reviewer']);
+      expect(verifyGate).toHaveBeenCalledTimes(2);
+      expect(fixRequestsSeen[0]).toContain('npm run typecheck');
+      expect(await exists(join(specDir, 'QA_FIX_REQUEST.md'))).toBe(false);
+    });
+
+    it('does not approve when the gate fails and the fixer does not complete', async () => {
+      const verifyGate = gateSequence([FAILED]);
+      const loop = new QALoop({
+        specDir, projectDir: specDir, maxIterations: 5, verifyGate,
+        generatePrompt: async () => 'prompt',
+        runSession: async () => ({ ...completed, outcome: 'error' }),
+      });
+
+      expect((await loop.run()).approved).toBe(false);
+      const plan = JSON.parse(await readFile(join(specDir, 'implementation_plan.json'), 'utf-8'));
+      expect(plan.qa_signoff.status).toBe('rejected');
+      expect(await exists(join(specDir, 'QA_FIX_REQUEST.md'))).toBe(true);
+    });
+
+    it('approves at once without a gate, as before', async () => {
+      const { run, agents } = qaLoop();
+      expect((await run()).approved).toBe(true);
+      expect(agents).toEqual([]);
+    });
+  });
+});

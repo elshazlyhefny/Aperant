@@ -288,9 +288,19 @@ export class BuildOrchestrator extends EventEmitter {
 
       // Check if build is already complete
       if (await this.isBuildComplete()) {
-        if (this.config.requireQAVerdict && await this.readQAStatus() !== 'passed') {
+        const qaStatus = await this.readQAStatus();
+        if (this.config.requireQAVerdict && qaStatus !== 'passed') {
           this.markPhaseCompleted('coding');
           const qa = await this.runQAPhase();
+          return this.buildOutcome(qa.success, Date.now() - startTime, qa.error);
+        }
+        // zeenha fork: QA approved, but the verify gate runs after the approval is
+        // written, so a run stopped in between (app closed, machine overloaded)
+        // left an approval no gate had checked, and resuming passed it straight to
+        // human review. Run the gate now, without another review.
+        if (qaStatus === 'passed' && this.config.verifyGate) {
+          this.markPhaseCompleted('coding');
+          const qa = await this.runQAPhase({ approvedOnResume: true });
           return this.buildOutcome(qa.success, Date.now() - startTime, qa.error);
         }
         this.transitionPhase('complete', 'Build already complete');
@@ -540,43 +550,54 @@ export class BuildOrchestrator extends EventEmitter {
 
   /**
    * Run QA review and optional QA fixing loop.
+   *
+   * zeenha fork: `approvedOnResume` skips the first review because QA already
+   * approved; the verify gate below then checks that approval.
    */
-  private async runQAPhase(): Promise<{ success: boolean; error?: string }> {
+  private async runQAPhase(
+    options: { approvedOnResume?: boolean } = {}
+  ): Promise<{ success: boolean; error?: string }> {
     // QA review
     this.transitionPhase('qa_review', 'Running QA review');
 
     const maxQACycles = 3;
     let noVerdictRetried = false;
     let gateWroteFixRequest = false;
+    let skipReview = options.approvedOnResume === true;
     for (let cycle = 0; cycle < maxQACycles; cycle++) {
       if (this.aborted) {
         return { success: false, error: 'Build cancelled' };
       }
 
-      this.iteration++;
-      this.emitTyped('iteration-start', this.iteration, 'qa_review');
+      if (skipReview) {
+        skipReview = false;
+        this.emitTyped('log', 'QA already approved this build; running the verify gate before completing.');
+      } else {
+        this.iteration++;
+        this.emitTyped('iteration-start', this.iteration, 'qa_review');
 
-      const reviewPrompt = await this.config.generatePrompt('qa_reviewer', 'qa_review', {
-        iteration: this.iteration,
-        attemptCount: cycle,
-      });
+        const reviewPrompt = await this.config.generatePrompt('qa_reviewer', 'qa_review', {
+          iteration: this.iteration,
+          attemptCount: cycle,
+        });
 
-      const reviewResult = await this.config.runSession({
-        agentType: 'qa_reviewer',
-        phase: 'qa',
-        systemPrompt: reviewPrompt,
-        specDir: this.config.specDir,
-        projectDir: this.config.projectDir,
-        sessionNumber: this.iteration,
-        abortSignal: this.config.abortSignal,
-        cliModel: this.config.cliModel,
-        cliThinking: this.config.cliThinking,
-      });
+        const reviewResult = await this.config.runSession({
+          agentType: 'qa_reviewer',
+          phase: 'qa',
+          systemPrompt: reviewPrompt,
+          specDir: this.config.specDir,
+          projectDir: this.config.projectDir,
+          sessionNumber: this.iteration,
+          abortSignal: this.config.abortSignal,
+          cliModel: this.config.cliModel,
+          cliThinking: this.config.cliThinking,
+        });
 
-      this.emitTyped('session-complete', reviewResult, 'qa_review');
+        this.emitTyped('session-complete', reviewResult, 'qa_review');
 
-      if (reviewResult.outcome === 'cancelled') {
-        return { success: false, error: 'Build cancelled' };
+        if (reviewResult.outcome === 'cancelled') {
+          return { success: false, error: 'Build cancelled' };
+        }
       }
 
       // Check QA result

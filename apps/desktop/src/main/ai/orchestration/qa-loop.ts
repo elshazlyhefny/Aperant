@@ -217,12 +217,23 @@ export class QALoop extends EventEmitter {
       }
 
       // Check if already approved (unless human feedback pending)
-      const hasHumanFeedback = await this.hasHumanFeedback();
+      let hasHumanFeedback = await this.hasHumanFeedback();
       if (!hasHumanFeedback) {
         const currentStatus = await this.readQASignoff();
         if (currentStatus?.status === 'approved') {
-          this.emitTyped('log', 'Build already approved by QA');
-          return this.outcome(true, 0, Date.now() - startTime);
+          // zeenha fork: the verify gate runs after the approval is written, so a
+          // run stopped in between left an approval no gate had checked. Check it
+          // now; a failure writes QA_FIX_REQUEST.md, which the fixer below handles
+          // like a change request before the loop reviews and gates again.
+          const gate = await this.runGateOnExistingApproval();
+          if (gate === 'cancelled') {
+            return this.outcome(false, 0, Date.now() - startTime, 'cancelled');
+          }
+          if (gate === 'passed') {
+            this.emitTyped('log', 'Build already approved by QA');
+            return this.outcome(true, 0, Date.now() - startTime);
+          }
+          hasHumanFeedback = true;
         }
       }
 
@@ -533,6 +544,23 @@ export class QALoop extends EventEmitter {
   /**
    * Check if human feedback file exists.
    */
+  /**
+   * zeenha fork: run the verify gate against an approval left by an earlier run.
+   * 'passed' also covers a loop without a gate. On 'failed' the fix request is
+   * written and the signoff marked rejected.
+   */
+  private async runGateOnExistingApproval(): Promise<'passed' | 'failed' | 'cancelled'> {
+    if (!this.config.verifyGate) return 'passed';
+    this.emitTyped('log', 'QA already approved this build; running the verify gate before completing.');
+    const gate = await this.config.verifyGate(this.config.abortSignal);
+    if (this.aborted) return 'cancelled';
+    this.emitTyped('log', describeVerifyGateResult(gate));
+    if (gate.status !== 'failed') return 'passed';
+    await writeVerifyGateFixRequest(this.config.specDir, gate);
+    await this.markSignoffRejected([verifyGateIssue(gate)]);
+    return 'failed';
+  }
+
   private async hasHumanFeedback(): Promise<boolean> {
     try {
       await readFile(join(this.config.specDir, 'QA_FIX_REQUEST.md'), 'utf-8');
