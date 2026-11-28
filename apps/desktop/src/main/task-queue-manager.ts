@@ -37,6 +37,11 @@ export interface TaskQueueDeps {
    * Errors count as ok, so a broken check never stalls the queue.
    */
   checkCapacity?: (projectId: string, task: Task) => Promise<CapacityCheckResult>;
+  /**
+   * zeenha fork: whether an agent is running for the task. A task in ai_review
+   * with a running agent (QA review or fixes) counts toward the parallel limit.
+   */
+  isRunning?: (taskId: string) => boolean;
 }
 
 interface CapacityBlock {
@@ -282,10 +287,21 @@ export class TaskQueueManager {
     return project?.settings?.maxParallelTasks ?? DEFAULT_MAX_PARALLEL_TASKS;
   }
 
-  /** Tasks counting toward capacity: in_progress, plus promoted ones whose file still reads 'queue'. */
+  /**
+   * Tasks counting toward capacity: in_progress, promoted ones whose file still reads
+   * 'queue', and ai_review tasks whose agent is running.
+   * zeenha fork: QA used to free the slot, so a task entering ai_review started the
+   * next queued task and six tasks ran with a limit of 3. An ai_review task with no
+   * running agent (the app closed mid-QA) does not count, so it cannot block the queue.
+   */
   private countRunning(tasks: Task[], promoted?: Set<string>): number {
+    const isRunning = this.deps?.isRunning;
     return tasks.filter(
-      (t) => isActive(t) && (t.status === 'in_progress' || (t.status === 'queue' && promoted?.has(t.id)))
+      (t) =>
+        isActive(t) &&
+        (t.status === 'in_progress' ||
+          (t.status === 'queue' && promoted?.has(t.id)) ||
+          (t.status === 'ai_review' && isRunning?.(t.id) === true))
     ).length;
   }
 
