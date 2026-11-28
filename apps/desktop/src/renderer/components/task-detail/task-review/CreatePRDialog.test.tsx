@@ -480,6 +480,32 @@ describe('CreatePRDialog', () => {
       create();
       expect(await screen.findByText(/automated checks are not configured.*human approval only/i)).toBeInTheDocument();
     });
+
+    it.each([false, true])(
+      'shows the human approval notice in the success view (alreadyExists: %s)',
+      async (alreadyExists) => {
+        mockOnCreatePR.mockResolvedValueOnce({
+          success: true, prUrl: 'https://example.com/pull/7', alreadyExists, automatedChecksConfigured: false,
+        });
+        renderDialog();
+        create();
+        // The success view (PR link) and the notice render together.
+        expect(await screen.findByText('https://example.com/pull/7')).toBeInTheDocument();
+        if (alreadyExists) expect(screen.getByText(/already exists/i)).toBeInTheDocument();
+        expect(screen.getByText(/automated checks are not configured.*human approval only/i)).toBeInTheDocument();
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      },
+    );
+
+    it('does not show the human approval notice when automated checks are configured', async () => {
+      mockOnCreatePR.mockResolvedValueOnce({
+        success: true, prUrl: 'https://example.com/pull/8', automatedChecksConfigured: true,
+      });
+      renderDialog();
+      create();
+      expect(await screen.findByText('https://example.com/pull/8')).toBeInTheDocument();
+      expect(screen.queryByText(/automated checks are not configured/i)).not.toBeInTheDocument();
+    });
   });
 
   // zeenha fork: AI-suggested conventional PR title
