@@ -61,7 +61,7 @@ describe('GITHUB_IMPORT_ISSUES', () => {
         html_url: `https://github.com/o/r/issues/${number}`,
       };
     });
-    registerImportIssues({ startSpecCreation } as AgentManager);
+    registerImportIssues({ startSpecCreation } as unknown as AgentManager);
   });
 
   afterEach(() => {
@@ -109,6 +109,9 @@ describe('GITHUB_IMPORT_ISSUES', () => {
 
     expect(readdirSync(specsDir)).toHaveLength(2);
     expect(startSpecCreation).toHaveBeenCalledTimes(2);
-    expect(startSpecCreation.mock.calls.map(call => call[4]?.githubIssueNumber)).toEqual([7, 8]);
+    expect(startSpecCreation.mock.calls.map(call => call[4])).toEqual([
+      expect.objectContaining({ githubIssueNumber: 7 }),
+      expect.objectContaining({ githubIssueNumber: 8 }),
+    ]);
   });
 });
