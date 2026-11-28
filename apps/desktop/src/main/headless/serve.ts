@@ -423,6 +423,8 @@ export async function runServe(options: ServeOptions): Promise<number> {
         return { success: false, error: error instanceof Error ? error.message : String(error) };
       }
     },
+    // zeenha fork: a task in QA (ai_review) still holds its parallel slot
+    isRunning: (taskId) => runs.has(taskId),
   });
 
   const scheduleStore = createScheduleFileStore(

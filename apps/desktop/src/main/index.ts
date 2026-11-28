@@ -561,6 +561,11 @@ app.whenReady().then(() => {
   scheduleService = setupIpcHandlers(agentManager, terminalManager, () => mainWindow);
   const activeScheduleService = scheduleService;
   agentManager.on('exit', (taskId: string) => activeScheduleService.onAgentExit(taskId));
+  // zeenha fork: an agent that exits while its task stays in ai_review frees a
+  // parallel slot without a status change, so run a queue pass.
+  agentManager.on('exit', (_taskId: string, _code: number | null, _processType?: string, projectId?: string) => {
+    void taskQueueManager.requestProcess(projectId);
+  });
   scheduleService.start();
   // zeenha fork: claim every project's queue lock at startup
   try {

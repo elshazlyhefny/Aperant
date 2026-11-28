@@ -89,6 +89,8 @@ export function setupIpcHandlers(
     getProjects: () => projectStore.getProjects(),
     getTasks: (projectId) => projectStore.getTasks(projectId),
     promote: (taskId) => applyTaskStatusUpdate(agentManager, getMainWindow, taskId, 'in_progress'),
+    // zeenha fork: a task in QA (ai_review) still holds its parallel slot
+    isRunning: (taskId) => agentManager.isRunning(taskId),
     emitState: (_projectId, state) =>
       safeSendToRenderer(getMainWindow, IPC_CHANNELS.TASK_QUEUE_STATE_CHANGE, state),
     canProcess: (projectId) => {
