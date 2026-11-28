@@ -4,6 +4,7 @@
  * `serve` is long-running: it runs the project's task queue and recurring schedules until stopped.
  * `stop <spec>` asks a running serve daemon to stop one task (it writes a stop request file).
  * `check [<spec>]` checks readiness without starting an agent.
+ * `why [<spec>]` reads the daemon's last queue diagnostics.
  * No Sentry, no app-logger and no electron import may appear below this file.
  */
 import { readFileSync, realpathSync } from 'node:fs';
@@ -15,6 +16,7 @@ import { isValidTaskId } from '../utils/spec-path-helpers';
 import { createHeadlessSpec } from './new-spec';
 import { renderPreflightJson, renderPreflightText, runPreflight } from './preflight';
 import { createProgressReporter } from './progress';
+import { explainQueue, renderQueueWhyJson, renderQueueWhyText } from './queue-why';
 import { runHeadlessTask } from './run-task';
 import { runServe } from './serve';
 import { HeadlessSetupError, resolveDeliveryReceiptRoot, resolveHeadlessProject } from './shared';
@@ -32,6 +34,7 @@ Commands:
   serve           Run the project's task queue and recurring schedules until stopped
   list            List the project's tasks (id, status, title)
   queue <spec>    Move a backlog task to the queue for a running serve daemon
+  why [<spec>]    Explain what the daemon is waiting on (supports --project and --json)
   receipts <spec> Read the task's local delivery history (supports --project and --json)
   stop <spec>     Ask a running serve daemon to stop one task
   help            Show this help
@@ -41,7 +44,7 @@ Options for run (they also apply to new --run):
   --config <file>       JSON config file
   --base-branch <name>  Branch the task worktree is created from
   --no-push             Do not push the task branch
-  --json                Print machine-readable events (also for list, queue, stop and receipts)
+  --json                Print machine-readable output (also for list, queue, why, stop and receipts)
   --verbose             Print detailed progress
   --run                 With new: run the build after the spec is created
   --queue               With new: queue the spec for a running serve daemon
@@ -75,6 +78,10 @@ Exit codes for serve:
   0  stopped cleanly
   1  error
   3  the project queue is held by another process
+
+Exit codes for why:
+  0  report printed (including unavailable or stale diagnostics)
+  1  error, such as an unknown spec or bad arguments
 
 Exit codes for list, queue, stop and receipts:
   0  ok
@@ -152,7 +159,7 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
     err(`--daemon only applies to the check command\n\n${USAGE}`);
     return 1;
   }
-  if (command === 'list' || command === 'queue') {
+  if (command === 'list' || command === 'queue' || command === 'why') {
     if (command === 'list' ? arg || extra.length > 0 : extra.length > 0) {
       err(`Too many arguments\n\n${USAGE}`);
       return 1;
@@ -186,6 +193,23 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
         const statusWidth = Math.max(0, ...tasks.map((t) => t.status.length));
         for (const t of tasks) out(`${t.specId.padEnd(idWidth)}  ${t.status.padEnd(statusWidth)}  ${t.title}\n`);
       }
+      return 0;
+    }
+    // zeenha fork: read the current owner's snapshot without evaluating the queue.
+    if (command === 'why') {
+      let report: ReturnType<typeof explainQueue>;
+      try {
+        report = explainQueue({ projectPath: project.path, projectId: project.id, specQuery: arg });
+      } catch {
+        // Do not echo an exception that may contain task metadata or other private data.
+        err('Could not read queue diagnostics\n');
+        return 1;
+      }
+      if ('error' in report) {
+        err(`${report.error}\n`);
+        return 1;
+      }
+      out(values.json ? renderQueueWhyJson(report) : renderQueueWhyText(report));
       return 0;
     }
     const queued = await queueHeadlessTask(project, arg as string);
