@@ -2,6 +2,8 @@
  * zeenha fork: an LLM approval only stands when the verify gate passes. Both QA
  * paths (the build orchestrator's QA phase and the standalone QA loop) must turn
  * a gate failure into a rejection that the fixer then works on.
+ * Recording evidence must preserve those verdicts and never rerun checks for
+ * an already-approved build.
  */
 import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -12,7 +14,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionResult } from '../../session/types';
 import { BuildOrchestrator, type SessionRunConfig } from '../build-orchestrator';
 import { QALoop, type QASessionRunConfig } from '../qa-loop';
-import type { VerifyGateResult } from '../verify-gate';
+import {
+  computeVerificationConfigFingerprint,
+  createEvidenceRecordingGate,
+  readVerificationEvidence,
+  VERIFICATION_EVIDENCE_FILE,
+} from '../verification-evidence';
+import type { VerifyGateFacts, VerifyGateResult } from '../verify-gate';
 
 let specDir: string;
 beforeEach(async () => {
@@ -28,14 +36,40 @@ const completed: SessionResult = {
 const exists = (path: string) => access(path).then(() => true, () => false);
 const fixRequest = () => readFile(join(specDir, 'QA_FIX_REQUEST.md'), 'utf-8');
 
-const FAILED: VerifyGateResult = {
-  status: 'failed', reason: 'command_failed', command: 'npm run typecheck',
-  outputTail: 'error TS2322: Type string is not assignable', base: 'origin/main', baseMerged: true, notes: [],
+const COMMAND = 'npm run typecheck';
+const BASE_COMMIT = 'b'.repeat(40);
+const facts: VerifyGateFacts = {
+  taskHead: 'a'.repeat(40),
+  testedTree: 'c'.repeat(40),
+  baseRef: 'refs/remotes/origin/main',
+  baseCommit: BASE_COMMIT,
+  fetchSucceeded: true,
+  fetchedCommit: BASE_COMMIT,
+  baseMode: 'fresh_merged',
+  fallbackReason: null,
+  dirtyAtRun: false,
+  snapshot: true,
 };
-const PASSED: VerifyGateResult = { status: 'passed', base: 'origin/main', baseMerged: true, notes: [] };
+const FAILED: VerifyGateResult = {
+  status: 'failed', reason: 'command_failed', command: COMMAND,
+  outputTail: 'error TS2322: Type string is not assignable',
+  failedCommandIndex: 0, timedOut: false, aborted: false,
+  base: 'origin/main', baseMerged: true, notes: [], facts,
+};
+const PASSED: VerifyGateResult = { status: 'passed', base: 'origin/main', baseMerged: true, notes: [], facts };
 
 function gateSequence(results: VerifyGateResult[]) {
   return vi.fn(async () => results.shift() ?? PASSED);
+}
+
+function recordingGate(gate: () => Promise<VerifyGateResult>) {
+  return createEvidenceRecordingGate(gate, {
+    specDirs: [specDir],
+    configFingerprint: computeVerificationConfigFingerprint({ commands: [COMMAND], baseBranch: 'main' }),
+    commandCount: 1,
+    readTaskHead: async () => facts.taskHead,
+    log: vi.fn(),
+  });
 }
 
 describe('BuildOrchestrator QA phase with the verify gate', () => {
@@ -62,7 +96,7 @@ describe('BuildOrchestrator QA phase with the verify gate', () => {
 
   it('sends a gate failure to the fixer even though the reviewer approved', async () => {
     const verifyGate = gateSequence([FAILED, PASSED]);
-    const { runQA, agents, fixRequestsSeen, logs } = build(verifyGate);
+    const { runQA, agents, fixRequestsSeen, logs } = build(recordingGate(verifyGate));
 
     expect(await runQA()).toEqual({ success: true });
     expect(agents).toEqual(['qa_reviewer', 'qa_fixer', 'qa_reviewer']);
@@ -71,16 +105,22 @@ describe('BuildOrchestrator QA phase with the verify gate', () => {
     expect(fixRequestsSeen[0]).toContain('error TS2322');
     expect(logs.some((l) => l.startsWith('Verify gate failed'))).toBe(true);
     expect(await exists(join(specDir, 'QA_FIX_REQUEST.md'))).toBe(false);
+    expect(await readVerificationEvidence(specDir)).toMatchObject({
+      kind: 'ok', record: { state: 'passed', testedTree: facts.testedTree },
+    });
   });
 
   it('fails the build, leaving no approving report, when the gate keeps failing', async () => {
-    const { runQA, agents } = build(gateSequence([FAILED, FAILED, FAILED]));
+    const { runQA, agents } = build(recordingGate(gateSequence([FAILED, FAILED, FAILED])));
 
     expect(await runQA()).toEqual({ success: false, error: 'QA review failed after maximum fix cycles' });
     expect(agents).toEqual(['qa_reviewer', 'qa_fixer', 'qa_reviewer', 'qa_fixer', 'qa_reviewer']);
     const report = await readFile(join(specDir, 'qa_report.md'), 'utf-8');
     expect(report.toLowerCase()).not.toContain('status: passed');
     expect(report).toContain('Status: REJECTED');
+    expect(await readVerificationEvidence(specDir)).toMatchObject({
+      kind: 'ok', record: { state: 'failed', failureKind: 'command_failed', failedCommandIndex: 0 },
+    });
   });
 
   it('behaves as before without a gate or with a skipped one', async () => {
@@ -130,7 +170,7 @@ describe('QALoop with the verify gate', () => {
 
   it('flips an approval to a rejection, runs the fixer, then approves once the gate passes', async () => {
     const verifyGate = gateSequence([FAILED, PASSED]);
-    const { outcome, agents, fixRequestsSeen } = await runLoop(verifyGate);
+    const { outcome, agents, fixRequestsSeen } = await runLoop(recordingGate(verifyGate));
 
     expect(outcome.approved).toBe(true);
     expect(agents).toEqual(['qa_reviewer', 'qa_fixer', 'qa_reviewer']);
@@ -140,15 +180,36 @@ describe('QALoop with the verify gate', () => {
     expect(plan.qa_iteration_history[0].issues[0].title).toBe('Verify gate: npm run typecheck failed');
     // Approval clears the gate's request, like a reviewer's
     expect(await exists(join(specDir, 'QA_FIX_REQUEST.md'))).toBe(false);
+    expect(await readVerificationEvidence(specDir)).toMatchObject({
+      kind: 'ok', record: { state: 'passed', testedTree: facts.testedTree },
+    });
   });
 
   it('does not leave an approved signoff behind when it stops on a gate failure', async () => {
-    const { outcome } = await runLoop(gateSequence([FAILED]), 1);
+    const { outcome } = await runLoop(recordingGate(gateSequence([FAILED])), 1);
 
     expect(outcome.approved).toBe(false);
     const plan = JSON.parse(await readFile(planPath(), 'utf-8'));
     expect(plan.qa_signoff.status).toBe('rejected');
     expect(await exists(join(specDir, 'QA_FIX_REQUEST.md'))).toBe(true);
+    expect(await readVerificationEvidence(specDir)).toMatchObject({
+      kind: 'ok', record: { state: 'failed', failureKind: 'command_failed', failedCommandIndex: 0 },
+    });
+  });
+
+  it('does not call the gate or replace existing evidence for an already-approved build', async () => {
+    await approve();
+    await recordingGate(gateSequence([PASSED]))();
+    const evidencePath = join(specDir, VERIFICATION_EVIDENCE_FILE);
+    const existing = await readFile(evidencePath, 'utf-8');
+    const verifyGate = vi.fn(recordingGate(gateSequence([FAILED])));
+
+    const { outcome, agents } = await runLoop(verifyGate);
+
+    expect(outcome.approved).toBe(true);
+    expect(agents).toEqual([]);
+    expect(verifyGate).not.toHaveBeenCalled();
+    expect(await readFile(evidencePath, 'utf-8')).toBe(existing);
   });
 
   it('approves at once without a gate or with a skipped one', async () => {
