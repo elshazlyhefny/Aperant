@@ -240,6 +240,7 @@ export class TaskQueueManager {
       projectId,
       maxParallelTasks: this.getLimit(projectId),
       inProgressCount,
+      reviewRunningTaskIds: tasks.filter((t) => isActive(t) && this.isReviewRunning(t)).map((t) => t.id),
       queuedTaskIds: queued.map((t) => t.id),
       skippedTaskIds: [...(this.skipped.get(projectId) ?? [])],
       ...this.capacityState(projectId),
@@ -295,14 +296,16 @@ export class TaskQueueManager {
    * running agent (the app closed mid-QA) does not count, so it cannot block the queue.
    */
   private countRunning(tasks: Task[], promoted?: Set<string>): number {
-    const isRunning = this.deps?.isRunning;
     return tasks.filter(
       (t) =>
         isActive(t) &&
-        (t.status === 'in_progress' ||
-          (t.status === 'queue' && promoted?.has(t.id)) ||
-          (t.status === 'ai_review' && isRunning?.(t.id) === true))
+        (t.status === 'in_progress' || (t.status === 'queue' && promoted?.has(t.id)) || this.isReviewRunning(t))
     ).length;
+  }
+
+  /** zeenha fork: an ai_review task whose agent is running (QA review or fixes). */
+  private isReviewRunning(t: Task): boolean {
+    return t.status === 'ai_review' && this.deps?.isRunning?.(t.id) === true;
   }
 
   private candidates(tasks: Task[], promoted: Set<string> | undefined, attempted: Set<string>): Task[] {
