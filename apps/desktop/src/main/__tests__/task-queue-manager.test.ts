@@ -323,6 +323,13 @@ describe('TaskQueueManager ai_review capacity', () => {
     await mgr.requestProcess('p1');
     expect(promote).not.toHaveBeenCalled();
     expect(mgr.getState('p1').inProgressCount).toBe(2);
+    expect(mgr.getState('p1').reviewRunningTaskIds).toEqual(['qa1', 'qa2']);
+  });
+
+  it('reports only ai_review tasks whose agent is running', () => {
+    const tasks = [makeTask('qa', 'ai_review'), makeTask('stale', 'ai_review'), makeTask('code', 'in_progress')];
+    const { mgr } = setupWithRunning(3, tasks, new Set(['qa', 'code']));
+    expect(mgr.getState('p1').reviewRunningTaskIds).toEqual(['qa']);
   });
 
   it('counts coding and QA together against one limit', async () => {
