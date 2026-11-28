@@ -36,6 +36,7 @@ import { registerAppUpdateHandlers } from './app-update-handlers';
 import { registerDebugHandlers } from './debug-handlers';
 import { registerClaudeCodeHandlers } from './claude-code-handlers';
 import { registerSandboxHandlers } from './sandbox-handlers';
+import { registerReadinessHandlers } from './readiness-handlers';
 import { registerMcpHandlers } from './mcp-handlers';
 import { registerProfileHandlers } from './profile-handlers';
 import { registerScreenshotHandlers } from './screenshot-handlers';
@@ -209,6 +210,9 @@ export function setupIpcHandlers(
   // Bash sandbox availability
   registerSandboxHandlers();
 
+  // zeenha fork: read-only project readiness check
+  registerReadinessHandlers();
+
   // MCP server health check handlers
   registerMcpHandlers();
 
@@ -256,6 +260,7 @@ export {
   registerDebugHandlers,
   registerClaudeCodeHandlers,
   registerSandboxHandlers,
+  registerReadinessHandlers,
   registerMcpHandlers,
   registerProfileHandlers,
   registerScreenshotHandlers,
