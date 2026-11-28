@@ -83,7 +83,9 @@ export class GitHubAPIError extends Error {
 export async function githubFetch(
   token: string,
   endpoint: string,
-  options: RequestInit = {}
+  options: RequestInit = {},
+  // zeenha fork: let headless callers and tests inject fetch without changing existing callers.
+  fetchImpl: typeof fetch = fetch
 ): Promise<unknown> {
   const url = endpoint.startsWith('http')
     ? endpoint
@@ -91,7 +93,7 @@ export async function githubFetch(
 
   // CodeQL: file data in outbound request - validate token is a non-empty string before use
   const safeToken = typeof token === 'string' && token.length > 0 ? token : '';
-  const response = await fetch(url, {
+  const response = await fetchImpl(url, {
     ...options,
     headers: {
       'Accept': 'application/vnd.github+json',
