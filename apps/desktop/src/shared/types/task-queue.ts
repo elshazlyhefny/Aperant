@@ -1,3 +1,79 @@
+import type { DependencyBlockerReason } from '../utils/task-dependencies';
+
+// zeenha fork: the queue owner and both consumers share these diagnostic codes and shapes.
+export const QUEUE_WAIT_REASON_CODES = [
+  'dependencies',
+  'overlap_hold',
+  'scheduled',
+  'starting',
+  'promotion_failed',
+  'account_capacity',
+  'parallel_limit',
+  'awaiting_pass',
+  'owner_unavailable',
+  'diagnostics_stale'
+] as const;
+export type QueueWaitReasonCode = (typeof QUEUE_WAIT_REASON_CODES)[number];
+
+export const QUEUE_RETRY_KINDS = ['known_reset', 'estimated_backoff', 'unavailable'] as const;
+export type QueueRetryKind = (typeof QUEUE_RETRY_KINDS)[number];
+
+export interface QueueDependencyBlockerInfo {
+  taskId: string;
+  title: string;
+  reason: DependencyBlockerReason;
+}
+
+export interface QueuedTaskDiagnostic {
+  taskId: string;
+  projectId: string;
+  primary: QueueWaitReasonCode;
+  reasons: QueueWaitReasonCode[];
+  /** 1-based position among eligible tasks that have not been promoted. */
+  position?: number;
+  blockers?: QueueDependencyBlockerInfo[];
+  holdUntilTaskId?: string;
+  retryAt?: number;
+  retryKind?: QueueRetryKind;
+}
+
+export interface QueueDiagnosticsOwner {
+  kind: 'desktop' | 'daemon';
+  label: string;
+  /** Internal ownership proof; omit before sending diagnostics to consumers. */
+  token?: string;
+}
+
+export interface QueueDiagnosticsSnapshot {
+  version: 1;
+  projectId: string;
+  projectPath?: string;
+  owner: QueueDiagnosticsOwner;
+  evaluatedAt: number;
+  maxParallelTasks: number;
+  inProgressCount: number;
+  tasks: QueuedTaskDiagnostic[];
+}
+
+export type QueueDiagnosticsUnavailableDetail =
+  | 'no_daemon'
+  | 'desktop_owner'
+  | 'no_snapshot'
+  | 'token_mismatch'
+  | 'too_old'
+  | 'holder_stale'
+  | 'other_project';
+
+export type QueueWaitDiagnosticsResult =
+  | { state: 'ok'; snapshot: QueueDiagnosticsSnapshot }
+  | {
+      state: 'owner_unavailable' | 'diagnostics_stale';
+      projectId: string;
+      detail: QueueDiagnosticsUnavailableDetail;
+      owner?: Omit<QueueDiagnosticsOwner, 'token'>;
+      evaluatedAt?: number;
+    };
+
 /** Queue state for one project, sent from the main-process task queue manager. */
 export interface TaskQueueState {
   projectId: string;
@@ -25,6 +101,8 @@ export interface TaskQueueState {
   capacityBlockedReason?: string;
   /** zeenha fork: true when capacityBlockedUntil is a backoff guess, not a known reset time */
   capacityRetryEstimated?: boolean;
+  /** zeenha fork: optional per-task wait reasons from the active queue owner. */
+  waitDiagnostics?: QueueWaitDiagnosticsResult;
 }
 
 /** zeenha fork: main -> renderer outcome of a daemon stop request that did not take effect. */

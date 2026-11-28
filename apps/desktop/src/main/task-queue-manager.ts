@@ -1,4 +1,14 @@
-import type { Project, ReviewReason, Task, TaskStatus, TaskQueueState } from '../shared/types';
+import type {
+  Project,
+  QueuedTaskDiagnostic,
+  QueueDiagnosticsOwner,
+  QueueDiagnosticsSnapshot,
+  QueueWaitReasonCode,
+  ReviewReason,
+  Task,
+  TaskQueueState,
+  TaskStatus
+} from '../shared/types';
 import { DEFAULT_MAX_PARALLEL_TASKS } from '../shared/constants/queue';
 import { evaluateTaskDependencies } from '../shared/utils/task-dependencies';
 import { isHoldActive } from '../shared/utils/file-overlap';
@@ -142,13 +152,18 @@ export class TaskQueueManager {
    */
   reportCapacityExhausted(projectId: string, reason: string, retryAt?: number): void {
     if (!this.deps) return;
-    // One task's reset can be days away while another account frees up sooner, so a
-    // reported stop waits at most the backoff cap; checkCapacity then decides again.
-    if (retryAt !== undefined) retryAt = Math.min(retryAt, Date.now() + CAPACITY_BACKOFF_MAX_MS);
+    // zeenha fork: a stop waits at most the backoff cap. A clamped reset is
+    // a re-check time (another account may free up sooner), not a known reset.
+    let clamped = false;
+    if (retryAt !== undefined) {
+      const cap = Date.now() + CAPACITY_BACKOFF_MAX_MS;
+      clamped = retryAt > cap;
+      retryAt = Math.min(retryAt, cap);
+    }
     const current = this.activeCapacityBlock(projectId);
     // Tasks running together hit the limit together; one cooldown covers them all.
     if (current && (!retryAt || retryAt <= current.until)) return;
-    this.blockCapacity(projectId, reason, retryAt);
+    this.blockCapacity(projectId, reason, retryAt, clamped);
   }
 
   /**
@@ -166,13 +181,14 @@ export class TaskQueueManager {
     this.capacityBackoffSteps.clear();
   }
 
-  private activeCapacityBlock(projectId: string): CapacityBlock | undefined {
+  // zeenha fork: diagnostics evaluate the block at the snapshot's timestamp.
+  private activeCapacityBlock(projectId: string, now = Date.now()): CapacityBlock | undefined {
     const block = this.capacityBlocks.get(projectId);
-    if (block && block.until > Date.now()) return block;
+    if (block && block.until > now) return block;
     return undefined;
   }
 
-  private blockCapacity(projectId: string, reason: string, retryAt?: number): void {
+  private blockCapacity(projectId: string, reason: string, retryAt?: number, clamped = false): void {
     const now = Date.now();
     const known = retryAt !== undefined && Number.isFinite(retryAt) && retryAt > now;
     let delay: number;
@@ -183,6 +199,8 @@ export class TaskQueueManager {
       delay = Math.min(CAPACITY_BACKOFF_BASE_MS * 2 ** step, CAPACITY_BACKOFF_MAX_MS);
       this.capacityBackoffSteps.set(projectId, step + 1);
     }
+    // zeenha fork: a timer that must wake before the reset only estimates when to retry.
+    const estimated = !known || clamped || delay > MAX_TIMER_MS;
     delay = Math.min(delay, MAX_TIMER_MS);
     const previous = this.capacityBlocks.get(projectId);
     if (previous) clearTimeout(previous.timer);
@@ -192,7 +210,7 @@ export class TaskQueueManager {
       void this.requestProcess(projectId);
     }, delay);
     timer.unref?.();
-    this.capacityBlocks.set(projectId, { until: now + delay, reason, estimated: !known, timer });
+    this.capacityBlocks.set(projectId, { until: now + delay, reason, estimated, timer });
     appLogPort.warn(
       `[Queue] Waiting for account capacity in project ${projectId} until ${new Date(now + delay).toISOString()}: ${reason}`
     );
@@ -244,6 +262,74 @@ export class TaskQueueManager {
       queuedTaskIds: queued.map((t) => t.id),
       skippedTaskIds: [...(this.skipped.get(projectId) ?? [])],
       ...this.capacityState(projectId),
+    };
+  }
+
+  /**
+   * zeenha fork: explain the active owner's queue without checking ownership or
+   * provider capacity, running a pass, or changing any queue state.
+   */
+  getQueueDiagnostics(projectId: string, owner: QueueDiagnosticsOwner, now = Date.now()): QueueDiagnosticsSnapshot {
+    const deps = this.requireDeps();
+    const tasks = deps.getTasks(projectId);
+    const project = deps.getProjects().find((p) => p.id === projectId);
+    const promoted = this.promotedIds.get(projectId);
+    const skipped = new Set(this.skipped.get(projectId));
+    const maxParallelTasks = this.getLimit(projectId);
+    const inProgressCount = this.countRunning(tasks, promoted);
+    const atLimit = inProgressCount >= maxParallelTasks;
+    const block = this.activeCapacityBlock(projectId, now);
+
+    let position = 0;
+    const diagnostics = tasks
+      .filter((t) => t.status === 'queue' && isActive(t))
+      .sort((a, b) => createdAtMs(a) - createdAtMs(b))
+      .map((task): QueuedTaskDiagnostic => {
+        const scheduled = Boolean(task.metadata?.scheduleId);
+        const dependencies = evaluateTaskDependencies(task, tasks);
+        const depsBlocked = dependencies.state !== 'ready';
+        const held = isHoldActive(task, tasks);
+        const starting = promoted?.has(task.id);
+        const eligible = !scheduled && !depsBlocked && !held && !starting;
+
+        // Insert reasons in primary-reason precedence, keeping secondary causes visible.
+        const reasons: QueueWaitReasonCode[] = [];
+        if (scheduled) reasons.push('scheduled');
+        if (depsBlocked) reasons.push('dependencies');
+        if (held) reasons.push('overlap_hold');
+        if (starting) reasons.push('starting');
+        if (skipped.has(task.id)) reasons.push('promotion_failed');
+
+        const waitsForQueue = !starting && (eligible || depsBlocked || held);
+        const capacity = waitsForQueue ? block : undefined;
+        if (capacity) reasons.push('account_capacity');
+        if (waitsForQueue && atLimit) reasons.push('parallel_limit');
+        if (eligible && !capacity && !atLimit) reasons.push('awaiting_pass');
+
+        return {
+          taskId: task.id,
+          projectId,
+          primary: reasons[0],
+          reasons,
+          ...(eligible ? { position: ++position } : {}),
+          ...(depsBlocked ? { blockers: dependencies.blockers } : {}),
+          ...(held ? { holdUntilTaskId: task.metadata?.holdUntilTaskId } : {}),
+          // Only copy timing, never the raw provider/auth error in the block.
+          ...(capacity
+            ? { retryAt: capacity.until, retryKind: capacity.estimated ? 'estimated_backoff' : 'known_reset' }
+            : {})
+        };
+      });
+
+    return {
+      version: 1,
+      projectId,
+      ...(project ? { projectPath: project.path } : {}),
+      owner: { ...owner },
+      evaluatedAt: now,
+      maxParallelTasks,
+      inProgressCount,
+      tasks: diagnostics
     };
   }
 
@@ -314,6 +400,11 @@ export class TaskQueueManager {
       .sort((a, b) => createdAtMs(a) - createdAtMs(b));
   }
 
+  /** zeenha fork: schedule-service handles scheduled tasks; dependency or overlap holds defer promotion. */
+  private isEligible(t: Task, tasks: Task[]): boolean {
+    return !t.metadata?.scheduleId && evaluateTaskDependencies(t, tasks).state === 'ready' && !isHoldActive(t, tasks);
+  }
+
   private schedule(projectId: string): Promise<void> {
     if (this.running.has(projectId)) {
       // A pass is in flight: make sure one more pass runs after it so no change is lost.
@@ -365,17 +456,7 @@ export class TaskQueueManager {
         promoted = this.promotedIds.get(projectId);
 
         const inProgressCount = this.countRunning(tasks, promoted);
-        // zeenha fork: tasks with unfinished dependencies are held, not failed. They
-        // stay out of `attempted` and are promoted once a later pass finds them ready.
-        // zeenha fork: scheduled tasks are started by schedule-service, which applies
-        // its own limit; promoting them here too could start the same task twice.
-        const queued = this.candidates(tasks, promoted, attempted).filter(
-          (t) =>
-            !t.metadata?.scheduleId &&
-            evaluateTaskDependencies(t, tasks).state === 'ready' &&
-            // zeenha fork: a task held until an overlapping task finishes waits too
-            !isHoldActive(t, tasks)
-        );
+        const queued = this.candidates(tasks, promoted, attempted).filter((t) => this.isEligible(t, tasks));
         if (inProgressCount >= limit || queued.length === 0) break;
 
         if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {

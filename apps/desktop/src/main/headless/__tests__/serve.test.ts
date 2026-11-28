@@ -44,6 +44,7 @@ import { createHeadlessTaskReader, createScheduledTaskSpec, listHeadlessTasks, s
 import { createScheduleFileStore } from '../../schedule-file-store';
 import { createScheduleService, type ScheduleServiceDeps } from '../../schedule-service';
 import { acquireProjectQueueLock, getQueueLockPath, readLockHolder, type ProjectQueueLock } from '../../utils/project-queue-lock';
+import * as queueDiagnosticsFile from '../../utils/queue-diagnostics-file';
 import { getServeRunningPath } from '../../utils/serve-running-file';
 import { DEFAULT_PROJECT_SETTINGS } from '../../../shared/constants/config';
 import type { Project } from '../../../shared/types';
@@ -148,6 +149,69 @@ async function stop(p: Promise<number>): Promise<number> {
 }
 
 describe('runServe queue', () => {
+  // zeenha fork: persisted reasons reflect the same pass that fills the running slot.
+  it('publishes and refreshes the daemon queue diagnostics, then removes them on shutdown', async () => {
+    makeSpec('001-base', 'queue', { created_at: new Date(T0).toISOString() });
+    makeSpec('002-dep', 'queue', { created_at: new Date(T0 + 1).toISOString() }, { taskDependencies: ['001-base'] });
+    makeSpec('003-next', 'queue', { created_at: new Date(T0 + 2).toISOString() });
+    let clock = T0;
+    const p = serve({ now: () => clock, lockOptions: { hostname: 'fixture-host' }, safetyIntervalMs: 20 }, 1);
+    try {
+      const snapshot = await vi.waitFor(() => {
+        expect(signalHandler).toBeDefined();
+        const saved = queueDiagnosticsFile.readQueueDiagnosticsSnapshot(projectDir);
+        expect(saved).not.toBeNull();
+        return saved;
+      });
+      const holder = readLockHolder(projectDir);
+      expect(holder).toMatchObject({ kind: 'daemon', host: 'fixture-host', token: expect.any(String) });
+      expect(snapshot).toMatchObject({
+        projectPath: projectDir,
+        evaluatedAt: T0,
+        owner: { kind: 'daemon', token: holder?.token },
+        maxParallelTasks: 1,
+        inProgressCount: 1,
+        tasks: [
+          { taskId: '002-dep', primary: 'dependencies', blockers: [{ taskId: '001-base', reason: 'not_finished' }] },
+          { taskId: '003-next', primary: 'parallel_limit', reasons: ['parallel_limit'] },
+        ],
+      });
+
+      clock += 30_000;
+      await vi.waitFor(() => {
+        expect(queueDiagnosticsFile.readQueueDiagnosticsSnapshot(projectDir)?.evaluatedAt).toBe(clock);
+      });
+    } finally {
+      expect(await stop(p)).toBe(0);
+    }
+    expect(existsSync(queueDiagnosticsFile.getQueueDiagnosticsPath(projectDir))).toBe(false);
+  });
+
+  it('discards an old snapshot at startup and logs publication failures only once without stopping the queue', async () => {
+    makeSpec('001-base');
+    const snapshotPath = queueDiagnosticsFile.getQueueDiagnosticsPath(projectDir);
+    mkdirSync(path.dirname(snapshotPath), { recursive: true });
+    writeFileSync(snapshotPath, '{"previousOwner":true}');
+    const detail = 'private filesystem error detail';
+    const writeSnapshot = vi.spyOn(queueDiagnosticsFile, 'writeQueueDiagnosticsSnapshot').mockImplementation(() => {
+      throw new Error(detail);
+    });
+    const p = serve({ safetyIntervalMs: 20 }, 1);
+    try {
+      await vi.waitFor(() => {
+        expect(signalHandler).toBeDefined();
+        expect(writeSnapshot.mock.calls.length).toBeGreaterThan(1);
+        expect(spawned().map((b) => b.taskId)).toEqual(['001-base']);
+      });
+      expect(existsSync(snapshotPath)).toBe(false);
+      expect(out.filter((line) => line.includes('Could not publish queue diagnostics'))).toHaveLength(1);
+      expect([...out, ...err].join('')).not.toContain(detail);
+    } finally {
+      writeSnapshot.mockRestore();
+      await stop(p);
+    }
+  });
+
   it('reports the configured default and applies it only to tasks without a budget override', async () => {
     makeSpec('001-inherit');
     makeSpec('002-unlimited', 'queue', {}, { tokenBudget: 0 });
@@ -413,7 +477,8 @@ describe('runServe queue', () => {
       expect(createHeadlessTaskReader).toHaveBeenCalledTimes(1);
       const reader = vi.mocked(createHeadlessTaskReader).mock.results[0].value;
       expect(reader.snapshotById).toHaveBeenCalledTimes(1);
-      expect(reader.list).toHaveBeenCalledTimes(1); // Initial queue pass, not recovery.
+      // zeenha fork: the startup pass reads tasks for promotion, state emission and diagnostics, not recovery.
+      expect(reader.list).toHaveBeenCalledTimes(3);
       for (const id of taskIds) {
         expect(plan(id).status).toBe('queue');
         expect(plan(id).phases[0].subtasks[0].status).toBe('pending');
