@@ -29,6 +29,7 @@ import type { RecurringSchedule } from '../../shared/types/schedule';
 import type { WorkerBridgeCoreOptions } from '../ai/agent/worker-bridge-core';
 import { createDeliveryReceiptRecorder } from '../delivery-receipts';
 import { createScheduleFileStore } from '../schedule-file-store';
+import { findOccurrenceSpec } from '../schedule-occurrence';
 import {
   createScheduleService,
   describeMissedRunPolicy,
@@ -458,9 +459,28 @@ export async function runServe(options: ServeOptions): Promise<number> {
     },
     getProject: (id) => (id === projectId ? project : undefined),
     listTasks: () => getTasks(),
-    createTask: async (_projectId, template, scheduleId, scheduledFor) => {
-      const task = await createScheduledTaskSpec(headlessProject, template, scheduleId, scheduledFor, taskReader.cache);
-      await setTaskStatus(headlessProject, task.id, 'queue', undefined, taskReader.cache);
+    // zeenha fork: reconcile from disk so specs committed by the desktop are visible too.
+    findOccurrenceTask: (_projectId, scheduleId, scheduledFor) => {
+      const found = findOccurrenceSpec(headlessProject, { scheduleId, scheduledFor });
+      return found ? { taskId: found.specId, state: found.state } : undefined;
+    },
+    createTask: async (_projectId, template, scheduleId, scheduledFor, trigger) => {
+      const { task, outcome } = await createScheduledTaskSpec(
+        headlessProject, template, scheduleId, scheduledFor, taskReader.cache, { trigger }
+      );
+      // zeenha fork: already queued at commit; keep the delivery timing event, but
+      // never reset a reused task or report a committed dispatch as failed.
+      if (outcome !== 'reused') {
+        try {
+          await setTaskStatus(headlessProject, task.id, 'queue', undefined, taskReader.cache);
+        } catch (error) {
+          try {
+            log(`Could not record queue status for ${task.id}: ${error instanceof Error ? error.message : String(error)}`, task.id);
+          } catch {
+            // Best effort: logging must not affect the committed dispatch.
+          }
+        }
+      }
       return task.id;
     },
     startTask,

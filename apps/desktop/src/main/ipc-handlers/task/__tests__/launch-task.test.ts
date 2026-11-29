@@ -23,9 +23,9 @@ vi.mock('../../../worktree-paths', () => ({ findTaskWorktree: worktree.find }));
 const settings = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
 vi.mock('../../../settings-utils', () => ({ readSettingsFile: () => settings.value }));
 
-// zeenha fork: the "then main" case falls through to trunk detection, which runs real
-// `git rev-parse`. Real host CLI detection behind getToolPath took seconds and timed
-// this test out on a loaded machine, so resolve the tool name directly; git still runs.
+// The 'main' fallback probes git for a trunk branch. The first real
+// getToolPath('git') runs CLI tool detection, which took over 5s on a loaded
+// machine and timed this test out. Git itself still runs; only the lookup is stubbed.
 vi.mock('../../../cli-tool-manager', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../cli-tool-manager')>()),
   getToolPath: (tool: string) => tool,
