@@ -3,9 +3,11 @@ import type { BrowserWindow } from "electron";
 import {
   IPC_CHANNELS,
   AUTO_BUILD_PATHS,
+  getSpecsDir,
 } from "../../shared/constants";
 import type {
   IPCResult,
+  ImplementationPlan,
   Roadmap,
   RoadmapFeatureStatus,
   RoadmapGenerationStatus,
@@ -16,8 +18,9 @@ import type {
 } from "../../shared/types";
 import type { RoadmapConfig } from "../agent/types";
 import path from "path";
-import { existsSync, mkdirSync, unlinkSync } from "fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, unlinkSync } from "fs";
 import { projectStore } from "../project-store";
+import { mapPersistedTaskFields, parseSpecMarkdown } from "../task-record-fields";
 import { AgentManager } from "../agent";
 import { debugLog, debugError } from "../../shared/utils/debug-logger";
 import { safeSendToRenderer } from "./utils";
@@ -34,6 +37,82 @@ import { loadRoadmapFromDisk } from "./roadmap/transformers";
  */
 function getFeatureSettings(): { model?: string; thinkingLevel?: string } {
   return getActiveProviderFeatureSettings('roadmap');
+}
+
+// zeenha fork: a persisted link must name a child of the project's specs directory.
+export function isSafeSpecId(id: unknown): id is string {
+  return typeof id === 'string' && id.length > 0 && id !== '.' &&
+    path.basename(id) === id && !id.includes('..') && !id.includes('/') && !id.includes('\\');
+}
+
+// zeenha fork: matching metadata is the commit point for a roadmap conversion.
+export function readRoadmapSpecMetadata(specDir: string, featureId: string): TaskMetadata | null {
+  try {
+    if (!lstatSync(specDir).isDirectory()) return null;
+    const metadata = JSON.parse(readFileSync(path.join(specDir, 'task_metadata.json'), 'utf-8')) as TaskMetadata | null;
+    if (metadata && typeof metadata === 'object' && metadata.sourceType === 'roadmap' && metadata.featureId === featureId) {
+      return metadata;
+    }
+  } catch {
+    // Missing, unreadable or malformed metadata does not mark a complete conversion.
+  }
+  return null;
+}
+
+// zeenha fork: recover the lowest-numbered complete spec, including archived specs.
+export function findExistingRoadmapSpec(specsDir: string, featureId: string): string | null {
+  let names: string[];
+  try {
+    names = readdirSync(specsDir, { withFileTypes: true })
+      .filter(entry => entry.isDirectory())
+      .map(entry => entry.name);
+  } catch {
+    return null;
+  }
+
+  names.sort((a, b) => {
+    const aNumber = Number.parseInt(a, 10);
+    const bNumber = Number.parseInt(b, 10);
+    if (Number.isNaN(aNumber)) return Number.isNaN(bNumber) ? a.localeCompare(b) : 1;
+    if (Number.isNaN(bNumber)) return -1;
+    return aNumber - bNumber || a.localeCompare(b);
+  });
+
+  return names.find(name => readRoadmapSpecMetadata(path.join(specsDir, name), featureId)) ?? null;
+}
+
+// zeenha fork: return persisted state on replay, rather than resetting the task to backlog.
+export function loadConvertedTask(projectId: string, specId: string, specDir: string, metadata: TaskMetadata): Task {
+  try {
+    projectStore.invalidateTasksCache(projectId);
+    const task = projectStore.getTasks(projectId).find(t => t.specId === specId || t.id === specId);
+    if (task) return task;
+  } catch {
+    // If the store can't load the task, read the spec directly.
+  }
+
+  function readJson(filename: string): unknown {
+    try {
+      return JSON.parse(readFileSync(path.join(specDir, filename), 'utf-8'));
+    } catch {
+      return null;
+    }
+  }
+
+  const fields = mapPersistedTaskFields({
+    specId,
+    plan: readJson(AUTO_BUILD_PATHS.IMPLEMENTATION_PLAN) as ImplementationPlan | null,
+    requirements: readJson(AUTO_BUILD_PATHS.REQUIREMENTS),
+    getSpecMarkdown: () => {
+      try {
+        return parseSpecMarkdown(readFileSync(path.join(specDir, AUTO_BUILD_PATHS.SPEC_FILE), 'utf-8'));
+      } catch {
+        return undefined;
+      }
+    },
+    now: Date.now(),
+  });
+  return { id: specId, specId, projectId, ...fields, logs: [], metadata };
 }
 
 /**
@@ -354,25 +433,58 @@ export function registerRoadmapHandlers(
 
       try {
         return await withFileLock(roadmapPath, async () => {
-        let content: string;
-        try {
-          content = await readFileWithRetry(roadmapPath, { encoding: "utf-8" }) as string;
-        } catch (readErr: unknown) {
-          if ((readErr as NodeJS.ErrnoException).code === 'ENOENT') {
+          // zeenha fork: readFileWithRetry wraps every error in AtomicFileError without
+          // the errno code, so an ENOENT check on its error never matches. Check first.
+          if (!existsSync(roadmapPath)) {
             return { success: false, error: "Roadmap not found" };
           }
-          throw readErr;
-        }
-        const roadmap = JSON.parse(content);
+          let content: string;
+          try {
+            content = await readFileWithRetry(roadmapPath, { encoding: "utf-8" }) as string;
+          } catch (readErr: unknown) {
+            if ((readErr as NodeJS.ErrnoException).code === 'ENOENT') {
+              return { success: false, error: "Roadmap not found" };
+            }
+            throw readErr;
+          }
+          const roadmap = JSON.parse(content);
 
-        // Find the feature
-        const feature = roadmap.features?.find((f: { id: string }) => f.id === featureId);
-        if (!feature) {
-          return { success: false, error: "Feature not found" };
-        }
+          // Find the feature
+          const feature = roadmap.features?.find((f: { id: string }) => f.id === featureId);
+          if (!feature) {
+            return { success: false, error: "Feature not found" };
+          }
 
-        // Build task description from feature
-        const taskDescription = `# ${feature.title}
+          // zeenha fork: check the link and recover any committed spec under the roadmap lock
+          // before allocating. A valid link is a replay: no roadmap update is needed.
+          const specsDir = path.join(project.path, getSpecsDir(project.autoBuildPath));
+          const linkedId = feature.linked_spec_id ?? feature.linkedSpecId;
+          if (isSafeSpecId(linkedId)) {
+            const linkedDir = path.join(specsDir, linkedId);
+            const metadata = readRoadmapSpecMetadata(linkedDir, feature.id);
+            if (metadata) {
+              return { success: true, data: loadConvertedTask(projectId, linkedId, linkedDir, metadata) };
+            }
+          }
+
+          const match = findExistingRoadmapSpec(specsDir, feature.id);
+          if (match !== null) {
+            const matchedDir = path.join(specsDir, match);
+            const metadata = readRoadmapSpecMetadata(matchedDir, feature.id);
+            if (metadata) {
+              // zeenha fork: repair a missing or stale link without downgrading feature status.
+              feature.linked_spec_id = match;
+              if (Object.hasOwn(feature, 'linkedSpecId')) feature.linkedSpecId = match;
+              if (!feature.status || feature.status === 'under_review') feature.status = 'planned';
+              roadmap.metadata = roadmap.metadata || {};
+              roadmap.metadata.updated_at = new Date().toISOString();
+              await writeFileWithRetry(roadmapPath, JSON.stringify(roadmap, null, 2), { encoding: 'utf-8' });
+              return { success: true, data: loadConvertedTask(projectId, match, matchedDir, metadata) };
+            }
+          }
+
+          // Build task description from feature
+          const taskDescription = `# ${feature.title}
 
 ${feature.description}
 
@@ -386,75 +498,72 @@ ${(feature.user_stories || []).map((s: string) => `- ${s}`).join("\n") || "N/A"}
 ${(feature.acceptance_criteria || []).map((c: string) => `- [ ] ${c}`).join("\n") || "N/A"}
 `;
 
-        // Allocate the spec number and directory under the cross-process lock
-        const { specId, specDir } = await allocateSpecDir(project, feature.title);
+          // Allocate the spec number and directory under the cross-process lock
+          const { specId, specDir } = await allocateSpecDir(project, feature.title);
 
-        // Create initial implementation_plan.json
-        const now = new Date().toISOString();
-        const implementationPlan = {
-          feature: feature.title,
-          description: taskDescription,
-          created_at: now,
-          updated_at: now,
-          status: "pending",
-          phases: [],
-        };
-        await writeFileWithRetry(
-          path.join(specDir, AUTO_BUILD_PATHS.IMPLEMENTATION_PLAN),
-          JSON.stringify(implementationPlan, null, 2),
-          { encoding: 'utf-8' }
-        );
+          // zeenha fork: remove only this new allocation on a pre-commit failure.
+          let metadata: TaskMetadata;
+          try {
+            // Create initial implementation_plan.json
+            const now = new Date().toISOString();
+            const implementationPlan = {
+              feature: feature.title,
+              description: taskDescription,
+              created_at: now,
+              updated_at: now,
+              status: "pending",
+              phases: [],
+            };
+            await writeFileWithRetry(
+              path.join(specDir, AUTO_BUILD_PATHS.IMPLEMENTATION_PLAN),
+              JSON.stringify(implementationPlan, null, 2),
+              { encoding: 'utf-8' }
+            );
 
-        // Create requirements.json
-        const requirements = {
-          task_description: taskDescription,
-          workflow_type: "feature",
-        };
-        await writeFileWithRetry(
-          path.join(specDir, AUTO_BUILD_PATHS.REQUIREMENTS),
-          JSON.stringify(requirements, null, 2),
-          { encoding: 'utf-8' }
-        );
+            // Create requirements.json
+            const requirements = {
+              task_description: taskDescription,
+              workflow_type: "feature",
+            };
+            await writeFileWithRetry(
+              path.join(specDir, AUTO_BUILD_PATHS.REQUIREMENTS),
+              JSON.stringify(requirements, null, 2),
+              { encoding: 'utf-8' }
+            );
 
-        // Create a stub spec.md from the feature. launchTask still runs spec creation for a
-        // roadmap task (see needsSpecFromStub), which replaces this stub with a full spec.
-        await writeFileWithRetry(path.join(specDir, AUTO_BUILD_PATHS.SPEC_FILE), taskDescription, { encoding: 'utf-8' });
+            // Create a stub spec.md from the feature. launchTask still runs spec creation for a
+            // roadmap task (see needsSpecFromStub), which replaces this stub with a full spec.
+            await writeFileWithRetry(path.join(specDir, AUTO_BUILD_PATHS.SPEC_FILE), taskDescription, { encoding: 'utf-8' });
 
-        // Build metadata
-        // zeenha fork: tasks created here get the Settings default task agent, like tasks created by hand.
-        const metadata: TaskMetadata = applyDefaultTaskAgent({
-          sourceType: "roadmap",
-          featureId: feature.id,
-          category: "feature",
-        }, readSettingsFile());
-        await writeFileWithRetry(path.join(specDir, "task_metadata.json"), JSON.stringify(metadata, null, 2), { encoding: 'utf-8' });
+            // Build metadata
+            // zeenha fork: tasks created here get the Settings default task agent, like tasks created by hand.
+            metadata = applyDefaultTaskAgent({
+              sourceType: "roadmap",
+              featureId: feature.id,
+              category: "feature",
+            }, readSettingsFile());
+            await writeFileWithRetry(path.join(specDir, "task_metadata.json"), JSON.stringify(metadata, null, 2), { encoding: 'utf-8' });
+          } catch (error) {
+            try {
+              rmSync(specDir, { recursive: true, force: true });
+            } catch (cleanupError) {
+              debugError("[Roadmap Handler] Failed to remove incomplete spec:", cleanupError);
+            }
+            throw error;
+          }
 
-        // NOTE: We do NOT auto-start spec creation here - user should explicitly start the task
-        // from the kanban board when they're ready
+          // NOTE: We do NOT auto-start spec creation here - user should explicitly start the task
+          // from the kanban board when they're ready
 
-        // Update feature with linked spec
-        feature.status = "planned";
-        feature.linked_spec_id = specId;
-        roadmap.metadata = roadmap.metadata || {};
-        roadmap.metadata.updated_at = new Date().toISOString();
-        await writeFileWithRetry(roadmapPath, JSON.stringify(roadmap, null, 2), { encoding: 'utf-8' });
+          // zeenha fork: metadata is committed; keep the spec if the roadmap write fails
+          // so a retry can find it and repair the link.
+          feature.status = "planned";
+          feature.linked_spec_id = specId;
+          roadmap.metadata = roadmap.metadata || {};
+          roadmap.metadata.updated_at = new Date().toISOString();
+          await writeFileWithRetry(roadmapPath, JSON.stringify(roadmap, null, 2), { encoding: 'utf-8' });
 
-        // Create task object
-        const task: Task = {
-          id: specId,
-          specId: specId,
-          projectId,
-          title: feature.title,
-          description: taskDescription,
-          status: "backlog",
-          subtasks: [],
-          logs: [],
-          metadata,
-          createdAt: new Date(),
-          updatedAt: new Date(),
-        };
-
-        return { success: true, data: task };
+          return { success: true, data: loadConvertedTask(projectId, specId, specDir, metadata) };
         });
       } catch (error) {
         return {

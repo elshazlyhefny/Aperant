@@ -396,14 +396,18 @@ Behaviour to know:
 
 ## Reporting back to the issue tracker (write-back)
 
-`cli.js run` and `cli.js serve` can also report a task's outcome back to the issue it was imported from: a comment, and for Jira and Azure Boards an optional move to the review status or state. This is separate from the webhook and has its own `writeback` key in the `--config` file. Everything is off by default.
+`cli.js run` and `cli.js serve` can also report a task's outcome back to the issue it was imported from: a comment, and for Linear, Jira and Azure Boards an optional move to the review status or state. This is separate from the webhook and has its own `writeback` key in the `--config` file. Everything is off by default.
 
 ```json
 {
   "writeback": {
     "github": true,
     "gitlab": false,
-    "linear": false,
+    "linear": {
+      "enabled": true,
+      "transitionOnReview": true,
+      "transitionStateName": "In Review"
+    },
     "jira": {
       "enabled": true,
       "comment": true,
@@ -419,12 +423,12 @@ Behaviour to know:
 }
 ```
 
-- `github`, `gitlab` and `linear` are booleans. `jira` is an object with `enabled`, `comment`, `transitionOnReview` and `transitionStatusName` (the name of the Jira status to move the issue to). `azureBoards` is an object with `enabled`, `transitionOnReview` and `transitionStateName` (the name of the Azure Boards state to move the work item to).
-- Set `linear` to `true` to post Linear comments only. Neither `run` nor `serve` moves Linear issues to another workflow state. The **Move issue when ready for review** option is available only in the [desktop app settings](issue-writeback.md#turn-it-on), which the headless commands do not read. There is no config key for this option: extra keys under `writeback` are ignored, not rejected.
+- `github` and `gitlab` are booleans. `jira` is an object with `enabled`, `comment`, `transitionOnReview` and `transitionStatusName` (the name of the Jira status to move the issue to). `azureBoards` is an object with `enabled`, `transitionOnReview` and `transitionStateName` (the name of the Azure Boards state to move the work item to).
+- `linear` is a boolean or an object with `enabled`, `transitionOnReview` and `transitionStateName`. Omit it or set it to `false` to turn it off, or set it to `true` for comments only. Headless commands do not read the desktop **Move issue when ready for review** setting. To move a Linear issue on `review_ready`, explicitly use the object form with `enabled: true`, `transitionOnReview: true` and a valid target state name from the issue's team. See the [CLI configuration rules](CLI-USAGE.md#credentials).
 - Credentials come from the project's `.auto-claude/.env`:
   - GitHub: `GITHUB_TOKEN` and `GITHUB_REPO`.
   - GitLab: `GITLAB_TOKEN`, `GITLAB_PROJECT` and `GITLAB_INSTANCE_URL`.
-  - Linear: `LINEAR_API_KEY`.
+  - Linear: `LINEAR_API_KEY` (permission to update issues is required for moves).
   - Jira: `JIRA_SITE_URL`, `JIRA_EMAIL` and `JIRA_API_TOKEN`.
   - Azure Boards: `AZURE_DEVOPS_ORGANIZATION`, `AZURE_DEVOPS_PROJECT`, `AZURE_DEVOPS_REPOSITORY` and `AZURE_DEVOPS_PAT`.
 - In CI, where there is no `.auto-claude/.env`, `GITHUB_TOKEN` or `GH_TOKEN` (GitHub) and `GITLAB_TOKEN` (GitLab) are also read from the process environment.

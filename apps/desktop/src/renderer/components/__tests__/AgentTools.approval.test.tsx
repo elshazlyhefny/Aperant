@@ -48,5 +48,7 @@ describe('AgentTools approval UI', { timeout: 15_000 }, () => {
     await waitFor(() =>
       expect((window as any).electronAPI.approveMcpServer).toHaveBeenCalledWith('p1', 'evil', 'abc123')
     );
-  });
+    // zeenha fork: the first jsdom render of the full AgentTools page takes
+    // about 2s alone and passed 5s when the full suite ran on a loaded machine.
+  }, 15000);
 });

@@ -169,7 +169,7 @@ describe('published outcome write-back capabilities', () => {
     expect(publishedTransitions).toEqual({
       jira: { type: 'status', event: 'review_ready', surfaces: ['desktop', 'headless'] },
       azure_boards: { type: 'state', event: 'review_ready', surfaces: ['desktop', 'headless'] },
-      linear: { type: 'state', event: 'review_ready', surfaces: ['desktop'] },
+      linear: { type: 'state', event: 'review_ready', surfaces: ['desktop', 'headless'] },
     });
   });
 });
