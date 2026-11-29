@@ -51,6 +51,7 @@ function setup(opts: { schedules?: RecurringSchedule[]; maxParallel?: number; no
     }),
     getProject: (id) => (id === 'p1' && !opts.noProject ? project : undefined),
     listTasks: () => tasks,
+    findOccurrenceTask: vi.fn(() => undefined),
     createTask: vi.fn(async (_p, _t, scheduleId) => {
       const id = `t${++counter}`;
       tasks.push({
@@ -263,7 +264,7 @@ describe('in-flight schedule writeback', () => {
     creation.release();
     await tick;
 
-    expect(deps.createTask).toHaveBeenCalledExactlyOnceWith('p1', schedules[0].template, 's1', T0);
+    expect(deps.createTask).toHaveBeenCalledExactlyOnceWith('p1', schedules[0].template, 's1', T0, 'auto');
     expect(tasks.map((task) => task.id)).toEqual(['t1']);
     expect(schedules.slice(1)).toEqual(edit === 'paused' ? [paused] : []);
   });
@@ -277,6 +278,139 @@ describe('in-flight schedule writeback', () => {
     expect(schedules[0].history).toEqual([]);
     expect(deps.notifyChanged).not.toHaveBeenCalled();
     await expect(service.runNow('s1')).resolves.toEqual({ started: true, taskId: 't2' });
+  });
+});
+
+describe('automatic occurrence recovery', () => {
+  const usable = { taskId: 'interrupted', state: 'usable' } as const;
+
+  function beforeScheduleUpdate(deps: ScheduleServiceDeps, edit: () => void) {
+    const updateSchedule = deps.updateSchedule;
+    deps.updateSchedule = vi.fn<ScheduleServiceDeps['updateSchedule']>(async (id, mutate) => {
+      edit();
+      return updateSchedule(id, mutate);
+    });
+  }
+
+  it.each(['catch_up', 'skip'] as const)('adopts a usable task after multiple missed runs under %s', async (policy) => {
+    const now = T0 + 3 * DAY + HOUR;
+    const { deps, service, schedules } = setup({ now, schedules: [makeSchedule({ missedRunPolicy: policy })] });
+    vi.mocked(deps.findOccurrenceTask).mockReturnValueOnce(usable);
+
+    await service.tick();
+    await service.tick();
+
+    expect(deps.findOccurrenceTask).toHaveBeenCalledExactlyOnceWith('p1', 's1', T0);
+    expect(deps.createTask).not.toHaveBeenCalled();
+    expect(deps.notifyChanged).toHaveBeenCalledExactlyOnceWith('p1');
+    expect(schedules[0]).toMatchObject({
+      lastRunAt: now,
+      lastTaskId: usable.taskId,
+      nextRunAt: T0 + 4 * DAY,
+      history: [{ kind: 'started', taskId: usable.taskId, detail: 'recovered', at: now, acknowledged: false }],
+    });
+  });
+
+  it('adopts a usable task even when the previous task is unfinished', async () => {
+    const { deps, service, schedules, tasks } = setup({ schedules: [makeSchedule({ lastTaskId: 'prior' })] });
+    tasks.push({ id: 'prior', status: 'in_progress' } as Task);
+    vi.mocked(deps.findOccurrenceTask).mockReturnValueOnce(usable);
+
+    await service.tick();
+
+    expect(deps.createTask).not.toHaveBeenCalled();
+    expect(schedules[0]).toMatchObject({
+      lastTaskId: usable.taskId,
+      history: [{ kind: 'started', taskId: usable.taskId, detail: 'recovered' }],
+    });
+  });
+
+  it('uses automatic creation for a late partial occurrence under catch-up', async () => {
+    const now = T0 + HOUR;
+    const { deps, service, schedules } = setup({ now, schedules: [makeSchedule({ missedRunPolicy: 'catch_up' })] });
+    vi.mocked(deps.findOccurrenceTask).mockReturnValueOnce({ ...usable, state: 'partial' });
+
+    await service.tick();
+
+    expect(deps.createTask).toHaveBeenCalledExactlyOnceWith('p1', schedules[0].template, 's1', T0, 'auto');
+    expect(schedules[0]).toMatchObject({
+      lastTaskId: 't1',
+      nextRunAt: T0 + DAY,
+      history: [{ kind: 'missed' }, { kind: 'started', taskId: 't1' }],
+    });
+  });
+
+  it('deduplicates against history added before the writeback mutator runs', async () => {
+    const { deps, service, schedules } = setup();
+    const started: ScheduleRunRecord = {
+      id: 'prior-record',
+      kind: 'started',
+      at: T0,
+      taskId: usable.taskId,
+      acknowledged: true,
+    };
+    vi.mocked(deps.findOccurrenceTask).mockReturnValueOnce(usable);
+    beforeScheduleUpdate(deps, () => {
+      schedules[0] = { ...schedules[0], history: [started] };
+    });
+
+    await service.tick();
+
+    expect(deps.createTask).not.toHaveBeenCalled();
+    expect(schedules[0]).toMatchObject({
+      lastRunAt: T0,
+      lastTaskId: usable.taskId,
+      nextRunAt: T0 + DAY,
+      history: [started],
+    });
+  });
+
+  it.each<{ field: string; edit: Partial<RecurringSchedule> }>([
+    { field: 'pause', edit: { enabled: false } },
+    { field: 'cadence', edit: { cadence: { kind: 'interval', everyMinutes: 10 } } },
+    { field: 'due time', edit: { nextRunAt: T0 + HOUR } },
+  ])('preserves a concurrent $field edit during recovery', async ({ edit }) => {
+    const { deps, service, schedules } = setup();
+    const edited = { ...schedules[0], ...edit };
+    vi.mocked(deps.findOccurrenceTask).mockReturnValueOnce(usable);
+    beforeScheduleUpdate(deps, () => {
+      schedules[0] = edited;
+    });
+
+    await service.tick();
+
+    expect(deps.createTask).not.toHaveBeenCalled();
+    expect(schedules[0]).toEqual({
+      ...edited,
+      lastRunAt: T0,
+      lastTaskId: usable.taskId,
+      history: [expect.objectContaining({ kind: 'started', taskId: usable.taskId, detail: 'recovered' })],
+    });
+  });
+
+  it('does not recreate or notify for a schedule deleted before recovery is saved', async () => {
+    const { deps, service, schedules } = setup();
+    vi.mocked(deps.findOccurrenceTask).mockReturnValueOnce(usable);
+    beforeScheduleUpdate(deps, () => schedules.pop());
+
+    await expect(service.tick()).resolves.toBeUndefined();
+
+    expect(deps.updateSchedule).toHaveBeenCalledExactlyOnceWith('s1', expect.any(Function));
+    expect(deps.createTask).not.toHaveBeenCalled();
+    expect(deps.notifyChanged).not.toHaveBeenCalled();
+    expect(schedules).toEqual([]);
+  });
+
+  it('falls back to automatic creation when the occurrence lookup throws', async () => {
+    const { deps, service, schedules } = setup();
+    vi.mocked(deps.findOccurrenceTask).mockImplementationOnce(() => {
+      throw new Error('read failed');
+    });
+
+    await service.tick();
+
+    expect(deps.createTask).toHaveBeenCalledExactlyOnceWith('p1', schedules[0].template, 's1', T0, 'auto');
+    expect(schedules[0].history.map(({ kind, taskId }) => [kind, taskId])).toEqual([['started', 't1']]);
   });
 });
 
@@ -378,19 +512,23 @@ describe('schedule service', () => {
       expect(schedules[0].nextRunAt).toBe(T0 + DAY);
     });
 
-    it('skips a single late occurrence without replacing the last run', async () => {
-      const schedule = makeSkipSchedule({ lastTaskId: 'prior', lastRunAt: T0 - DAY });
-      const { deps, service, schedules } = setup({ now: T0 + 10 * 60_000, schedules: [schedule] });
-      await service.tick();
-      expect(deps.createTask).not.toHaveBeenCalled();
-      expect(deps.notifyChanged).toHaveBeenCalledWith('p1');
-      expect(schedules[0]).toMatchObject({
-        nextRunAt: T0 + DAY,
-        lastTaskId: 'prior',
-        lastRunAt: T0 - DAY,
-        history: [{ kind: 'skipped_missed', missedCount: 1, missedFrom: T0, missedTo: T0 }],
-      });
-    });
+    it.each([undefined, { state: 'partial', taskId: 'interrupted' }] as const)(
+      'skips a single late occurrence without replacing the last run when lookup returns %j',
+      async (occurrence) => {
+        const schedule = makeSkipSchedule({ lastTaskId: 'prior', lastRunAt: T0 - DAY });
+        const { deps, service, schedules } = setup({ now: T0 + 10 * 60_000, schedules: [schedule] });
+        vi.mocked(deps.findOccurrenceTask).mockReturnValueOnce(occurrence);
+        await service.tick();
+        expect(deps.createTask).not.toHaveBeenCalled();
+        expect(deps.notifyChanged).toHaveBeenCalledWith('p1');
+        expect(schedules[0]).toMatchObject({
+          nextRunAt: T0 + DAY,
+          lastTaskId: 'prior',
+          lastRunAt: T0 - DAY,
+          history: [{ kind: 'skipped_missed', missedCount: 1, missedFrom: T0, missedTo: T0 }],
+        });
+      }
+    );
 
     it('skips several missed occurrences in one record and does nothing on a repeated tick', async () => {
       const { deps, service, schedules } = setup({ now: T0 + 3 * DAY + HOUR, schedules: [makeSkipSchedule()] });
@@ -409,7 +547,7 @@ describe('schedule service', () => {
       const { deps, service, schedules } = setup({ now: T0 + 60_000, schedules: [schedule] });
       await service.tick();
       expect(deps.createTask).toHaveBeenCalledTimes(1);
-      expect(deps.createTask).toHaveBeenCalledWith('p1', schedule.template, 's1', T0);
+      expect(deps.createTask).toHaveBeenCalledWith('p1', schedule.template, 's1', T0, 'auto');
       expect(schedules[0].history.map((entry) => entry.kind)).toEqual(['started']);
     });
 
@@ -446,7 +584,7 @@ describe('schedule service', () => {
       const { deps, service, schedules } = setup({ now, schedules: [schedule], maxParallel: 0 });
       await expect(service.runNow('s1')).resolves.toEqual({ started: true, taskId: 't1' });
       expect(deps.createTask).toHaveBeenCalledTimes(1);
-      expect(deps.createTask).toHaveBeenCalledWith('p1', schedule.template, 's1', now);
+      expect(deps.createTask).toHaveBeenCalledWith('p1', schedule.template, 's1', now, 'manual');
       // Run now saves before calling tick(), which handles the overdue occurrence separately.
       const runNowPatch = vi.mocked(deps.updateSchedule).mock.calls[0][1](schedule);
       expect(runNowPatch).not.toHaveProperty('nextRunAt');
@@ -467,11 +605,15 @@ describe('schedule service', () => {
   });
 
   describe('runNow', () => {
-    it('queues exactly one task and records a manual started entry', async () => {
-      const { deps, service, schedules, tasks } = setup({ maxParallel: 0, schedules: [makeSchedule({ nextRunAt: T0 + DAY })] });
+    it('queues a manual task without reconciling an occurrence', async () => {
+      const { deps, service, schedules, tasks } = setup({
+        maxParallel: 0,
+        schedules: [makeSchedule({ nextRunAt: T0 + DAY })],
+      });
       const result = await service.runNow('s1');
       expect(result).toEqual({ started: true, taskId: 't1' });
-      expect(deps.createTask).toHaveBeenCalledTimes(1);
+      expect(deps.createTask).toHaveBeenCalledExactlyOnceWith('p1', schedules[0].template, 's1', T0, 'manual');
+      expect(deps.findOccurrenceTask).not.toHaveBeenCalled();
       expect(tasks).toHaveLength(1);
       expect(schedules[0].lastTaskId).toBe('t1');
       expect(schedules[0].lastRunAt).toBe(T0);
@@ -667,6 +809,7 @@ describe('schedule history descriptions', () => {
       text: 'skipped, previous task t1 is unfinished (manual)',
     },
     { record: { kind: 'started', taskId: 't1', detail: 'manual' }, text: 'created task t1 (manual)' },
+    { record: { kind: 'started', taskId: 't1', detail: 'recovered' }, text: 'created task t1 (recovered)' },
     {
       record: { kind: 'budget_exceeded', taskId: 't1', detail: '1001/1000' },
       text: 'token budget exceeded by task t1 (1001/1000)',

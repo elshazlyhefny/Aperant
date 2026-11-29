@@ -9,6 +9,7 @@ export const IPC_CHANNELS = {
   PROJECT_REMOVE: 'project:remove',
   PROJECT_LIST: 'project:list',
   SANDBOX_GET_AVAILABILITY: 'sandbox:getAvailability',
+  PROJECT_READINESS_CHECK: 'project:readinessCheck', // zeenha fork: read-only readiness check
   PROJECT_UPDATE_SETTINGS: 'project:updateSettings',
   PROJECT_INITIALIZE: 'project:initialize',
   PROJECT_CHECK_VERSION: 'project:checkVersion',
@@ -58,6 +59,7 @@ export const IPC_CHANNELS = {
   TASK_ARCHIVE: 'task:archive',
   TASK_UNARCHIVE: 'task:unarchive',
   TASK_QUEUE_GET_STATE: 'task:queueGetState',
+  TASK_QUEUE_GET_DIAGNOSTICS: 'task:queueGetDiagnostics',  // zeenha fork: read the active owner's wait reasons
   TASK_DAEMON_STOP: 'task:daemonStop',  // zeenha fork: stop a daemon-run task
   TASK_CLEAR_STAGED_STATE: 'task:clearStagedState',
 
@@ -73,6 +75,7 @@ export const IPC_CHANNELS = {
   // Task phase logs (persistent, collapsible logs by phase)
   TASK_LOGS_GET: 'task:logsGet',           // Load logs from spec dir
   TASK_DELIVERY_RECEIPTS_GET: 'task:deliveryReceiptsGet', // zeenha fork: read project-local delivery history
+  TASK_VERIFICATION_EVIDENCE_GET: 'task:verificationEvidenceGet', // zeenha fork: read QA verification evidence
   TASK_RUN_METRICS_GET: 'task:runMetricsGet', // Load per-session run metrics from spec dir
   // zeenha fork: project-wide delivery and token metrics
   PROJECT_RUN_METRICS_GET: 'project:runMetricsGet',

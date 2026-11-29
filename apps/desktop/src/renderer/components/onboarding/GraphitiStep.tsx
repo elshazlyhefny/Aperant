@@ -30,6 +30,9 @@ import type { MemoryEmbeddingProvider, AppSettings } from '../../../shared/types
 /** LLM provider options for memory configuration (legacy, kept for UI purposes) */
 type MemoryLLMProvider = 'openai' | 'anthropic' | 'azure_openai' | 'ollama' | 'google' | 'groq' | 'openrouter';
 
+// zeenha fork: OpenRouter remains an LLM option, but is not selectable for embeddings.
+type SelectableEmbeddingProvider = Exclude<MemoryEmbeddingProvider, 'openrouter'>;
+
 interface GraphitiStepProps {
   onNext: () => void;
   onBack: () => void;
@@ -53,7 +56,7 @@ const LLM_PROVIDERS: Array<{
 ];
 
 const EMBEDDING_PROVIDERS: Array<{
-  id: MemoryEmbeddingProvider;
+  id: SelectableEmbeddingProvider;
   name: string;
   description: string;
   requiresApiKey: boolean;
@@ -62,7 +65,6 @@ const EMBEDDING_PROVIDERS: Array<{
   { id: 'openai', name: 'OpenAI', description: 'text-embedding-3-small (recommended)', requiresApiKey: true },
   { id: 'voyage', name: 'Voyage AI', description: 'voyage-3 (great with Anthropic)', requiresApiKey: true },
   { id: 'google', name: 'Google AI', description: 'Gemini text-embedding-004', requiresApiKey: true },
-  { id: 'openrouter', name: 'OpenRouter', description: 'OpenAI-compatible embeddings', requiresApiKey: true },
   { id: 'azure_openai', name: 'Azure OpenAI', description: 'Enterprise Azure embeddings', requiresApiKey: true }
 ];
 
@@ -71,7 +73,7 @@ interface GraphitiConfig {
   database: string;
   dbPath: string;
   llmProvider: MemoryLLMProvider;
-  embeddingProvider: MemoryEmbeddingProvider;
+  embeddingProvider: SelectableEmbeddingProvider;
   // OpenAI
   openaiApiKey: string;
   // Anthropic
@@ -91,7 +93,6 @@ interface GraphitiConfig {
   openrouterApiKey: string;
   openrouterBaseUrl: string;
   openrouterLlmModel: string;
-  openrouterEmbeddingModel: string;
   // HuggingFace
   huggingfaceApiKey: string;
   // Ollama
@@ -131,7 +132,6 @@ export function GraphitiStep({ onNext, onBack, onSkip }: GraphitiStepProps) {
     openrouterApiKey: settings.globalOpenRouterApiKey || '',
     openrouterBaseUrl: 'https://openrouter.ai/api/v1',
     openrouterLlmModel: 'anthropic/claude-sonnet-4',
-    openrouterEmbeddingModel: 'openai/text-embedding-3-small',
     huggingfaceApiKey: '',
     ollamaBaseUrl: settings.ollamaBaseUrl || 'http://localhost:11434',
     ollamaLlmModel: '',
@@ -208,7 +208,7 @@ export function GraphitiStep({ onNext, onBack, onSkip }: GraphitiStepProps) {
     if (llmProvider === 'groq') {
       if (!config.groqApiKey.trim()) return 'Groq API key';
     }
-    if (llmProvider === 'openrouter' || embeddingProvider === 'openrouter') {
+    if (llmProvider === 'openrouter') {
       if (!config.openrouterApiKey.trim()) return 'OpenRouter API key';
     }
     if (llmProvider === 'ollama') {
@@ -352,7 +352,7 @@ export function GraphitiStep({ onNext, onBack, onSkip }: GraphitiStepProps) {
     const needsVoyage = embeddingProvider === 'voyage';
     const needsGoogle = llmProvider === 'google' || embeddingProvider === 'google';
     const needsGroq = llmProvider === 'groq';
-    const needsOpenRouter = llmProvider === 'openrouter' || embeddingProvider === 'openrouter';
+    const needsOpenRouter = llmProvider === 'openrouter';
     const needsOllama = llmProvider === 'ollama' || embeddingProvider === 'ollama';
 
     return (
@@ -938,7 +938,7 @@ export function GraphitiStep({ onNext, onBack, onSkip }: GraphitiStepProps) {
                         </Label>
                         <Select
                           value={config.embeddingProvider}
-                          onValueChange={(value: MemoryEmbeddingProvider) => {
+                          onValueChange={(value: SelectableEmbeddingProvider) => {
                             setConfig(prev => ({ ...prev, embeddingProvider: value }));
                             setValidationStatus(prev => ({ ...prev, provider: null }));
                           }}

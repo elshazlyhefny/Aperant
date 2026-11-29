@@ -12,14 +12,17 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
 }));
 const stopTask = vi.fn();
+const startTaskOrQueue = vi.fn();
+const isIncompleteHumanReview = vi.fn();
 const toast = vi.fn();
 vi.mock('../../stores/task-store', () => ({
   useTaskStore: (selector: (s: { tasks: unknown[] }) => unknown) => selector({ tasks: [] }),
-  retryFailedTask: vi.fn(), replanFailedTask: vi.fn(), startTaskOrQueue: vi.fn(),
+  retryFailedTask: vi.fn(), replanFailedTask: vi.fn(),
+  startTaskOrQueue: (...a: unknown[]) => startTaskOrQueue(...a),
   stopTask: (...a: unknown[]) => stopTask(...a),
   checkTaskRunning: vi.fn(), recoverStuckTask: vi.fn(), archiveTasks: vi.fn(),
   hasRecentActivity: vi.fn(() => true),
-  isIncompleteHumanReview: () => false,
+  isIncompleteHumanReview: (...a: unknown[]) => isIncompleteHumanReview(...a),
 }));
 vi.mock('../PhaseProgressIndicator', () => ({ PhaseProgressIndicator: () => null }));
 vi.mock('../../hooks/use-toast', () => ({ useToast: () => ({ toast }) }));
@@ -42,6 +45,8 @@ function lock(ids: string[]) {
 
 beforeEach(() => {
   stopTask.mockReset();
+  startTaskOrQueue.mockReset().mockResolvedValue({ success: true });
+  isIncompleteHumanReview.mockReset().mockReturnValue(false);
   toast.mockReset();
   daemonStopTask.mockReset().mockResolvedValue({ success: true });
   (window as unknown as { electronAPI: unknown }).electronAPI = { daemonStopTask };
@@ -85,5 +90,37 @@ describe('daemon stop on task card', () => {
     render(<TaskCard task={task()} onClick={vi.fn()} />);
     expect(screen.getByText('actions.stop')).toBeInTheDocument();
     expect(screen.queryByText('daemonStop.stopOnDaemon')).not.toBeInTheDocument();
+  });
+
+  const resumeCases = [
+    { reason: 'account_required', overrides: { reviewReason: 'account_required' }, incomplete: false },
+    { reason: 'incomplete', overrides: {}, incomplete: true },
+  ];
+
+  it.each(resumeCases)('stops on the daemon despite stale $reason state', async ({ overrides, incomplete }) => {
+    lock(['t1']);
+    isIncompleteHumanReview.mockReturnValue(incomplete);
+    render(<TaskCard task={task(overrides)} onClick={vi.fn()} />);
+
+    const daemonStopButton = screen.getByTestId('task-card-daemon-stop');
+    expect(daemonStopButton).toBeVisible();
+    expect(screen.queryByText('actions.resume')).not.toBeInTheDocument();
+    await act(async () => fireEvent.click(daemonStopButton));
+    expect(daemonStopTask).toHaveBeenCalledExactlyOnceWith('t1');
+    expect(stopTask).not.toHaveBeenCalled();
+    expect(startTaskOrQueue).not.toHaveBeenCalled();
+  });
+
+  it.each(resumeCases)('resumes locally for $reason without daemon ownership', async ({ overrides, incomplete }) => {
+    isIncompleteHumanReview.mockReturnValue(incomplete);
+    render(<TaskCard task={task(overrides)} onClick={vi.fn()} />);
+
+    const resumeButton = screen.getByText('actions.resume');
+    expect(resumeButton).toBeVisible();
+    expect(screen.queryByTestId('task-card-daemon-stop')).not.toBeInTheDocument();
+    await act(async () => fireEvent.click(resumeButton));
+    expect(startTaskOrQueue).toHaveBeenCalledExactlyOnceWith('t1');
+    expect(daemonStopTask).not.toHaveBeenCalled();
+    expect(stopTask).not.toHaveBeenCalled();
   });
 });

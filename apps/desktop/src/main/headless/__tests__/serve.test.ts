@@ -29,6 +29,7 @@ vi.mock(import('../task-store'), async (importOriginal) => {
       return { ...reader, list: vi.fn(reader.list), snapshotById: vi.fn(reader.snapshotById) };
     }),
     createScheduledTaskSpec: vi.fn(actual.createScheduledTaskSpec),
+    setTaskStatus: vi.fn(actual.setTaskStatus),
   };
 });
 
@@ -42,8 +43,10 @@ import { DELIVERY_TIMING_FILE } from '../../ai/logging/delivery-timing';
 import type { AgentExecutorConfig } from '../../ai/agent/types';
 import { createHeadlessTaskReader, createScheduledTaskSpec, listHeadlessTasks, setTaskStatus } from '../task-store';
 import { createScheduleFileStore } from '../../schedule-file-store';
+import { findOccurrenceSpec } from '../../schedule-occurrence';
 import { createScheduleService, type ScheduleServiceDeps } from '../../schedule-service';
 import { acquireProjectQueueLock, getQueueLockPath, readLockHolder, type ProjectQueueLock } from '../../utils/project-queue-lock';
+import * as queueDiagnosticsFile from '../../utils/queue-diagnostics-file';
 import { getServeRunningPath } from '../../utils/serve-running-file';
 import { DEFAULT_PROJECT_SETTINGS } from '../../../shared/constants/config';
 import type { Project } from '../../../shared/types';
@@ -98,11 +101,18 @@ function timingEvents(id: string) {
   return JSON.parse(readFileSync(path.join(specDir(id), DELIVERY_TIMING_FILE), 'utf-8')).events;
 }
 
+function baseConfig(limit = 2) {
+  return {
+    project: { maxParallelTasks: limit },
+    webhook: { enabled: true, url: 'https://example.com/hook', events: { reviewReady: true, failed: true, blocked: true, prOpened: false } },
+  };
+}
+
 function serve(overrides: Partial<ServeOptions> = {}, limit = 2) {
   return runServe({
     projectPath: projectDir,
     workerPath: '/fake/worker.js',
-    config: { project: { maxParallelTasks: limit }, webhook: { enabled: true, url: 'https://example.com/hook', events: { reviewReady: true, failed: true, blocked: true, prOpened: false } } },
+    config: baseConfig(limit),
     createBridge: () => {
       const b = new FakeBridge();
       bridges.push(b);
@@ -138,6 +148,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.mocked(createHeadlessTaskReader).mockClear();
+  vi.mocked(setTaskStatus).mockReset();
   vi.unstubAllGlobals();
   rmSync(projectDir, { recursive: true, force: true });
 });
@@ -148,6 +159,69 @@ async function stop(p: Promise<number>): Promise<number> {
 }
 
 describe('runServe queue', () => {
+  // zeenha fork: persisted reasons reflect the same pass that fills the running slot.
+  it('publishes and refreshes the daemon queue diagnostics, then removes them on shutdown', async () => {
+    makeSpec('001-base', 'queue', { created_at: new Date(T0).toISOString() });
+    makeSpec('002-dep', 'queue', { created_at: new Date(T0 + 1).toISOString() }, { taskDependencies: ['001-base'] });
+    makeSpec('003-next', 'queue', { created_at: new Date(T0 + 2).toISOString() });
+    let clock = T0;
+    const p = serve({ now: () => clock, lockOptions: { hostname: 'fixture-host' }, safetyIntervalMs: 20 }, 1);
+    try {
+      const snapshot = await vi.waitFor(() => {
+        expect(signalHandler).toBeDefined();
+        const saved = queueDiagnosticsFile.readQueueDiagnosticsSnapshot(projectDir);
+        expect(saved).not.toBeNull();
+        return saved;
+      });
+      const holder = readLockHolder(projectDir);
+      expect(holder).toMatchObject({ kind: 'daemon', host: 'fixture-host', token: expect.any(String) });
+      expect(snapshot).toMatchObject({
+        projectPath: projectDir,
+        evaluatedAt: T0,
+        owner: { kind: 'daemon', token: holder?.token },
+        maxParallelTasks: 1,
+        inProgressCount: 1,
+        tasks: [
+          { taskId: '002-dep', primary: 'dependencies', blockers: [{ taskId: '001-base', reason: 'not_finished' }] },
+          { taskId: '003-next', primary: 'parallel_limit', reasons: ['parallel_limit'] },
+        ],
+      });
+
+      clock += 30_000;
+      await vi.waitFor(() => {
+        expect(queueDiagnosticsFile.readQueueDiagnosticsSnapshot(projectDir)?.evaluatedAt).toBe(clock);
+      });
+    } finally {
+      expect(await stop(p)).toBe(0);
+    }
+    expect(existsSync(queueDiagnosticsFile.getQueueDiagnosticsPath(projectDir))).toBe(false);
+  });
+
+  it('discards an old snapshot at startup and logs publication failures only once without stopping the queue', async () => {
+    makeSpec('001-base');
+    const snapshotPath = queueDiagnosticsFile.getQueueDiagnosticsPath(projectDir);
+    mkdirSync(path.dirname(snapshotPath), { recursive: true });
+    writeFileSync(snapshotPath, '{"previousOwner":true}');
+    const detail = 'private filesystem error detail';
+    const writeSnapshot = vi.spyOn(queueDiagnosticsFile, 'writeQueueDiagnosticsSnapshot').mockImplementation(() => {
+      throw new Error(detail);
+    });
+    const p = serve({ safetyIntervalMs: 20 }, 1);
+    try {
+      await vi.waitFor(() => {
+        expect(signalHandler).toBeDefined();
+        expect(writeSnapshot.mock.calls.length).toBeGreaterThan(1);
+        expect(spawned().map((b) => b.taskId)).toEqual(['001-base']);
+      });
+      expect(existsSync(snapshotPath)).toBe(false);
+      expect(out.filter((line) => line.includes('Could not publish queue diagnostics'))).toHaveLength(1);
+      expect([...out, ...err].join('')).not.toContain(detail);
+    } finally {
+      writeSnapshot.mockRestore();
+      await stop(p);
+    }
+  });
+
   it('reports the configured default and applies it only to tasks without a budget override', async () => {
     makeSpec('001-inherit');
     makeSpec('002-unlimited', 'queue', {}, { tokenBudget: 0 });
@@ -288,13 +362,20 @@ describe('runServe queue', () => {
     expect(await p).toBe(0);
     const records = out.join('').trim().split('\n').map((line) => JSON.parse(line));
     expect(records).toEqual(expect.arrayContaining([
-      expect.objectContaining({ type: 'daemon-log', taskId: '001-a' }),
-      expect.objectContaining({ type: 'result', taskId: '001-a', exitCode: 0 }),
+      // zeenha fork: verification is visible without changing the completion status.
+      expect.objectContaining({
+        type: 'daemon-log', taskId: '001-a',
+        message: '001-a finished: human_review (completed) verification=unavailable/missing',
+      }),
+      expect.objectContaining({
+        type: 'result', taskId: '001-a', kind: 'success', exitCode: 0,
+        verification: { state: 'unavailable', reason: 'missing' },
+      }),
     ]));
     expect(records.filter((record) => record.type === 'delivery-receipts')).toMatchObject([
       { taskId: '001-a', spec: '001-a', receipts: [{ operation: 'webhook', status: 'delivered' }] },
     ]);
-    expect(plan('001-a').status).toBe('human_review');
+    expect(plan('001-a')).toMatchObject({ status: 'human_review', reviewReason: 'completed' });
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
@@ -413,7 +494,8 @@ describe('runServe queue', () => {
       expect(createHeadlessTaskReader).toHaveBeenCalledTimes(1);
       const reader = vi.mocked(createHeadlessTaskReader).mock.results[0].value;
       expect(reader.snapshotById).toHaveBeenCalledTimes(1);
-      expect(reader.list).toHaveBeenCalledTimes(1); // Initial queue pass, not recovery.
+      // zeenha fork: the startup pass reads tasks for promotion, state emission and diagnostics, not recovery.
+      expect(reader.list).toHaveBeenCalledTimes(3);
       for (const id of taskIds) {
         expect(plan(id).status).toBe('queue');
         expect(plan(id).phases[0].subtasks[0].status).toBe('pending');
@@ -514,7 +596,8 @@ describe('runServe schedules', () => {
         due.template,
         due.id,
         T0,
-        vi.mocked(createHeadlessTaskReader).mock.results[0]?.value.cache
+        vi.mocked(createHeadlessTaskReader).mock.results[0]?.value.cache,
+        expect.objectContaining({ trigger: 'auto' })
       );
       expect(schedule.projectId).toBe(due.projectId);
       expect(schedule.nextRunAt).toBe(T0 + DAY);
@@ -539,6 +622,72 @@ describe('runServe schedules', () => {
       await stop(p);
     }
     expect(plan(spawned()[0].taskId).status).toBe('queue');
+  });
+
+  it('records the queue transition once when creating a scheduled task', async () => {
+    const due = makeSchedule();
+    const { store } = await seedSchedules([due]);
+    serveSchedules({}, 0);
+
+    const schedule = await waitForHistory(store, due.id, ['started']);
+    const taskId = schedule.lastTaskId as string;
+    expect(setTaskStatus).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ path: projectDir }), taskId, 'queue', undefined,
+      vi.mocked(createHeadlessTaskReader).mock.results[0]?.value.cache
+    );
+    expect(timingEvents(taskId)).toMatchObject([{ status: 'queue', source: 'daemon' }]);
+  });
+
+  it('does not reset a finished occurrence reused by the under-lock lookup', async () => {
+    const due = makeSchedule();
+    const { store } = await seedSchedules([due]);
+    const real = await vi.importActual<typeof import('../task-store')>('../task-store');
+    vi.mocked(createScheduledTaskSpec).mockImplementationOnce(async (...args) => {
+      // A spec appears after the service lookup but before creation takes the lock.
+      const { task } = await real.createScheduledTaskSpec(...args);
+      writeFileSync(path.join(specDir(task.id), 'implementation_plan.json'), JSON.stringify({ ...plan(task.id), status: 'done' }));
+      return real.createScheduledTaskSpec(...args);
+    });
+    serveSchedules({}, 0);
+
+    const schedule = await waitForHistory(store, due.id, ['started']);
+    const taskId = schedule.lastTaskId as string;
+    expect(await vi.mocked(createScheduledTaskSpec).mock.results[0]?.value).toMatchObject({
+      task: { id: taskId }, outcome: 'reused',
+    });
+    expect(setTaskStatus).not.toHaveBeenCalled();
+    expect(plan(taskId).status).toBe('done');
+    expect(readdirSync(specDir(''))).toEqual([taskId]);
+  });
+
+  it('still records a started dispatch if recording the queue status fails after commit', async () => {
+    const due = makeSchedule();
+    const { store } = await seedSchedules([due]);
+    vi.mocked(setTaskStatus).mockRejectedValueOnce(new Error('queue timing failed'));
+    serveSchedules({}, 0);
+
+    const schedule = await waitForHistory(store, due.id, ['started']);
+    const taskId = schedule.lastTaskId as string;
+    expect(plan(taskId).status).toBe('queue');
+    expect(out.join('')).toContain(`Could not record queue status for ${taskId}: queue timing failed`);
+  });
+
+  it('adopts a committed occurrence on restart before applying the missed-run skip policy', async () => {
+    const due = makeSchedule({ missedRunPolicy: 'skip' });
+    const { store } = await seedSchedules([due]);
+    const real = await vi.importActual<typeof import('../task-store')>('../task-store');
+    const { task } = await real.createScheduledTaskSpec({ id: due.projectId, path: projectDir }, due.template, due.id, T0);
+    serveSchedules({ now: () => T0 + DAY + HOUR }, 0);
+
+    const schedule = await waitForHistory(store, due.id, ['started']);
+    expect(schedule).toMatchObject({
+      lastTaskId: task.id,
+      nextRunAt: T0 + 2 * DAY,
+      history: [{ kind: 'started', detail: 'recovered', taskId: task.id }],
+    });
+    expect(createScheduledTaskSpec).not.toHaveBeenCalled();
+    expect(setTaskStatus).not.toHaveBeenCalled();
+    expect(readdirSync(specDir(''))).toEqual([task.id]);
   });
 
   it('fails a scheduled task whose spec creation does not write spec.md, without starting a build', async () => {
@@ -749,9 +898,8 @@ describe('schedule handoff between desktop and daemon', () => {
       lock.startHeartbeat();
       return true;
     });
-    const createTask = vi.fn<ScheduleServiceDeps['createTask']>(async (_id, template, scheduleId, scheduledFor) => {
-      const task = await createScheduledTaskSpec(project, template, scheduleId, scheduledFor);
-      await setTaskStatus(project, task.id, 'queue');
+    const createTask = vi.fn<ScheduleServiceDeps['createTask']>(async (_id, template, scheduleId, scheduledFor, trigger) => {
+      const { task } = await createScheduledTaskSpec(project, template, scheduleId, scheduledFor, undefined, { trigger });
       return task.id;
     });
     const service = createScheduleService({
@@ -760,6 +908,10 @@ describe('schedule handoff between desktop and daemon', () => {
       updateSchedule: async (id, mutator) => (await store.updateSchedule(id, mutator)) !== undefined,
       getProject: (id) => (id === projectId ? project : undefined),
       listTasks: () => listHeadlessTasks(project),
+      findOccurrenceTask: (_id, scheduleId, scheduledFor) => {
+        const found = findOccurrenceSpec(project, { scheduleId, scheduledFor });
+        return found ? { taskId: found.specId, state: found.state } : undefined;
+      },
       createTask,
       startTask: vi.fn().mockResolvedValue(undefined),
       isRunning: () => false,
@@ -1011,6 +1163,12 @@ function lstatSyncOrNull(file: string): boolean {
 }
 
 describe('runServe source write-back', () => {
+  // zeenha fork: exercise the outcome gates with Linear state changes explicitly enabled.
+  const linearConfig = {
+    ...baseConfig(),
+    writeback: { linear: { enabled: true, transitionOnReview: true, transitionStateName: 'In Review' } },
+  };
+
   it('writes back once from settle with the event and spec dirs, and the runner does not', async () => {
     makeSpec('001-a');
     const p = serve({ config: { writeback: { github: true } } });
@@ -1026,41 +1184,127 @@ describe('runServe source write-back', () => {
     expect(writeback).toHaveBeenCalledTimes(1);
   });
 
-  it('maps success to review_ready and an error to failed', async () => {
+  it('passes the Linear transition settings for a review-ready task', async () => {
     makeSpec('001-a');
-    makeSpec('002-b');
-    const p = serve();
-    await vi.waitFor(() => expect(spawned()).toHaveLength(2));
-    const byTask = (id: string) => spawned().find((b) => b.taskId === id) as FakeBridge;
-    byTask('001-a').finish([{ type: 'QA_PASSED' }]);
-    byTask('002-b').finish([{ type: 'CODING_FAILED', error: 'x' }]);
-    await vi.waitFor(() => expect(writeback).toHaveBeenCalledTimes(2));
-    const events = writeback.mock.calls.map((c) => [c[0].title, c[0].event]);
-    expect(events).toContainEqual(['001-a', 'review_ready']);
-    expect(events).toContainEqual(['002-b', 'failed']);
-    await stop(p);
+    const p = serve({ config: linearConfig });
+    try {
+      await vi.waitFor(() => expect(spawned()).toHaveLength(1));
+      spawned()[0].finish([{ type: 'QA_PASSED' }]);
+      await vi.waitFor(() => expect(writeback).toHaveBeenCalledOnce());
+    } finally {
+      await stop(p);
+    }
+    expect(writeback).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      title: '001-a',
+      event: 'review_ready',
+      settings: expect.objectContaining({
+        issue: expect.objectContaining({
+          linear: true,
+          linearTransitionOnReview: true,
+          linearTransitionStateName: 'In Review',
+        }),
+      }),
+    }));
+  });
+
+  it.each([
+    ['CODING_FAILED', 'failed'],
+    ['QA_MAX_ITERATIONS', 'blocked'],
+  ])('dispatches %s as %s with Linear transitions enabled', async (type, event) => {
+    makeSpec('001-a');
+    const p = serve({ config: linearConfig });
+    try {
+      await vi.waitFor(() => expect(spawned()).toHaveLength(1));
+      spawned()[0].finish([{ type }]);
+      await vi.waitFor(() => expect(writeback).toHaveBeenCalledOnce());
+    } finally {
+      await stop(p);
+    }
+    expect(writeback).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ event, title: '001-a' }));
   });
 
   it('reports an account pause to the webhook as account_required and does not write it back', async () => {
     makeSpec('001-a');
-    const p = serve();
-    await vi.waitFor(() => expect(spawned()).toHaveLength(1));
-    spawned()[0].finish([{ type: 'PHASE_ACCOUNT_UNAVAILABLE', error: 'no account for openai' }], 3);
-    await vi.waitFor(() => expect(webhook).toHaveBeenCalledTimes(1));
+    const p = serve({ config: linearConfig });
+    try {
+      await vi.waitFor(() => expect(spawned()).toHaveLength(1));
+      spawned()[0].finish([{ type: 'PHASE_ACCOUNT_UNAVAILABLE', error: 'no account for openai' }], 3);
+      await vi.waitFor(() => expect(webhook).toHaveBeenCalledOnce());
+    } finally {
+      await stop(p);
+    }
     expect(plan('001-a').status).toBe('human_review');
     expect(plan('001-a').reviewReason).toBe('account_required');
     expect(webhook.mock.calls[0][1]).toMatchObject({ status: 'human_review', reviewReason: 'account_required' });
-    await stop(p);
     expect(writeback).not.toHaveBeenCalled();
   });
 
   it('does not write back for an interrupted run', async () => {
     makeSpec('001-a');
-    const p = serve();
-    await vi.waitFor(() => expect(spawned()).toHaveLength(1));
-    signalHandler?.('SIGTERM');
-    await p;
+    const p = serve({ config: linearConfig });
+    try {
+      await vi.waitFor(() => {
+        expect(signalHandler).toBeDefined();
+        expect(spawned()).toHaveLength(1);
+      });
+    } finally {
+      await stop(p);
+    }
+    expect(bridges[0].terminate).toHaveBeenCalledOnce();
+    expect(plan('001-a').status).toBe('queue');
     expect(writeback).not.toHaveBeenCalled();
+  });
+
+  it('refuses to start with a blank Linear state name', async () => {
+    makeSpec('001-a');
+    const configPath = path.join(projectDir, 'headless-config.json');
+    writeFileSync(configPath, JSON.stringify({
+      writeback: { linear: { ...linearConfig.writeback.linear, transitionStateName: '' } },
+    }));
+
+    await expect(serve({ config: undefined, configPath })).resolves.toBe(EXIT_ERROR);
+    expect(err.join('')).toContain('writeback.linear.transitionStateName');
+    expect(bridges).toHaveLength(0);
+    expect(writeback).not.toHaveBeenCalled();
+  });
+
+  it('delivers a Linear comment then a state change and reports separate receipts', async () => {
+    const specId = '001-linear';
+    const issueId = 'fixture-issue';
+    const stateId = 'fixture-state';
+    makeSpec(specId, 'queue', {}, { sourceType: 'linear', linearIssueId: issueId });
+    writeFileSync(path.join(projectDir, '.auto-claude', '.env'), 'LINEAR_API_KEY=fixture-key\n');
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ data: { commentCreate: { success: true } } }))
+      .mockResolvedValueOnce(Response.json({ data: {
+        issue: { team: { states: { nodes: [{ id: stateId, name: 'In Review' }] } } },
+      } }))
+      .mockResolvedValueOnce(Response.json({ data: { issueUpdate: { success: true } } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const p = serve({ config: linearConfig, dispatchWriteback: undefined, json: true });
+    try {
+      await vi.waitFor(() => expect(spawned()).toHaveLength(1));
+      spawned()[0].finish([{ type: 'QA_PASSED' }]);
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    } finally {
+      await stop(p);
+    }
+
+    expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))).toMatchObject([
+      { query: expect.stringContaining('commentCreate'), variables: { input: { issueId } } },
+      { query: expect.stringMatching(/issue\(id: \$id\)\s*\{\s*team\s*\{\s*states/), variables: { id: issueId } },
+      { query: expect.stringContaining('issueUpdate'), variables: { id: issueId, input: { stateId } } },
+    ]);
+    const records = out.join('').trim().split('\n').map((line) => JSON.parse(line));
+    const deliveries = records.filter((record) => record.type === 'delivery-receipts');
+    expect(deliveries).toMatchObject([{ taskId: specId, spec: specId }]);
+    const { receipts } = deliveries[0];
+    expect(receipts).toHaveLength(2);
+    expect(receipts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ provider: 'linear', operation: 'issue_comment', status: 'delivered' }),
+      expect.objectContaining({ provider: 'linear', operation: 'issue_transition', status: 'delivered' }),
+    ]));
   });
 
   it('still sends the webhook when write-back throws', async () => {

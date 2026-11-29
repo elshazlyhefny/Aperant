@@ -1,6 +1,5 @@
 /** zeenha fork: check headless readiness locally, without starting a run or taking a queue lock. */
 
-import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { hostname as osHostname } from 'node:os';
 import path from 'node:path';
@@ -20,9 +19,12 @@ import {
   readLockHolder
 } from '../utils/project-queue-lock';
 import { type HeadlessConfig, loadHeadlessConfig } from './config';
+import { resolveBaseRef, revParse } from './git-probe';
 import { checkPhaseCredentials, PREFLIGHT_SPEC_PHASES } from './preflight-credentials';
 import { resolveHeadlessSpec } from './shared';
 import { resolveHeadlessWebhook, resolveServeWebhookSettings } from './webhook';
+
+export { resolveBaseRef, revParse } from './git-probe';
 
 export const PREFLIGHT_CHECK_CODES = [
   'git.repository',
@@ -32,6 +34,7 @@ export const PREFLIGHT_CHECK_CODES = [
   'config.values',
   'config.webhook',
   'sandbox.tools',
+  'memory.retrieval',
   'queue.owner',
   'spec.found',
   'spec.metadata',
@@ -81,26 +84,6 @@ export interface PreflightOptions {
 const CONFIG_UNREADABLE = 'config could not be read';
 const NO_REPOSITORY = 'No Git repository was found';
 
-function revParse(cwd: string, env: NodeJS.ProcessEnv, ...args: string[]): string | null {
-  try {
-    return execFileSync('git', ['rev-parse', ...args], {
-      cwd,
-      encoding: 'utf-8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      env: {
-        ...env,
-        GIT_OPTIONAL_LOCKS: '0',
-        GIT_TERMINAL_PROMPT: '0',
-        // Commit peeling must not fetch missing objects in a partial clone.
-        GIT_NO_LAZY_FETCH: '1',
-        GIT_ALLOW_PROTOCOL: ''
-      }
-    }).trim() || null;
-  } catch {
-    return null;
-  }
-}
-
 function skip(code: PreflightCheckCode, message: string): PreflightCheck {
   return { code, status: 'not_applicable', blocking: false, message };
 }
@@ -117,15 +100,8 @@ function checkBaseRef(
   const configBase = config?.project?.mainBranch;
   const base = baseBranch || repoBase || configBase || 'main';
   const source = baseBranch ? 'flag' : repoBase ? '.aperant.json' : configBase ? 'config' : 'default';
-  let ref: string | null = null;
   // A base is a ref name, not a revision expression such as main~1.
-  if (!/[~^:]|@\{/.test(base)) {
-    if (revParse(root, env, '--verify', '--quiet', `refs/remotes/origin/${base}^{commit}`)) {
-      ref = `origin/${base}`;
-    } else if (revParse(root, env, '--verify', '--quiet', `refs/heads/${base}^{commit}`)) {
-      ref = base;
-    }
-  }
+  const ref = resolveBaseRef(root, base, env);
   if (!ref) {
     return {
       code, status: 'unavailable', blocking: true,
@@ -214,6 +190,22 @@ function checkSandbox(mode: ReturnType<typeof parseSandboxMode>, options: Prefli
     code, status: 'unavailable', blocking: true,
     message: `Bash sandbox mode ${mode} is unavailable (${modeUnsupported ? 'mode-unsupported' : status}); Bash commands will be refused`,
     guidance, details
+  };
+}
+
+// zeenha fork: report the config only; check must not open memory.db or probe Ollama.
+function checkMemoryRetrieval(config: HeadlessConfig): PreflightCheck {
+  const code = 'memory.retrieval';
+  if (config.memory?.enabled === false) {
+    return { ...skip(code, 'Agent memory is disabled'), details: { mode: 'disabled' } };
+  }
+  return {
+    code,
+    status: 'valid',
+    blocking: false,
+    message: 'Agent memory is enabled; retrieval mode is detected when a run starts memory',
+    details: { mode: 'not_detected', hostedEmbeddings: false },
+    guidance: 'The run log reports it as "memory: retrieval mode <mode>".'
   };
 }
 
@@ -372,9 +364,14 @@ export async function runPreflight(options: PreflightOptions): Promise<Preflight
   checks.push(checkBaseRef(root, options.baseBranch, config, env), configFile);
   if (config) {
     const mode = parseSandboxMode(config.project?.bashSandbox);
-    checks.push(checkConfigValues(config, mode), checkWebhook(config, env, Boolean(options.daemon)), checkSandbox(mode, options));
+    checks.push(
+      checkConfigValues(config, mode),
+      checkWebhook(config, env, Boolean(options.daemon)),
+      checkSandbox(mode, options),
+      checkMemoryRetrieval(config)
+    );
   } else {
-    for (const code of ['config.values', 'config.webhook', 'sandbox.tools'] as const) {
+    for (const code of ['config.values', 'config.webhook', 'sandbox.tools', 'memory.retrieval'] as const) {
       checks.push(skip(code, CONFIG_UNREADABLE));
     }
   }

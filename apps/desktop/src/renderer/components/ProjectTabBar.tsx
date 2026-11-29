@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus } from 'lucide-react';
 import { cn } from '../lib/utils';
@@ -29,6 +29,43 @@ export function ProjectTabBar({
   onSettingsClick
 }: ProjectTabBarProps) {
   const { t } = useTranslation('common');
+  const stripRef = useRef<HTMLDivElement>(null);
+  const pendingFocusRef = useRef<{ id: string; index: number } | null>(null);
+  const hasProjects = projects.length > 0;
+
+  // zeenha fork: Remember strip focus before the close dialog takes it.
+  const requestClose = useCallback((projectId: string) => {
+    pendingFocusRef.current = stripRef.current?.contains(document.activeElement)
+      ? { id: projectId, index: projects.findIndex((p) => p.id === projectId) }
+      : null;
+    onProjectClose(projectId);
+  }, [projects, onProjectClose]);
+
+  // Don't re-scroll on unrelated renders: App passes a new projects array each time.
+  useEffect(() => {
+    const strip = stripRef.current;
+    if (!hasProjects || !strip || !activeProjectId) return;
+
+    const selector = Array.from(strip.querySelectorAll<HTMLButtonElement>('[data-project-selector]'))
+      .find((button) => button.dataset.projectSelector === activeProjectId);
+    selector?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [activeProjectId, hasProjects]);
+
+  // zeenha fork: Return keyboard focus to a neighbor only after the project is removed.
+  useEffect(() => {
+    const pending = pendingFocusRef.current;
+    if (!pending || projects.some((p) => p.id === pending.id)) return;
+
+    pendingFocusRef.current = null;
+    // Wait for the confirmation dialog to release focus. Don't cancel on array changes.
+    requestAnimationFrame(() => {
+      const selectors = stripRef.current?.querySelectorAll<HTMLButtonElement>('[data-project-selector]');
+      if (!selectors?.length) return;
+
+      const index = Math.min(Math.max(pending.index, 0), selectors.length - 1);
+      selectors[index].focus();
+    });
+  }, [projects]);
 
   // Keyboard shortcuts for tab navigation
   useEffect(() => {
@@ -76,13 +113,13 @@ export function ProjectTabBar({
       // Cmd/Ctrl + W: Close current tab (only if more than one tab)
       if (e.key === 'w' && activeProjectId && projects.length > 1) {
         e.preventDefault();
-        onProjectClose(activeProjectId);
+        requestClose(activeProjectId);
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [projects, activeProjectId, onProjectSelect, onProjectClose]);
+  }, [projects, activeProjectId, onProjectSelect, requestClose]);
 
   if (projects.length === 0) {
     return null;
@@ -94,7 +131,13 @@ export function ProjectTabBar({
       'overflow-x-auto scrollbar-thin scrollbar-thumb-border scrollbar-track-transparent',
       className
     )}>
-      <div className="flex items-center flex-1 min-w-0">
+      {/* zeenha fork: Give screen readers a name for the project navigation group. */}
+      <div
+        ref={stripRef}
+        role="group"
+        aria-label={t('projectTab.navigationLabel')}
+        className="flex items-center flex-1 min-w-0"
+      >
         {projects.map((project, index) => {
           const isActiveTab = activeProjectId === project.id;
           return (
@@ -107,7 +150,7 @@ export function ProjectTabBar({
               onSelect={() => onProjectSelect(project.id)}
               onClose={(e) => {
                 e.stopPropagation();
-                onProjectClose(project.id);
+                requestClose(project.id);
               }}
               // Pass control props only for active tab
               onSettingsClick={isActiveTab ? onSettingsClick : undefined}

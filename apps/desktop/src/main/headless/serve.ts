@@ -29,6 +29,7 @@ import type { RecurringSchedule } from '../../shared/types/schedule';
 import type { WorkerBridgeCoreOptions } from '../ai/agent/worker-bridge-core';
 import { createDeliveryReceiptRecorder } from '../delivery-receipts';
 import { createScheduleFileStore } from '../schedule-file-store';
+import { findOccurrenceSpec } from '../schedule-occurrence';
 import {
   createScheduleService,
   describeMissedRunPolicy,
@@ -39,6 +40,7 @@ import { TaskQueueManager, capacityStopFor } from '../task-queue-manager';
 import { writeFileAtomicSync } from '../utils/atomic-file';
 import { acquireProjectQueueLock, formatLockHolder } from '../utils/project-queue-lock';
 import type { QueueLockOptions } from '../utils/project-queue-lock';
+import { removeQueueDiagnosticsSnapshot, writeQueueDiagnosticsSnapshot } from '../utils/queue-diagnostics-file';
 import { getServeRunningPath, readServeRunningTaskIds } from '../utils/serve-running-file';
 import { findAllSpecPaths } from '../utils/spec-path-helpers';
 import { dispatchTaskOutcomeWebhookWith, mapOutcomeToWebhookEvent } from '../webhook-core';
@@ -171,6 +173,8 @@ export async function runServe(options: ServeOptions): Promise<number> {
     return EXIT_LOCKED;
   }
   const lock = acquired.lock;
+  // zeenha fork: discard the previous owner's diagnostics before the first pass.
+  removeQueueDiagnosticsSnapshot(projectPath);
   lock.startHeartbeat();
 
   // zeenha fork: queue and schedule passes share one cache, but still rediscover
@@ -181,6 +185,7 @@ export async function runServe(options: ServeOptions): Promise<number> {
   const runs = new Map<string, ActiveRun>();
   const deliveries = new Set<Promise<void>>();
   let stopping = false;
+  let diagnosticsWriteWarningLogged = false;
 
   const writeRunningFile = () => {
     try {
@@ -325,7 +330,12 @@ export async function runServe(options: ServeOptions): Promise<number> {
         // zeenha fork: keep the daemon's error status but measure it as a budget pause.
         const timing: TaskStatusTiming | undefined = run.stopReason === 'budget' ? { pause: 'budget' } : undefined;
         await setTaskStatus(headlessProject, taskId, status, reviewReason, taskReader.cache, timing);
-        log(`${taskId} finished: ${status}${reviewReason ? ` (${reviewReason})` : ''}${reason ? ` - ${reason}` : ''}`, taskId);
+        // zeenha fork: surface verification separately from the daemon's task status.
+        const verification = result?.verification;
+        const evidence = verification
+          ? ` verification=${verification.state}${verification.reason !== null ? `/${verification.reason}` : ''}`
+          : '';
+        log(`${taskId} finished: ${status}${reviewReason ? ` (${reviewReason})` : ''}${reason ? ` - ${reason}` : ''}${evidence}`, taskId);
       }
     } catch (error) {
       log(`Could not save the status of ${taskId}: ${error instanceof Error ? error.message : String(error)}`, taskId);
@@ -425,6 +435,23 @@ export async function runServe(options: ServeOptions): Promise<number> {
     },
     // zeenha fork: a task in QA (ai_review) still holds its parallel slot
     isRunning: (taskId) => runs.has(taskId),
+    // zeenha fork: publish the owner's decisions after each queue pass without affecting scheduling.
+    emitState: () => {
+      if (stopping) return;
+      try {
+        const snapshot = queue.getQueueDiagnostics(projectId, {
+          kind: 'daemon',
+          token: lock.holder.token,
+          label: formatLockHolder(lock.holder),
+        }, now());
+        writeQueueDiagnosticsSnapshot(projectPath, { ...snapshot, projectPath: realProjectPath });
+      } catch {
+        if (!diagnosticsWriteWarningLogged) {
+          diagnosticsWriteWarningLogged = true;
+          log('Could not publish queue diagnostics');
+        }
+      }
+    },
   });
 
   const scheduleStore = createScheduleFileStore(
@@ -458,9 +485,28 @@ export async function runServe(options: ServeOptions): Promise<number> {
     },
     getProject: (id) => (id === projectId ? project : undefined),
     listTasks: () => getTasks(),
-    createTask: async (_projectId, template, scheduleId, scheduledFor) => {
-      const task = await createScheduledTaskSpec(headlessProject, template, scheduleId, scheduledFor, taskReader.cache);
-      await setTaskStatus(headlessProject, task.id, 'queue', undefined, taskReader.cache);
+    // zeenha fork: reconcile from disk so specs committed by the desktop are visible too.
+    findOccurrenceTask: (_projectId, scheduleId, scheduledFor) => {
+      const found = findOccurrenceSpec(headlessProject, { scheduleId, scheduledFor });
+      return found ? { taskId: found.specId, state: found.state } : undefined;
+    },
+    createTask: async (_projectId, template, scheduleId, scheduledFor, trigger) => {
+      const { task, outcome } = await createScheduledTaskSpec(
+        headlessProject, template, scheduleId, scheduledFor, taskReader.cache, { trigger }
+      );
+      // zeenha fork: already queued at commit; keep the delivery timing event, but
+      // never reset a reused task or report a committed dispatch as failed.
+      if (outcome !== 'reused') {
+        try {
+          await setTaskStatus(headlessProject, task.id, 'queue', undefined, taskReader.cache);
+        } catch (error) {
+          try {
+            log(`Could not record queue status for ${task.id}: ${error instanceof Error ? error.message : String(error)}`, task.id);
+          } catch {
+            // Best effort: logging must not affect the committed dispatch.
+          }
+        }
+      }
       return task.id;
     },
     startTask,
@@ -528,6 +574,8 @@ export async function runServe(options: ServeOptions): Promise<number> {
       if (finished) return;
       finished = true;
       uninstall();
+      // zeenha fork: remove our snapshot before another owner can acquire the lock.
+      removeQueueDiagnosticsSnapshot(projectPath);
       lock.release();
       rmSync(runningFile, { force: true });
       resolve(code);
