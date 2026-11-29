@@ -15,6 +15,8 @@ interface TaskProfileAssignment {
  */
 export class AgentState {
   private processes: Map<string, AgentProcess> = new Map();
+  // zeenha fork: ids that had a process since the app started (never cleared)
+  private startedIds: Set<string> = new Set();
   private killedSpawnIds: Set<number> = new Set();
   private spawnCounter: number = 0;
 
@@ -33,6 +35,12 @@ export class AgentState {
    */
   addProcess(taskId: string, process: AgentProcess): void {
     this.processes.set(taskId, process);
+    this.startedIds.add(taskId);
+  }
+
+  /** zeenha fork: whether a process was added for this id since the app started. */
+  hasStartedThisSession(taskId: string): boolean {
+    return this.startedIds.has(taskId);
   }
 
   /**

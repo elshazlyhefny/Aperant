@@ -36,6 +36,7 @@ import { registerAppUpdateHandlers } from './app-update-handlers';
 import { registerDebugHandlers } from './debug-handlers';
 import { registerClaudeCodeHandlers } from './claude-code-handlers';
 import { registerSandboxHandlers } from './sandbox-handlers';
+import { registerReadinessHandlers } from './readiness-handlers';
 import { registerMcpHandlers } from './mcp-handlers';
 import { registerProfileHandlers } from './profile-handlers';
 import { registerScreenshotHandlers } from './screenshot-handlers';
@@ -91,6 +92,8 @@ export function setupIpcHandlers(
     promote: (taskId) => applyTaskStatusUpdate(agentManager, getMainWindow, taskId, 'in_progress'),
     // zeenha fork: a task in QA (ai_review) still holds its parallel slot
     isRunning: (taskId) => agentManager.isRunning(taskId),
+    // zeenha fork: an in_progress task left over from before a restart frees its slot
+    hasRunThisSession: (taskId) => agentManager.hasRunThisSession(taskId),
     emitState: (_projectId, state) =>
       safeSendToRenderer(getMainWindow, IPC_CHANNELS.TASK_QUEUE_STATE_CHANGE, state),
     canProcess: (projectId) => {
@@ -211,6 +214,9 @@ export function setupIpcHandlers(
   // Bash sandbox availability
   registerSandboxHandlers();
 
+  // zeenha fork: read-only project readiness check
+  registerReadinessHandlers();
+
   // MCP server health check handlers
   registerMcpHandlers();
 
@@ -258,6 +264,7 @@ export {
   registerDebugHandlers,
   registerClaudeCodeHandlers,
   registerSandboxHandlers,
+  registerReadinessHandlers,
   registerMcpHandlers,
   registerProfileHandlers,
   registerScreenshotHandlers,
