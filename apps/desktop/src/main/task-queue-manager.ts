@@ -42,6 +42,12 @@ export interface TaskQueueDeps {
    * with a running agent (QA review or fixes) counts toward the parallel limit.
    */
   isRunning?: (taskId: string) => boolean;
+  /**
+   * zeenha fork: whether an agent ran for the task since this app started. An
+   * in_progress task with no agent that never ran this session was left over from
+   * a previous run (the app closed mid-build), so it does not hold a parallel slot.
+   */
+  hasRunThisSession?: (taskId: string) => boolean;
 }
 
 interface CapacityBlock {
@@ -241,6 +247,7 @@ export class TaskQueueManager {
       maxParallelTasks: this.getLimit(projectId),
       inProgressCount,
       reviewRunningTaskIds: tasks.filter((t) => isActive(t) && this.isReviewRunning(t)).map((t) => t.id),
+      idleInProgressTaskIds: tasks.filter((t) => isActive(t) && this.isIdleInProgress(t, promoted)).map((t) => t.id),
       queuedTaskIds: queued.map((t) => t.id),
       skippedTaskIds: [...(this.skipped.get(projectId) ?? [])],
       ...this.capacityState(projectId),
@@ -294,13 +301,31 @@ export class TaskQueueManager {
    * zeenha fork: QA used to free the slot, so a task entering ai_review started the
    * next queued task and six tasks ran with a limit of 3. An ai_review task with no
    * running agent (the app closed mid-QA) does not count, so it cannot block the queue.
+   * zeenha fork: likewise an in_progress task left over from a previous app run, with
+   * no agent, does not count (see isIdleInProgress).
    */
   private countRunning(tasks: Task[], promoted?: Set<string>): number {
     return tasks.filter(
       (t) =>
         isActive(t) &&
-        (t.status === 'in_progress' || (t.status === 'queue' && promoted?.has(t.id)) || this.isReviewRunning(t))
+        ((t.status === 'in_progress' && !this.isIdleInProgress(t, promoted)) ||
+          (t.status === 'queue' && promoted?.has(t.id)) ||
+          this.isReviewRunning(t))
     ).length;
+  }
+
+  /**
+   * zeenha fork: an in_progress task whose agent is not running and did not run since
+   * this app started, and that this queue did not just promote. The app closed while
+   * it ran, and nothing restarts it, so it held a slot and kept a queued task waiting.
+   * A task that ran this session still counts while it has no agent, so the short gap
+   * between spec creation and the build does not free its slot.
+   */
+  private isIdleInProgress(t: Task, promoted?: Set<string>): boolean {
+    const deps = this.deps;
+    if (t.status !== 'in_progress' || !deps?.isRunning || !deps.hasRunThisSession) return false;
+    if (promoted?.has(t.id)) return false;
+    return !deps.isRunning(t.id) && !deps.hasRunThisSession(t.id);
   }
 
   /** zeenha fork: an ai_review task whose agent is running (QA review or fixes). */
