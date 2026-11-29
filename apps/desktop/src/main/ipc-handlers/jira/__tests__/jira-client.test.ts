@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'fs';
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import {
@@ -331,6 +331,7 @@ describe('jira spec files', () => {
   it('creates spec files in next numbered dir', async () => {
     mkdirSync(path.join(specsDir, '003-existing'));
     const res = await createSpecFromJiraIssue(project, 'acme.atlassian.net', issue);
+    if (res.kind !== 'created') throw new Error('Expected a newly created spec');
     expect(res.specId).toMatch(/^004-fix-login/);
     for (const f of ['implementation_plan.json', 'requirements.json', 'task_metadata.json']) {
       expect(existsSync(path.join(res.specDir, f))).toBe(true);
@@ -355,6 +356,7 @@ describe('jira spec files', () => {
       issueType: 'Story',
       summary: '../../etc/passwd\x00\x1b[31m',
     });
+    if (res.kind !== 'created') throw new Error('Expected a newly created spec');
     expect(res.metadata.category).toBe('feature');
     expect(res.specDir.startsWith(specsDir + path.sep)).toBe(true);
     expect(path.dirname(res.specDir)).toBe(specsDir);
@@ -365,6 +367,53 @@ describe('jira spec files', () => {
   it('rejects invalid keys and sites', async () => {
     await expect(createSpecFromJiraIssue(project, 'evil.com', issue)).rejects.toThrow();
     await expect(createSpecFromJiraIssue(project, 'acme.atlassian.net', { ...issue, key: 'x/../y' })).rejects.toThrow();
+  });
+
+  it('returns the existing spec for the same Jira site and key', async () => {
+    const first = await createSpecFromJiraIssue(project, 'acme.atlassian.net', issue);
+    const second = await createSpecFromJiraIssue(project, 'acme.atlassian.net', issue);
+
+    expect(first.kind).toBe('created');
+    expect(second).toEqual({ kind: 'existing', specId: first.specId });
+    expect(readdirSync(specsDir)).toEqual([first.specId]);
+  });
+
+  it('deduplicates equivalent Jira site URLs', async () => {
+    const first = await createSpecFromJiraIssue(project, 'acme.atlassian.net', issue);
+    const second = await createSpecFromJiraIssue(project, 'https://acme.atlassian.net/', issue);
+
+    expect(first.kind).toBe('created');
+    expect(second).toEqual({ kind: 'existing', specId: first.specId });
+  });
+
+  it('creates a second spec when duplicates are allowed', async () => {
+    const first = await createSpecFromJiraIssue(project, 'acme.atlassian.net', issue);
+    const second = await createSpecFromJiraIssue(project, 'acme.atlassian.net', issue, true);
+
+    expect(first.kind).toBe('created');
+    expect(second.kind).toBe('created');
+    expect(second.specId).not.toBe(first.specId);
+    expect(readdirSync(specsDir)).toHaveLength(2);
+  });
+
+  it('creates separate specs for the same issue key on different Jira sites', async () => {
+    const acme = await createSpecFromJiraIssue(project, 'acme.atlassian.net', issue);
+    const other = await createSpecFromJiraIssue(project, 'other.atlassian.net', issue);
+
+    expect(acme.kind).toBe('created');
+    expect(other.kind).toBe('created');
+    expect(other.specId).not.toBe(acme.specId);
+    expect(findExistingJiraSpecs(specsDir, 'acme.atlassian.net').get(issue.key)).toBe(acme.specId);
+    expect(findExistingJiraSpecs(specsDir, 'other.atlassian.net').get(issue.key)).toBe(other.specId);
+  });
+
+  it('creates only one spec when imports of the same Jira issue overlap', async () => {
+    const create = () => createSpecFromJiraIssue(project, 'acme.atlassian.net', issue);
+    const [first, second] = await Promise.all([create(), create()]);
+
+    expect([first.kind, second.kind].sort()).toEqual(['created', 'existing']);
+    expect(second.specId).toBe(first.specId);
+    expect(readdirSync(specsDir)).toEqual([first.specId]);
   });
 
   it('finds existing specs, tolerating bad files', async () => {

@@ -172,6 +172,7 @@ export function registerJiraHandlers(
         }
 
         const specsDir = path.join(project.path, getSpecsDir(project.autoBuildPath));
+        // zeenha fork: Skip known imports here; a miss still needs the spec writer's recheck under the spec-number lock.
         const existing = findExistingJiraSpecs(specsDir, config.siteUrl);
 
         let imported = 0;
@@ -192,7 +193,11 @@ export function registerJiraHandlers(
             continue;
           }
           try {
-            const spec = await createSpecFromJiraIssue(project, config.siteUrl, issue);
+            const spec = await createSpecFromJiraIssue(project, config.siteUrl, issue, allowDuplicates);
+            if (spec.kind === 'existing') {
+              skipped.push({ key, specId: spec.specId });
+              continue;
+            }
             agentManager.startSpecCreation(spec.specId, project.path, spec.description, spec.specDir, spec.metadata);
             imported++;
           } catch (err) {

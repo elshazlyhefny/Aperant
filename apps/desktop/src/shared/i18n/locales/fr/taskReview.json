@@ -13,6 +13,17 @@
     "actionsUnavailable": "Les actions sur l'espace de travail sont indisponibles tant que la vérification n'a pas réussi.",
     "loadingChangedFiles": "Chargement des fichiers modifiés..."
   },
+  "diffView": {
+    "title": "Fichiers modifiés",
+    "noChanges": "Aucune modification trouvée",
+    "noChangedFiles": "Aucun fichier modifié trouvé",
+    "filterLabel": "Filtrer par chemin",
+    "filterPlaceholder": "Saisissez une partie d'un chemin de fichier...",
+    "matchCount": "{{count}} fichier sur {{total}}",
+    "matchCount_other": "{{count}} fichiers sur {{total}}",
+    "noMatches": "Aucun fichier ne correspond à ce filtre.",
+    "clearFilter": "Effacer le filtre"
+  },
   "merge": {
     "branchHasNewCommits": "La branche {{branch}} a {{count}} nouveau commit.",
     "branchHasNewCommits_other": "La branche {{branch}} a {{count}} nouveaux commits.",

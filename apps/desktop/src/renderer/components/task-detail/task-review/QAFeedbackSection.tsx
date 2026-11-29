@@ -16,12 +16,14 @@ import {
   MAX_IMAGES_PER_TASK,
   ALLOWED_IMAGE_TYPES_DISPLAY
 } from '../../../../shared/constants';
+import type { FeedbackSubmitError } from '../hooks/useReviewActions';
 
 interface QAFeedbackSectionProps {
   feedback: string;
   isSubmitting: boolean;
   onFeedbackChange: (value: string) => void;
   onReject: () => void;
+  submitError?: FeedbackSubmitError | null;
   /** Image attachments for visual feedback - optional for backward compatibility */
   images?: ImageAttachment[];
   /** Callback when images change - optional for backward compatibility */
@@ -37,6 +39,7 @@ export function QAFeedbackSection({
   isSubmitting,
   onFeedbackChange,
   onReject,
+  submitError,
   images = [],
   onImagesChange
 }: QAFeedbackSectionProps) {
@@ -313,6 +316,14 @@ export function QAFeedbackSection({
         <div className="flex items-start gap-2 rounded-lg bg-destructive/10 border border-destructive/30 p-2 text-sm text-destructive mb-2">
           <AlertCircle className="h-4 w-4 mt-0.5 shrink-0" />
           <span>{error}</span>
+        </div>
+      )}
+
+      {/* zeenha fork: show submission failures separately from local image errors. */}
+      {submitError && (
+        <div role="alert" className="flex items-start gap-2 rounded-lg bg-destructive/10 border border-destructive/30 p-2 text-sm text-destructive mb-2">
+          <AlertCircle className="h-4 w-4 mt-0.5 shrink-0" />
+          <span>{t('feedback.submitFailed')}</span>
         </div>
       )}
 

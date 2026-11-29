@@ -119,6 +119,7 @@
     "cycleError": "Cela créerait un cycle de dépendances : {{path}}",
     "selfError": "Une tâche ne peut pas dépendre d'elle-même.",
     "unknownError": "Une des dépendances sélectionnées n'existe plus.",
+    "restoredUnavailable": "Certains prérequis enregistrés ne sont plus disponibles : {{titles}}. Retirez-les ou choisissez d'autres tâches.",
     "searchPlaceholder": "Rechercher des tâches...",
     "waitingFor": "En attente de {{title}}",
     "waitingForMore": " +{{count}} autre(s)",
@@ -314,6 +315,77 @@
       "retry": "Veuillez réessayer"
     }
   },
+  "queueWait": {
+    "reasons": {
+      "dependencies": {
+        "label": "En attente des dépendances",
+        "hint": "Cette tâche ne peut pas démarrer tant que ses dépendances ne sont pas marquées comme terminées."
+      },
+      "overlap_hold": {
+        "label": "En attente de travaux qui se chevauchent",
+        "hint": "Cette tâche reste en attente jusqu’à la fin de la tâche dont les travaux se chevauchent."
+      },
+      "scheduled": {
+        "label": "Planifiée",
+        "hint": "La planification, et non la file d’attente, détermine le démarrage de cette tâche."
+      },
+      "starting": {
+        "label": "Démarrage en cours",
+        "hint": "Le gestionnaire de la file a déjà demandé le démarrage de cette tâche."
+      },
+      "promotion_failed": {
+        "label": "Échec du démarrage",
+        "hint": "Le gestionnaire de la file n’a pas pu démarrer cette tâche lors de sa dernière tentative."
+      },
+      "account_capacity": {
+        "label": "En attente de capacité des comptes",
+        "hint": "La file est en pause, car aucun compte ne dispose de capacité."
+      },
+      "parallel_limit": {
+        "label": "Limite de tâches parallèles atteinte",
+        "hint": "Attendez qu’une place se libère ou ajustez le nombre maximal de tâches parallèles dans les paramètres de la file du projet."
+      },
+      "awaiting_pass": {
+        "label": "En attente de vérification de la file",
+        "hint": "Le gestionnaire de la file examinera cette tâche lors d’un prochain passage."
+      },
+      "owner_unavailable": {
+        "label": "Diagnostics de la file indisponibles",
+        "hint": "Le gestionnaire actuel de la file n’a pas fourni de diagnostics."
+      },
+      "diagnostics_stale": {
+        "label": "Diagnostics de la file périmés",
+        "hint": "Attendez une nouvelle mise à jour du gestionnaire actuel de la file."
+      }
+    },
+    "retry": {
+      "known_reset": "Réinitialisation prévue à {{time}}",
+      "estimated_backoff": "Nouvelle tentative estimée vers {{time}}",
+      "unavailable": "Moment de la prochaine tentative inconnu"
+    },
+    "state": {
+      "stale": "Diagnostics de la file périmés",
+      "unavailable": "Diagnostics de la file indisponibles",
+      "notEvaluated": "Pas encore évaluée",
+      "notEvaluatedHint": "Cette tâche ne figure pas dans le dernier rapport du gestionnaire de la file.",
+      "details": {
+        "no_daemon": "Aucun gestionnaire de la file n’est joignable.",
+        "desktop_owner": "Une autre instance de l’application de bureau gère cette file.",
+        "no_snapshot": "Le démon n’a pas encore publié de rapport sur la file.",
+        "token_mismatch": "Le gestionnaire de la file a changé. Attendez son prochain rapport.",
+        "too_old": "Le rapport sur la file n’est plus à jour.",
+        "holder_stale": "Le gestionnaire enregistré de la file n’est plus actif.",
+        "other_project": "Le rapport sur la file ne correspond pas à ce projet."
+      }
+    },
+    "parallelCount": "{{running}} emplacement(s) sur {{limit}} utilisés en parallèle",
+    "actionNeeded": "Action requise : résolvez ou retirez cette dépendance.",
+    "blockersTitle": "Tâches bloquantes",
+    "ownerLabel": {
+      "desktop": "Gestionnaire de la file : application de bureau",
+      "daemon": "Gestionnaire de la file : démon"
+    }
+  },
   "execution": {
     "phases": {
       "idle": "Inactif",
@@ -399,6 +471,7 @@
       "useProjectDefaultWithBranch": "Utiliser la branche par défaut du projet ({{branch}})",
       "searchBranches": "Rechercher des branches...",
       "noBranchesFound": "Aucune branche trouvée",
+      "restoredBranchUnavailable": "La branche de base enregistrée « {{branch}} » n'est plus disponible. Choisissez une autre branche ou utilisez la branche par défaut du projet.",
       "helpText": "Remplacez la branche à partir de laquelle le worktree de cette tâche sera créé. Laissez vide pour utiliser la branche par défaut configurée du projet.",
       "pushNewBranchesLabel": "Pousser automatiquement la nouvelle branche",
       "pushNewBranchesDescription": "Publier automatiquement cette branche de tâche sur GitHub et configurer le suivi. Désactivez pour la garder locale uniquement.",
@@ -416,7 +489,8 @@
     "maxImagesError": "Maximum de {{count}} images autorisées",
     "invalidTypeError": "Type d'image invalide. Autorisés : {{types}}",
     "removeImage": "Supprimer l'image",
-    "processingError": "Échec du traitement de l'image"
+    "processingError": "Échec du traitement de l'image",
+    "submitFailed": "Impossible d'envoyer vos commentaires. Votre texte et vos images ont été conservés, vous pouvez réessayer."
   },
   "review": {
     "mergeTooltip": "Fusionne les changements de la branche worktree de la tâche vers votre branche de base. L'IA résoudra les conflits éventuels. Vous pourrez ensuite choisir de conserver ou de supprimer le worktree."

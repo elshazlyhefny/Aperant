@@ -140,6 +140,11 @@ export const taskMock = {
     success: true,
     data: { projectId: '', maxParallelTasks: 0, inProgressCount: 0, queuedTaskIds: [], skippedTaskIds: [] }
   }),
+  // zeenha fork: browser mode cannot inspect a queue owner.
+  getTaskQueueDiagnostics: async (projectId: string) => ({
+    success: true,
+    data: { state: 'owner_unavailable' as const, projectId, detail: 'no_daemon' as const }
+  }),
   onTaskQueueStateChange: () => () => {},
   daemonStopTask: async () => ({ success: false, error: 'Not available in browser mode' }),
   onDaemonStopResult: () => () => {},
