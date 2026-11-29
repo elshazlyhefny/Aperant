@@ -9,6 +9,8 @@ import type { TaskFileOverlap } from '../../shared/utils/file-overlap';
 interface SortableTaskCardProps {
   task: Task;
   onClick: () => void;
+  // zeenha fork: open a dependency from the queue wait details.
+  onOpenTask?: (task: Task) => void;
   onStatusChange?: (newStatus: TaskStatus) => unknown;
   // Optional selection props for multi-selection in Human Review column
   isSelectable?: boolean;
@@ -31,6 +33,7 @@ function sortableTaskCardPropsAreEqual(
   return (
     prevProps.task === nextProps.task &&
     prevProps.onClick === nextProps.onClick &&
+    prevProps.onOpenTask === nextProps.onOpenTask &&
     prevProps.onStatusChange === nextProps.onStatusChange &&
     prevProps.isSelectable === nextProps.isSelectable &&
     prevProps.isSelected === nextProps.isSelected &&
@@ -41,7 +44,7 @@ function sortableTaskCardPropsAreEqual(
   );
 }
 
-export const SortableTaskCard = memo(function SortableTaskCard({ task, onClick, onStatusChange, isSelectable, isSelected, onToggleSelect, isDragDisabled, fileOverlaps, holdBlockerTitle }: SortableTaskCardProps) {
+export const SortableTaskCard = memo(function SortableTaskCard({ task, onClick, onOpenTask, onStatusChange, isSelectable, isSelected, onToggleSelect, isDragDisabled, fileOverlaps, holdBlockerTitle }: SortableTaskCardProps) {
   const {
     attributes,
     listeners,
@@ -96,6 +99,7 @@ export const SortableTaskCard = memo(function SortableTaskCard({ task, onClick, 
         <TaskCard
           task={task}
           onClick={handleClick}
+          onOpenTask={onOpenTask}
           onStatusChange={onStatusChange}
           isSelectable={isSelectable}
           isSelected={isSelected}

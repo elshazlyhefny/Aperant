@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readdirSync } from 'fs';
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readdirSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 
@@ -23,6 +23,7 @@ vi.mock('../../../project-store', () => ({
 
 import { registerJiraHandlers } from '../jira-handlers';
 import { IPC_CHANNELS } from '../../../../shared/constants';
+import type { IPCResult, JiraImportResult } from '../../../../shared/types';
 
 const SITE = 'https://acme.atlassian.net';
 const TOKEN = 'SECRET-TOKEN-123';
@@ -58,6 +59,28 @@ describe('Jira IPC handlers', () => {
     writeEnv(`JIRA_SITE_URL=${SITE}\nJIRA_EMAIL=me@acme.com\nJIRA_API_TOKEN=${TOKEN}\nJIRA_PROJECT_KEY=PROJ\n`);
 
   const jsonResponse = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
+
+  const importOverlappingIssues = async (allowDuplicates?: boolean) => {
+    let releaseFetch!: () => void;
+    const fetchGate = new Promise<void>(resolve => {
+      releaseFetch = resolve;
+    });
+    fetchMock.mockImplementation(async () => {
+      // Both requests must reach Jira before either response is released.
+      if (fetchMock.mock.calls.length === 2) releaseFetch();
+      await fetchGate;
+      return jsonResponse({ issues: [rawIssue(1)] });
+    });
+
+    const importIssue = () =>
+      call<IPCResult<JiraImportResult>>(IPC_CHANNELS.JIRA_IMPORT_ISSUES, 'p1', ['PROJ-1'], allowDuplicates);
+    const responses = await Promise.all([importIssue(), importIssue()]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    return responses.map(response => {
+      expect(response).toMatchObject({ success: true, data: { success: true, failed: 0 } });
+      return response.data;
+    });
+  };
 
   beforeEach(() => {
     handlers.clear();
@@ -163,6 +186,34 @@ describe('Jira IPC handlers', () => {
     expect(res.data.skipped).toHaveLength(0);
     expect(readdirSync(path.join(projectDir, '.auto-claude', 'specs'))).toHaveLength(2);
     expect(startSpecCreation).toHaveBeenCalledTimes(2);
+  });
+
+  it('reuses the same spec when two ordinary imports overlap', async () => {
+    configure();
+    const results = await importOverlappingIssues();
+    expect(results.map(result => result?.imported).sort()).toEqual([0, 1]);
+    expect(results.find(result => result?.imported === 1)?.skipped).toEqual([]);
+
+    const specsDir = path.join(projectDir, '.auto-claude', 'specs');
+    const specs = readdirSync(specsDir);
+    expect(specs).toHaveLength(1);
+    const [specId] = specs;
+    expect(results.find(result => result?.imported === 0)?.skipped).toEqual([{ key: 'PROJ-1', specId }]);
+    const metadata = JSON.parse(readFileSync(path.join(specsDir, specId, 'task_metadata.json'), 'utf-8'));
+    expect(metadata).toMatchObject({ sourceType: 'jira', jiraIssueKey: 'PROJ-1', jiraSiteUrl: SITE });
+    expect(startSpecCreation).toHaveBeenCalledTimes(1);
+    expect(startSpecCreation.mock.calls[0][0]).toBe(specId);
+  });
+
+  it('creates two specs when overlapping imports allow duplicates', async () => {
+    configure();
+    const results = await importOverlappingIssues(true);
+    expect(results.map(result => result?.imported)).toEqual([1, 1]);
+    expect(results.map(result => result?.skipped)).toEqual([[], []]);
+
+    const specs = readdirSync(path.join(projectDir, '.auto-claude', 'specs')).sort();
+    expect(specs).toHaveLength(2);
+    expect(startSpecCreation.mock.calls.map(([specId]) => specId).sort()).toEqual(specs);
   });
 
   it('rejects invalid issue keys without calling Jira', async () => {

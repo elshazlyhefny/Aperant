@@ -471,6 +471,68 @@ npm run cli -- queue <spec> ...
 - [`import github <issue-number>`](#importing-a-github-issue) creates a backlog task from one issue or finds the existing task. It does not queue the task.
 - Exit codes: 0 (ok) and 1 (error, such as an unknown spec or a task that is not in the backlog).
 
+## Why is a task waiting?
+
+```bash
+node apps/desktop/out/main/cli.js why [<spec>] [--project <dir>] [--json]
+
+# or, from apps/desktop
+npm run cli -- why 001-my-spec --json
+```
+
+`why` reads the current [`serve` daemon's](#running-the-queue-and-schedules-as-a-daemon) last queue snapshot. It does not start a worker, take the lock, change the queue, or contact a provider. Omit `<spec>` to see all tasks in the snapshot, or use an exact spec ID or unique prefix to inspect one task. If the task is not queued, the report gives its status (`queued: false` in JSON). If a queued task is missing from a fresh snapshot, `why` says it has not been evaluated yet (`evaluated: false`), not that it is ready.
+
+| Reason code | Meaning |
+|-------------|---------|
+| `dependencies` | One or more prerequisite tasks have not satisfied their dependency rules. |
+| `overlap_hold` | The queue is holding the task behind another task because of overlapping files. |
+| `scheduled` | The scheduler, not the normal queue, starts this task. |
+| `starting` | The queue owner is already starting the task. |
+| `promotion_failed` | The last attempt to start this task failed. |
+| `account_capacity` | No usable account capacity is available for the queue to proceed. |
+| `parallel_limit` | All configured parallel task slots are in use. |
+| `awaiting_pass` | The task is waiting for another queue pass; this does not promise a start. |
+| `owner_unavailable` | No readable diagnostics from the current queue owner. |
+| `diagnostics_stale` | The saved diagnostics no longer reflect the current queue owner. |
+
+For an account-capacity wait, `retryKind` describes the time:
+
+| Retry kind | Meaning |
+|------------|---------|
+| `known_reset` | A reported account reset time. |
+| `estimated_backoff` | A queue retry estimate, including retries scheduled before a distant reported reset. |
+| `unavailable` | No retry time is known. |
+
+`--json` prints one JSON line. Here it is formatted for readability; `evaluatedAt` and `retryAt` are Unix timestamps in milliseconds:
+
+```json
+{
+  "version": 1,
+  "projectId": "headless:/srv/my-project",
+  "state": "ok",
+  "specId": "001-my-spec",
+  "status": "queue",
+  "owner": { "kind": "daemon", "label": "daemon (pid 1234 on host build-01, since 2026-11-27T10:00:00.000Z)" },
+  "evaluatedAt": 1795773600000,
+  "maxParallelTasks": 3,
+  "inProgressCount": 1,
+  "tasks": [
+    {
+      "projectId": "headless:/srv/my-project",
+      "taskId": "001-my-spec",
+      "primary": "account_capacity",
+      "reasons": ["account_capacity"],
+      "retryKind": "estimated_backoff",
+      "retryAt": 1795773660000
+    }
+  ]
+}
+```
+
+The report is `owner_unavailable` if there is no readable queue lock, a live desktop owner holds it (see the board instead), or the daemon has not published a readable snapshot. The report is `diagnostics_stale` if the lock holder is stale, the snapshot belongs to a different owner or project, or it falls outside the freshness window (normally two minutes). In both cases `tasks` is empty; `why` never falls back to guesses from an inactive queue.
+
+Exit codes: 0 when a report was printed, including stale or unavailable diagnostics; 1 for errors such as an unknown or ambiguous spec or bad arguments.
+
 ## Importing a GitHub issue
 
 ```bash
@@ -571,6 +633,7 @@ Use [`check --daemon`](#checking-readiness-before-a-run) to report a conflicting
 
 - **The banner.** When another process holds a project's queue lock, that project's Kanban board shows "Queue is run by `<holder>`". The holder looks like `daemon (pid 1234 on host build-01, since 2026-11-27T10:00:00.000Z)` or `desktop app (...)` if another app instance holds the lock. The second line reads "The desktop queue and schedules are paused for it until it stops." The app takes the lock at startup. If the app holds it first, `serve` exits with code 3 (see [The lock](#the-lock)). The daemon banner appears when `serve` took the lock first and still holds it.
 - **What is paused in the app.** The app does not start queued tasks for this project. The daemon starts them instead, including tasks you queue from the app or with `queue <spec>`. The app's schedules do not create tasks, and **Run now** is refused. A due run stays due until the lock is released. The next schedule check applies the usual rules, including creating one catch-up task for [missed runs](recurring-tasks.md#missed-runs). The daemon runs schedules from [its own schedules file](#the-schedules-file), not the app's. Other projects are unaffected.
+- **Waiting tasks.** The board shows the daemon's per-task wait reasons while it owns the queue, using the same diagnostics as [`cli.js why`](#why-is-a-task-waiting).
 - **Opening a daemon-run task.** When the daemon holds the lock, the banner shows "Running in the daemon:" if any tasks in `.auto-claude/.locks/serve-running.json` are still **In Progress** on the board. Each listed task has a button. Click its name to open the task's detail dialog. Tasks that have left **In Progress** are not listed.
 - **Stop on daemon.** This replaces **Stop** on the task card and in the detail dialog footer, but only for tasks that are **In Progress** and listed by the daemon. Desktop-run tasks keep the normal **Stop**. The button writes the same request file as [`cli.js stop <spec>`](#stopping-one-task). There is no network port.
 - **Why it stays pending.** The button is disabled and reads "Stopping on daemon..." with the tooltip "Waiting for the daemon to stop this task". The daemon reads requests on its 30-second safety interval, so it can take about 30 seconds to pick up the request. The app checks every 2 seconds, for up to 3 minutes. It treats the task leaving **In Progress** as confirmation.
