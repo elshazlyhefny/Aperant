@@ -3,6 +3,16 @@ export interface TaskQueueState {
   projectId: string;
   maxParallelTasks: number;
   inProgressCount: number;
+  /**
+   * zeenha fork: ai_review task ids whose agent is running (QA review or fixes).
+   * They count toward maxParallelTasks, so the board's start check counts them too.
+   */
+  reviewRunningTaskIds?: string[];
+  /**
+   * zeenha fork: in_progress task ids left over from a previous app run with no agent.
+   * They do not count toward maxParallelTasks, so the board's start check skips them.
+   */
+  idleInProgressTaskIds?: string[];
   /** Queued task ids, oldest first */
   queuedTaskIds: string[];
   /** Task ids skipped in the last pass because promotion failed */
