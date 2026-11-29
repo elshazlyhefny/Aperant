@@ -6,6 +6,10 @@
     "empty": "Aucun envoi enregistré pour cette tâche.",
     "error": "Impossible de lire l’historique des envois.",
     "unknownHint": "Un envoi non confirmé est peut-être encore en cours ou a pu être interrompu.",
+    "latestTitle": "Derniers résultats",
+    "viewFullHistory": "Voir l’historique complet ({{count}})",
+    "hideFullHistory": "Masquer l’historique complet",
+    "fullHistoryLabel": "Historique complet des envois",
     "operations": {
       "webhook": "Notification par webhook",
       "issue_comment": "Commentaire sur le ticket",
