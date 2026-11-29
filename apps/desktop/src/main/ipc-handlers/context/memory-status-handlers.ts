@@ -3,7 +3,12 @@ import type { BrowserWindow } from 'electron';
 import { IPC_CHANNELS } from '../../../shared/constants';
 import type { IPCResult, MemorySystemStatus, OllamaContainerStatus } from '../../../shared/types';
 import { projectStore } from '../../project-store';
-import { getMemoryService, getEmbeddingProvider } from './memory-service-factory';
+import { readSettingsFile } from '../../settings-utils';
+import {
+  getMemoryRetrievalDiagnostics,
+  getMemoryService,
+  isAgentMemoryEnabled,
+} from './memory-service-factory';
 import { getMemoryClient, getMemoryDbPath } from '../../ai/memory/db';
 import { getOllamaContainerStatus, startOllamaContainer } from '../../ollama-container';
 
@@ -25,35 +30,53 @@ async function countProjectMemories(projectId: string): Promise<number | undefin
 }
 
 /**
- * Build memory system status by probing the libSQL database and embedding service.
- * Gracefully returns unavailable status if initialization fails.
- * With a projectId (zeenha fork) it also counts that project's memories.
+ * zeenha fork: report cached retrieval diagnostics without starting memory unless asked.
+ * Once initialized, include the DB path and (if requested) the project's live memory count.
  */
-export async function buildMemoryStatus(projectId?: string): Promise<MemorySystemStatus> {
-  try {
-    await getMemoryService();
-    // If we got a service instance the DB and embedding layer are up
-    const embeddingProvider = getEmbeddingProvider() ?? 'unknown';
-    const projectMemoryCount = projectId ? await countProjectMemories(projectId) : undefined;
+export async function buildMemoryStatus(
+  projectId?: string,
+  options?: { detect?: boolean }
+): Promise<MemorySystemStatus> {
+  const legacySelection = readSettingsFile()?.memoryEmbeddingProvider === 'openrouter'
+    ? { legacyEmbeddingSelection: 'openrouter' as const }
+    : {};
 
+  if (!isAgentMemoryEnabled()) {
+    return { enabled: false, available: false, retrievalMode: 'disabled', ...legacySelection };
+  }
+
+  if (options?.detect === true) {
+    await getMemoryService().catch(() => undefined);
+  }
+
+  const diagnostics = getMemoryRetrievalDiagnostics();
+  if (!diagnostics) {
+    return { enabled: true, available: false, retrievalMode: 'not_detected', ...legacySelection };
+  }
+  if (diagnostics.reason === 'init_failed') {
     return {
       enabled: true,
-      available: true,
-      embeddingProvider,
-      dbPath: await getMemoryDbPath(),
-      ...(projectMemoryCount !== undefined && { projectMemoryCount }),
-      ...(embeddingProvider === 'none' && {
-        reason:
-          'No embedding provider found. Install Ollama with an embedding model or set OPENAI_API_KEY.',
-      }),
-    };
-  } catch {
-    return {
-      enabled: false,
       available: false,
-      reason: 'Memory service initialization failed',
+      retrievalMode: 'not_detected',
+      retrievalReason: 'init_failed',
+      reason: 'init_failed',
+      ...legacySelection,
     };
   }
+
+  const { mode, reason, hostedService, provider } = diagnostics;
+  const projectMemoryCount = projectId ? await countProjectMemories(projectId) : undefined;
+  return {
+    enabled: true,
+    available: true,
+    retrievalMode: mode,
+    ...(reason !== undefined && { retrievalReason: reason, reason }),
+    ...(hostedService !== undefined && { hostedService }),
+    ...(provider !== undefined && { embeddingProvider: provider }),
+    dbPath: await getMemoryDbPath(),
+    ...(projectMemoryCount !== undefined && { projectMemoryCount }),
+    ...legacySelection,
+  };
 }
 
 /**
@@ -64,14 +87,14 @@ export function registerMemoryStatusHandlers(
 ): void {
   ipcMain.handle(
     IPC_CHANNELS.CONTEXT_MEMORY_STATUS,
-    async (_event, _projectId: string): Promise<IPCResult<MemorySystemStatus>> => {
-      const project = _projectId ? projectStore.getProject(_projectId) : null;
-      if (_projectId && !project) {
+    async (_event, projectId: string, options?: { detect?: boolean }): Promise<IPCResult<MemorySystemStatus>> => {
+      const project = projectId ? projectStore.getProject(projectId) : null;
+      if (projectId && !project) {
         return { success: false, error: 'Project not found' };
       }
 
       try {
-        const memoryStatus = await buildMemoryStatus(project?.id);
+        const memoryStatus = await buildMemoryStatus(project?.id, { detect: options?.detect === true });
         return { success: true, data: memoryStatus };
       } catch (error) {
         return {
