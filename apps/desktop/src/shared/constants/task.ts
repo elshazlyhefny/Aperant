@@ -5,6 +5,9 @@
 
 import type { ExecutionPhase, TaskStatus } from '@shared/types/task';
 
+// zeenha fork: Inherited-base-branch sentinel; drafts keep it instead of the resolved branch name.
+export const PROJECT_DEFAULT_BRANCH = '__project_default__';
+
 // ============================================
 // Task Status (Kanban columns)
 // ============================================
