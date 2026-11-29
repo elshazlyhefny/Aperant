@@ -555,8 +555,8 @@
   },
   "delivery": {
     "title": "Livraison et utilisation des jetons",
-    "failedTasks": "Tâches en échec avant tout travail",
-    "failedTruncated": "Affichage de {{shown}} tâches sur {{count}}.",
+    "errorTasks": "Tâches actuellement en erreur",
+    "errorTasksTruncated": "Affichage de {{shown}} tâches sur {{count}}.",
     "failedOpenTask": "Ouvrir la tâche",
     "phases": {
       "spec": "Création de la spec",
@@ -581,13 +581,16 @@
     "cards": {
       "tasksScanned": "Tâches analysées",
       "completedTasks": "Tâches terminées",
-      "totalTokens": "Total de jetons",
+      "recordedTokens": "Jetons enregistrés (entrée + sortie)",
+      "budgetTokens": "Jetons du budget (entrée + sortie, lectures de cache à 10 %)",
       "totalDuration": "Durée totale",
-      "avgTokens": "Jetons moyens par tâche terminée",
+      "avgRecordedTokens": "Jetons enregistrés moyens par tâche terminée",
+      "avgBudgetTokens": "Jetons du budget moyens par tâche terminée",
       "avgDuration": "Durée moyenne par tâche terminée",
-      "failedBeforeWork": "Échec avant tout travail",
+      "errorTasks": "Tâches en erreur",
       "avgQa": "Itérations QA moyennes"
     },
+    "noRecordedUsage": "Aucune utilisation enregistrée sur cette période. Les tâches sans métriques lisibles ne sont pas comptées comme zéro jeton.",
     "excluded": "{{missing}} tâches sans métriques et {{corrupt}} avec des métriques illisibles ont été exclues.",
     "trend": "Tendance par jour",
     "byPhase": "Utilisation par phase",
@@ -595,14 +598,14 @@
     "columns": {
       "date": "Date",
       "completed": "Tâches terminées",
-      "tokensPerTask": "Jetons par tâche terminée",
+      "tokensPerTask": "Jetons enregistrés par tâche terminée",
       "phase": "Phase",
       "model": "Modèle",
       "sessions": "Sessions",
       "duration": "Durée",
       "input": "Entrée",
       "output": "Sortie",
-      "total": "Total"
+      "total": "Enregistrés (entrée + sortie)"
     },
     "timing": {
       "title": "Répartition des délais de livraison",
@@ -624,7 +627,7 @@
       },
       "note": "Une tâche est prête pour la revue lorsque les contrôles qualité (QA) sont réussis. Une pause liée aux identifiants ou au budget ne suffit pas. Le délai est inconnu si trop peu d'événements ont été enregistrés. Ces mesures servent de référence, pas d'objectif."
     },
-    "note": "La durée par session exclut l'attente en file et les pauses. La répartition des délais de livraison les affiche séparément lorsque les données sont disponibles."
+    "note": "Les jetons enregistrés sont ceux déclarés par les sessions. Les jetons du budget sont ceux qui comptent dans le budget d'une tâche. Aucune de ces mesures n'est une facture ni une estimation de coût, et le budget n'est pas une limite stricte en temps réel : une exécution peut se terminer légèrement au-dessus. La durée par session exclut l'attente en file et les pauses. La répartition des délais de livraison les affiche séparément lorsque les données sont disponibles."
   },
   "prFeedback": {
     "title": "Retours de la PR",

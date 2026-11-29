@@ -555,8 +555,8 @@
   },
   "delivery": {
     "title": "Delivery and token usage",
-    "failedTasks": "Tasks that failed before any work",
-    "failedTruncated": "Showing {{shown}} of {{count}} tasks.",
+    "errorTasks": "Tasks currently in error status",
+    "errorTasksTruncated": "Showing {{shown}} of {{count}} tasks.",
     "failedOpenTask": "Open task",
     "phases": {
       "spec": "Spec creation",
@@ -581,13 +581,16 @@
     "cards": {
       "tasksScanned": "Tasks scanned",
       "completedTasks": "Completed tasks",
-      "totalTokens": "Total tokens",
+      "recordedTokens": "Recorded tokens (input + output)",
+      "budgetTokens": "Budget tokens (input + output, cache reads at 10%)",
       "totalDuration": "Total duration",
-      "avgTokens": "Avg tokens per completed task",
+      "avgRecordedTokens": "Avg recorded tokens per completed task",
+      "avgBudgetTokens": "Avg budget tokens per completed task",
       "avgDuration": "Avg duration per completed task",
-      "failedBeforeWork": "Failed before any work",
+      "errorTasks": "Tasks in error status",
       "avgQa": "Avg QA iterations"
     },
+    "noRecordedUsage": "No recorded usage in this period. Tasks without readable metrics are not counted as zero tokens.",
     "excluded": "{{missing}} tasks without metrics and {{corrupt}} with unreadable metrics were excluded.",
     "trend": "Trend by day",
     "byPhase": "Usage by phase",
@@ -595,14 +598,14 @@
     "columns": {
       "date": "Date",
       "completed": "Completed tasks",
-      "tokensPerTask": "Tokens per completed task",
+      "tokensPerTask": "Recorded tokens per completed task",
       "phase": "Phase",
       "model": "Model",
       "sessions": "Sessions",
       "duration": "Duration",
       "input": "Input",
       "output": "Output",
-      "total": "Total"
+      "total": "Recorded (in + out)"
     },
     "timing": {
       "title": "Delivery timing breakdown",
@@ -624,7 +627,7 @@
       },
       "note": "Review-ready means QA passed; credential and budget pauses do not count as review-ready. Timing is unknown for tasks without enough events. These measurements are a baseline, not a target."
     },
-    "note": "Per-session duration excludes queue wait and pause time. The delivery timing breakdown shows those separately when data is available."
+    "note": "Recorded tokens are what sessions reported. Budget tokens are what counts toward a task's token budget. Neither is a bill or cost estimate, and the budget is not a real-time hard cap, so a run can end slightly above its limit. Per-session duration excludes queue wait and pause time. The delivery timing breakdown shows those separately when data is available."
   },
   "prFeedback": {
     "title": "PR feedback",
