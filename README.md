@@ -43,7 +43,7 @@ Then either:
 
 1. **Install** the app - see [Install](#install)
 2. **Open your project** - Select a git repository folder
-3. **Connect your accounts** in Settings → Accounts. In agent settings, choose the default task agent.
+3. **Connect your accounts** in Settings → Accounts. In agent settings, choose the default task agent. If an API key cannot be saved ("Secure storage unavailable"), see [Secure storage unavailable](guides/usage-and-account-switching.md#secure-storage-unavailable).
 4. **Create a task** and select Claude, Codex, or Both. Both starts with Claude writing the specification, planning and reviewing, and Codex coding. Expand **Customize task phases** to change the assignments.
 5. **Watch it work** - Agents plan, code, and validate autonomously
 
