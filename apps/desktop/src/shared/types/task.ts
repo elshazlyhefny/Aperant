@@ -160,6 +160,12 @@ export interface TaskDraft {
   requireReviewBeforeCoding?: boolean;
   fastMode?: boolean;
   pushNewBranches?: boolean;
+  // zeenha fork: Selected branch, or '__project_default__' when inherited (not the resolved branch).
+  baseBranch?: string;
+  // zeenha fork: Whether to run the task in a separate worktree.
+  useWorktree?: boolean;
+  // zeenha fork: IDs of tasks that must finish before this task can start.
+  taskDependencies?: string[];
   tokenBudget?: number;  // Per-task token budget override (0 = no limit, undefined = inherit)
   savedAt: Date;
 }

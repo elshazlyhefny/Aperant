@@ -31,10 +31,18 @@ vi.mock('../../ai/memory/create-memory-service', () => ({
   }),
 }));
 
+import type { TaskVerificationEvidenceView } from '../../../shared/types/verification-evidence';
 import { readDeliveryReceipts } from '../../delivery-receipts';
+import {
+  computeVerificationConfigFingerprint,
+  startedEvidence,
+  writeVerificationEvidence,
+} from '../../ai/orchestration/verification-evidence';
+import * as repoConfig from '../../ai/worktree/project-repo-config';
+import { classifyRun } from '../outcome';
 import { runHeadlessTask, runHeadlessTaskDetailed } from '../run-task';
 import { readHeadlessRateLimits } from '../rate-limit-state';
-import type { HeadlessBridge } from '../run-task';
+import type { HeadlessBridge, HeadlessRunOptions } from '../run-task';
 import type { WorkerBridgeCoreOptions } from '../../ai/agent/worker-bridge-core';
 
 const SECRET = 'sk-ant-super-secret-key';
@@ -56,8 +64,8 @@ function makeSpec(id = '001-demo'): string {
   return dir;
 }
 
-function run(overrides: Partial<Parameters<typeof runHeadlessTask>[0]> = {}) {
-  return runHeadlessTask({
+function runOptions(overrides: Partial<HeadlessRunOptions> = {}): HeadlessRunOptions {
+  return {
     projectPath: projectDir,
     spec: '001-demo',
     workerPath: '/fake/worker.js',
@@ -65,7 +73,11 @@ function run(overrides: Partial<Parameters<typeof runHeadlessTask>[0]> = {}) {
     out: (t) => void out.push(t),
     err: (t) => void err.push(t),
     ...overrides,
-  });
+  };
+}
+
+function run(overrides: Partial<HeadlessRunOptions> = {}) {
+  return runHeadlessTask(runOptions(overrides));
 }
 
 /** Make spawn() drive the bridge with the given events, then exit. */
@@ -326,6 +338,98 @@ describe('runHeadlessTask', () => {
     script([{ type: 'QA_PASSED' }]);
     expect(await run({ configPath: '/does/not/exist.json', config: { project: { mainBranch: 'dev' } } })).toBe(0);
     expect(mockCreateWorktree.mock.calls[0][2]).toBe('dev');
+  });
+});
+
+// zeenha fork: verification evidence is an annotation, not a run verdict.
+describe('runHeadlessTask verification evidence', () => {
+  it('prefers the worktree copy on a tie and reports it using the effective base branch', async () => {
+    const mainSpecDir = makeSpec();
+    const worktreeSpecDir = path.join(projectDir, '.auto-claude', 'worktrees', 'tasks', '001-demo', '.auto-claude', 'specs', '001-demo');
+    mkdirSync(worktreeSpecDir, { recursive: true });
+    const baseBranch = 'release';
+    const record = startedEvidence({
+      runId: '00000000-0000-4000-8000-000000000001',
+      startedAt: '2026-06-10T09:00:00.000Z',
+      configFingerprint: computeVerificationConfigFingerprint({ baseBranch, commands: [] }),
+      commandCount: 0,
+      taskHead: null,
+    });
+    await writeVerificationEvidence([mainSpecDir], record);
+    await writeVerificationEvidence([worktreeSpecDir], {
+      ...record, state: 'skipped', finishedAt: '2026-06-10T09:00:01.000Z',
+    });
+    script([{ type: 'QA_PASSED' }]);
+
+    const result = await runHeadlessTaskDetailed(runOptions({ baseBranch, json: true }));
+
+    expect(result.verification).toMatchObject({ state: 'skipped', reason: null, runState: 'skipped' });
+    expect(JSON.parse(out.at(-1) ?? '')).toMatchObject({
+      type: 'result', kind: 'success', exitCode: 0, verification: { state: 'skipped', reason: null },
+    });
+  });
+
+  it('returns unavailable/unknown on an internal resolver failure without changing the verdict', async () => {
+    makeSpec();
+    const events = [{ type: 'QA_MAX_ITERATIONS' }];
+    script(events);
+    // The explicit base flag bypasses the config read during setup.
+    const readConfig = vi.spyOn(repoConfig, 'readProjectRepoConfig').mockImplementationOnce(() => {
+      throw new Error('verification config read failed');
+    });
+    try {
+      const result = await runHeadlessTaskDetailed(runOptions({ baseBranch: 'main' }));
+      const expected = classifyRun({ events, exit: { code: 0 } });
+      expect(readConfig).toHaveBeenCalledWith(projectDir);
+      expect(result.outcome).toEqual(expected);
+      expect(result.exitCode).toBe(expected.exitCode);
+      expect(result.verification).toEqual({ state: 'unavailable', reason: 'unknown' });
+    } finally {
+      readConfig.mockRestore();
+    }
+  });
+
+  it('keeps a classified run when the resolver itself throws', async () => {
+    makeSpec();
+    const events = [{ type: 'QA_PASSED' }];
+    script(events);
+    const resolveVerification = vi.fn(() => {
+      throw new Error('unexpected resolver failure');
+    });
+    const result = await runHeadlessTaskDetailed(runOptions({ resolveVerification }));
+    const expected = classifyRun({ events, exit: { code: 0 } });
+    expect(resolveVerification).toHaveBeenCalledOnce();
+    expect(result.outcome).toEqual(expected);
+    expect(result.exitCode).toBe(expected.exitCode);
+    expect(result.verification).toEqual({ state: 'unavailable', reason: 'unknown' });
+    expect(out.at(-1)).toContain('verification=unavailable verification_reason=unknown');
+  });
+
+  it.each<{ verification: TaskVerificationEvidenceView; eventType: string }>([
+    { verification: { state: 'verified_fresh', reason: null }, eventType: 'QA_MAX_ITERATIONS' },
+    { verification: { state: 'fallback', reason: 'fetch_failed' }, eventType: 'QA_PASSED' },
+    { verification: { state: 'failed', reason: 'command_failed' }, eventType: 'QA_PASSED' },
+    { verification: { state: 'skipped', reason: null }, eventType: 'CODING_FAILED' },
+    { verification: { state: 'unavailable', reason: 'missing' }, eventType: 'QA_PASSED' },
+  ])('preserves the run verdict with verification=$verification.state', async ({ verification, eventType }) => {
+    makeSpec();
+    const events = [{ type: eventType }];
+    script(events);
+    const result = await runHeadlessTaskDetailed(runOptions({ resolveVerification: async () => verification }));
+    const expected = classifyRun({ events, exit: { code: 0 } });
+    expect(result.outcome).toEqual(expected);
+    expect(result.exitCode).toBe(expected.exitCode);
+    expect(result.verification).toEqual(verification);
+  });
+
+  it('leaves verification undefined on a setup error', async () => {
+    const resolveVerification = vi.fn();
+    const result = await runHeadlessTaskDetailed(runOptions({ json: true, resolveVerification }));
+    expect(result.outcome?.kind).toBe('error');
+    expect(result.exitCode).toBe(1);
+    expect(result.verification).toBeUndefined();
+    expect(resolveVerification).not.toHaveBeenCalled();
+    expect(JSON.parse(out.at(-1) ?? '')).not.toHaveProperty('verification');
   });
 });
 
