@@ -632,8 +632,13 @@ export function registerWorktreeHandlers(
    */
   ipcMain.handle(
     IPC_CHANNELS.TASK_LIST_WORKTREES,
-    async (_, projectId: string): Promise<IPCResult<WorktreeListResult>> => {
+    async (_, projectId: string, options?: { includeStats?: boolean }): Promise<IPCResult<WorktreeListResult>> => {
       try {
+        // zeenha fork: the terminal worktree picker passes includeStats: false and
+        // only needs identity (path, branch, base branch, orphan state), so skip the
+        // per-worktree rev-list and diff calls. Anything else keeps full stats.
+        const includeStats = options?.includeStats !== false;
+
         // Validate projectId
         if (!projectId || typeof projectId !== 'string') {
           console.error('listWorktrees: Invalid projectId:', projectId);
@@ -686,7 +691,19 @@ export function registerWorktreeHandlers(
             // Note: We do NOT use current HEAD as that may be a feature branch
             const baseBranch = resolveTaskBaseBranch({ project, specId: entry });
 
-// Get commit count (async, cross-platform - no shell syntax)
+            // Check if there's a task associated with this worktree
+            // A worktree without a task is considered orphaned (can happen if task was deleted)
+            // Only mark as orphaned if task lookup was successful (avoid false positives)
+            const hasTask = tasks.some(t => t.specId === entry);
+            const isOrphaned = taskLookupSuccessful ? !hasTask : false;
+
+            // zeenha fork: fast path leaves the stat fields undefined (not 0) so an
+            // omitted count can never be read as a measured zero.
+            if (!includeStats) {
+              return { specName: entry, path: entryPath, branch, baseBranch, isOrphaned };
+            }
+
+            // Get commit count (async, cross-platform - no shell syntax)
             let commitCount = 0;
             try {
               const countResult = await execFileAsync(getToolPath('git'), ['rev-list', '--count', `${baseBranch}..HEAD`], {
@@ -721,11 +738,6 @@ export function registerWorktreeHandlers(
               // Ignore diff errors
             }
 
-            // Check if there's a task associated with this worktree
-            // A worktree without a task is considered orphaned (can happen if task was deleted)
-            // Only mark as orphaned if task lookup was successful (avoid false positives)
-            const hasTask = tasks.some(t => t.specId === entry);
-
             return {
               specName: entry,
               path: entryPath,
@@ -735,7 +747,7 @@ export function registerWorktreeHandlers(
               filesChanged,
               additions,
               deletions,
-              isOrphaned: taskLookupSuccessful ? !hasTask : false
+              isOrphaned
             };
           } catch (gitError) {
             // FIX: Don't skip worktree if git fails - it may be orphaned/corrupted
@@ -743,6 +755,10 @@ export function registerWorktreeHandlers(
             const hasTask = tasks.some(t => t.specId === entry);
             console.warn(`[Worktree] Git commands failed for ${entry}, hasTask=${hasTask}:`, gitError);
             // Note: branch is empty - renderer should handle based on isOrphaned flag
+            const isOrphaned = taskLookupSuccessful ? !hasTask : false;
+            if (!includeStats) {
+              return { specName: entry, path: entryPath, branch: '', baseBranch: '', isOrphaned };
+            }
             return {
               specName: entry,
               path: entryPath,
@@ -752,7 +768,7 @@ export function registerWorktreeHandlers(
               filesChanged: 0,
               additions: 0,
               deletions: 0,
-              isOrphaned: taskLookupSuccessful ? !hasTask : false
+              isOrphaned
             };
           }
         };
