@@ -1,15 +1,17 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import integrationCapabilities from '../../../../../../guides/integration-capabilities.json';
-import { createDeliveryReceiptRecorder } from '../../delivery-receipts';
+import { createDeliveryReceiptRecorder, readDeliveryReceipts } from '../../delivery-receipts';
 import type { Project } from '../../../shared/types';
-import { loadHeadlessConfig } from '../config';
+import type { DeliveryResult } from '../../../shared/types/delivery-receipt';
+import { type HeadlessWritebackConfig, loadHeadlessConfig } from '../config';
 import type { RunOutcome } from '../outcome';
 import {
   isWritebackEnabled,
   reportOutcomeToSource,
+  type ReportOutcomeToSourceInput,
   resolveHeadlessWritebackSettings,
   writebackEventForOutcome
 } from '../writeback';
@@ -59,6 +61,37 @@ describe('resolveHeadlessWritebackSettings', () => {
     expect(s.issue.linearTransitionOnReview).toBe(false);
     expect(s.jira).toEqual({ enabled: true, comment: false, transitionOnReview: true, transitionStatusName: 'QA' });
     expect(isWritebackEnabled(s)).toBe(true);
+  });
+
+  it.each<[HeadlessWritebackConfig['linear'], boolean, boolean, string]>([
+    [undefined, false, false, 'In Review'],
+    [false, false, false, 'In Review'],
+    [true, true, false, 'In Review'],
+    [{}, false, false, 'In Review'],
+    [{ enabled: false, transitionOnReview: true, transitionStateName: 'X' }, false, false, 'In Review'],
+    [{ enabled: true }, true, false, 'In Review'],
+    [{ enabled: true, transitionOnReview: true, transitionStateName: 'QA Review' }, true, true, 'QA Review'],
+    [{ enabled: true, transitionOnReview: true, transitionStateName: ' QA Review ' }, true, true, 'QA Review']
+  ])('maps writeback.linear %j', (linear, enabled, transitionOnReview, stateName) => {
+    const settings = resolveHeadlessWritebackSettings({ writeback: { linear } });
+    expect(settings.issue).toMatchObject({
+      linear: enabled,
+      linearTransitionOnReview: transitionOnReview,
+      linearTransitionStateName: stateName
+    });
+    expect(isWritebackEnabled(settings)).toBe(enabled);
+  });
+
+  it('keeps Linear comment-only when a programmatic config has a blank transition target', () => {
+    const settings = resolveHeadlessWritebackSettings({
+      writeback: { linear: { enabled: true, transitionOnReview: true, transitionStateName: '   ' } }
+    });
+    expect(settings.issue).toMatchObject({
+      linear: true,
+      linearTransitionOnReview: false,
+      linearTransitionStateName: 'In Review'
+    });
+    expect(isWritebackEnabled(settings)).toBe(true);
   });
 
   it('maps the Azure Boards block and enables write-back on its own', () => {
@@ -149,5 +182,177 @@ describe('reportOutcomeToSource', () => {
     expect(dispatchIssue).toHaveBeenCalled();
     expect(warn).toHaveBeenCalled();
     for (const [message] of warn.mock.calls) expect(message).not.toContain('secret');
+  });
+});
+
+// zeenha fork: exercise the real headless dispatcher and Linear writer with only HTTP stubbed.
+describe('headless Linear review-state move', () => {
+  const specId = '001-demo';
+  const issueId = 'fixture-issue-123';
+  const token = 'fixture-linear-private-key';
+  const title = 'Fixture private task title';
+  const prUrl = 'https://example.invalid/pull/123';
+  const teamStates = [{ id: 's-todo', name: 'Todo' }, { id: 's-review', name: 'In Review' }];
+  const settings = resolveHeadlessWritebackSettings({
+    writeback: { linear: { enabled: true, transitionOnReview: true, transitionStateName: ' in review ' } }
+  });
+
+  const fetchMock = vi.fn<typeof fetch>();
+  const warn = vi.fn<(message: string) => void>();
+  const specDir = () => path.join(dir, '.auto-claude', 'specs', specId);
+  const metadataPath = () => path.join(specDir(), 'task_metadata.json');
+  const input = (): ReportOutcomeToSourceInput => ({
+    settings,
+    project: { ...project, path: dir, autoBuildPath: '.auto-claude' },
+    specDirs: [specDir()],
+    event: 'review_ready',
+    title,
+    prUrl,
+    warn,
+    recorder: createDeliveryReceiptRecorder(dir, specId)
+  });
+
+  beforeEach(() => {
+    mkdirSync(specDir(), { recursive: true });
+    writeFileSync(path.join(dir, '.auto-claude', '.env'), `LINEAR_API_KEY=${token}\n`);
+    writeFileSync(metadataPath(), JSON.stringify({ sourceType: 'linear', linearIssueId: issueId }));
+    vi.stubGlobal('fetch', fetchMock.mockReset());
+    warn.mockReset();
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  function replyToComment(success = true) {
+    fetchMock.mockResolvedValueOnce(Response.json({ data: { commentCreate: { success } } }));
+  }
+
+  function replyWithStates(nodes = teamStates) {
+    fetchMock.mockResolvedValueOnce(Response.json({ data: { issue: { team: { states: { nodes } } } } }));
+  }
+
+  function replyToUpdate(success = true) {
+    fetchMock.mockResolvedValueOnce(Response.json({ data: { issueUpdate: { success } } }));
+  }
+
+  const requests = () => fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+  const commentRequest = {
+    query: expect.stringContaining('commentCreate'),
+    variables: { input: { issueId, body: expect.stringContaining(title) } }
+  };
+  const statesRequest = {
+    // Require the issue's own team lookup, not a global workflow state or team search.
+    query: expect.stringMatching(/\{\s*issue\(id: \$id\)\s*\{\s*team\s*\{\s*states\s*\{\s*nodes\s*\{\s*id\s+name\s*\}\s*\}\s*\}\s*\}\s*\}\s*$/),
+    variables: { id: issueId }
+  };
+  const updateRequest = {
+    query: expect.stringContaining('issueUpdate'),
+    variables: { id: issueId, input: { stateId: 's-review' } }
+  };
+  const transitionRequests = [commentRequest, statesRequest, updateRequest];
+
+  const delivered = { status: 'delivered', attempts: 1 } as const;
+  const rejected = { status: 'failed', reason: 'rejected', attempts: 1 } as const;
+
+  async function expectReceipts(
+    event: ReportOutcomeToSourceInput['event'], comment: DeliveryResult, transition?: DeliveryResult
+  ) {
+    const rows = await readDeliveryReceipts(dir, specId);
+    const expected = [{ operation: 'issue_comment', provider: 'linear', event, ...comment }];
+    if (transition) expected.push({ operation: 'issue_transition', provider: 'linear', event, ...transition });
+    expect(rows.sort((a, b) => a.operation.localeCompare(b.operation))).toMatchObject(expected);
+  }
+
+  it('moves to a matching state in the issue team', async () => {
+    replyToComment();
+    replyWithStates();
+    replyToUpdate();
+    await reportOutcomeToSource(input());
+    expect(requests()).toEqual(transitionRequests);
+    await expectReceipts('review_ready', delivered, delivered);
+  });
+
+  it('sends one idempotent update when the issue is already in the target state', async () => {
+    replyToComment();
+    replyWithStates();
+    // Linear acknowledges setting the same state; the writer does not query the current state.
+    replyToUpdate(true);
+    await reportOutcomeToSource(input());
+    expect(requests()).toEqual(transitionRequests);
+    await expectReceipts('review_ready', delivered, delivered);
+  });
+
+  it('skips with state_unavailable when the issue team has no matching state', async () => {
+    replyToComment();
+    replyWithStates([{ id: 's-todo', name: 'Todo' }]);
+    await reportOutcomeToSource(input());
+    expect(requests()).toEqual([commentRequest, statesRequest]);
+    await expectReceipts('review_ready', delivered, { status: 'skipped', reason: 'state_unavailable' });
+  });
+
+  it('records a rejected mutation as failed/rejected', async () => {
+    replyToComment();
+    replyWithStates();
+    replyToUpdate(false);
+    await reportOutcomeToSource(input());
+    expect(requests()).toEqual(transitionRequests);
+    await expectReceipts('review_ready', delivered, rejected);
+  });
+
+  it('only comments on review_ready with legacy linear: true', async () => {
+    replyToComment();
+    const legacy = resolveHeadlessWritebackSettings({ writeback: { linear: true } });
+    await reportOutcomeToSource({ ...input(), settings: legacy });
+    expect(requests()).toEqual([commentRequest]);
+    await expectReceipts('review_ready', delivered);
+  });
+
+  it.each(['failed', 'blocked'] as const)('only comments on %s even with the move configured', async (event) => {
+    replyToComment();
+    await reportOutcomeToSource({ ...input(), event });
+    expect(requests()).toEqual([commentRequest]);
+    await expectReceipts(event, delivered);
+  });
+
+  it('still transitions when the comment mutation is rejected', async () => {
+    replyToComment(false);
+    replyWithStates();
+    replyToUpdate();
+    await reportOutcomeToSource(input());
+    expect(requests()).toEqual(transitionRequests);
+    await expectReceipts('review_ready', rejected, delivered);
+  });
+
+  it('makes no requests for a GitHub task when only Linear is enabled', async () => {
+    writeFileSync(metadataPath(), JSON.stringify({ sourceType: 'github' }));
+    await reportOutcomeToSource(input());
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(await readDeliveryReceipts(dir, specId)).toEqual([]);
+  });
+
+  it('keeps private request data out of persisted receipts and headless warning callbacks', async () => {
+    replyToComment();
+    replyWithStates();
+    replyToUpdate(false);
+    await reportOutcomeToSource(input());
+    const sent = requests();
+    expect(sent).toEqual(transitionRequests);
+    const commentBody = sent[0].variables.input.body;
+    expect(commentBody).toContain(prUrl);
+
+    // Exercise the headless warning callback even though the writer handles mutation rejection itself.
+    const privateValues = [token, commentBody, title, issueId, 's-review', prUrl];
+    await reportOutcomeToSource({
+      ...input(),
+      get env(): NodeJS.ProcessEnv {
+        throw new Error(privateValues.join(' '));
+      }
+    });
+    expect(warn).toHaveBeenCalledTimes(1);
+
+    const stored = readFileSync(path.join(dir, '.auto-claude', 'delivery-receipts.json'), 'utf8');
+    for (const output of [stored, ...warn.mock.calls.map(([message]) => message)]) {
+      for (const value of privateValues) expect(output).not.toContain(value);
+      expect(output).not.toMatch(/https?:\/\//i);
+    }
   });
 });
