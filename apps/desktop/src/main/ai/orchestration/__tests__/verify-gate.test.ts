@@ -2,7 +2,7 @@
  * zeenha fork: the QA verify gate, run against real git, because what it
  * proves is that a task merged with the latest base still passes its checks.
  */
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
@@ -99,6 +99,57 @@ describe('runVerifyGate', { timeout: GIT_TEST_TIMEOUT_MS }, () => {
     expect(result).toMatchObject({ status: 'passed', base: 'origin/main' });
     if (result.status !== 'passed') throw new Error('expected passed');
     expect(result.notes[0]).toContain('Could not fetch origin/main');
+  });
+
+  // zeenha fork: Create PR trusts only a clean, fresh snapshot record, so pin
+  // the facts it relies on: uncommitted edits, a missing base and a stale ref.
+  const fileMissing = (file: string) =>
+    nodeCommand(`require('node:assert').equal(require('node:fs').existsSync('${file}'), false)`);
+
+  it('does not test uncommitted edits even when they make the task worktree dirty', async () => {
+    writeFileSync(join(fixture.worktree, 'feature.txt'), 'uncommitted\n');
+    writeFileSync(join(fixture.worktree, 'untracked.txt'), 'not part of the snapshot');
+    const result = await gate([
+      nodeCommand("require('node:assert').equal(require('node:fs').readFileSync('feature.txt', 'utf8').trim(), 'feature')"),
+      fileMissing('untracked.txt'),
+    ]);
+    expect(result).toMatchObject({
+      status: 'passed',
+      facts: { snapshot: true, dirtyAtRun: true, testedTree: gitIn(fixture.worktree, 'rev-parse', 'HEAD^{tree}') },
+    });
+    expect(readFileSync(join(fixture.worktree, 'feature.txt'), 'utf-8')).toBe('uncommitted\n');
+    expect(existsSync(join(fixture.worktree, 'untracked.txt'))).toBe(true);
+  });
+
+  it('still tests a clean snapshot when no base ref exists', async () => {
+    writeFileSync(join(fixture.worktree, 'untracked.txt'), 'not part of the snapshot');
+    const result = await gate([fileMissing('untracked.txt')], { baseBranch: 'missing-base' });
+    expect(result).toMatchObject({
+      status: 'passed', base: null, baseMerged: false,
+      facts: {
+        snapshot: true, dirtyAtRun: true, fetchSucceeded: false,
+        baseRef: null, baseCommit: null, baseMode: 'unmerged', fallbackReason: 'base_missing',
+        testedTree: gitIn(fixture.worktree, 'rev-parse', 'HEAD^{tree}'),
+      },
+    });
+  });
+
+  it('does not treat a stale tracking ref as fresh after a successful fetch', async () => {
+    gitIn(fixture.project, 'config', '--replace-all', 'remote.origin.fetch', '+refs/heads/main:refs/remotes/origin/other-main');
+    const localBase = gitIn(fixture.project, 'rev-parse', 'refs/remotes/origin/main^{commit}');
+    fixture.pushToBase('new-trunk.txt', 'new trunk work\n');
+    const fetchedBase = gitIn(join(fixture.root, 'origin.git'), 'rev-parse', 'refs/heads/main^{commit}');
+    expect(fetchedBase).not.toBe(localBase);
+
+    const result = await gate([fileMissing('new-trunk.txt')]);
+    expect(result).toMatchObject({
+      status: 'passed', base: 'origin/main', baseMerged: true,
+      facts: {
+        snapshot: true, fetchSucceeded: true, fetchedCommit: fetchedBase,
+        baseRef: 'refs/remotes/origin/main', baseCommit: localBase,
+        baseMode: 'local_contained', fallbackReason: 'fetched_ref_mismatch',
+      },
+    });
   });
 });
 
