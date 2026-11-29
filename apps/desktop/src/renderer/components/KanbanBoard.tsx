@@ -23,7 +23,7 @@ import {
   sortableKeyboardCoordinates,
   verticalListSortingStrategy
 } from '@dnd-kit/sortable';
-import { Plus, Inbox, Loader2, Eye, CheckCircle2, Archive, RefreshCw, GitPullRequest, X, Settings, ListPlus, ChevronLeft, ChevronRight, ChevronsRight, Lock, Unlock, Trash2, Search, Filter } from 'lucide-react';
+import { Plus, Inbox, Loader2, Eye, CheckCircle2, Archive, RefreshCw, GitPullRequest, X, Settings, ListPlus, ChevronLeft, ChevronRight, ChevronsRight, Lock, Unlock, Trash2, Search, Filter, ClipboardCheck } from 'lucide-react';
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuTrigger } from './ui/dropdown-menu';
 import { Checkbox } from './ui/checkbox';
 import { ScrollArea } from './ui/scroll-area';
@@ -112,6 +112,8 @@ interface KanbanBoardProps {
   onNewTaskClick?: () => void;
   onRefresh?: () => void;
   isRefreshing?: boolean;
+  /** zeenha fork: opens the read-only project readiness check */
+  onOpenReadiness?: () => void;
 }
 
 interface DroppableColumnProps {
@@ -708,7 +710,7 @@ const DroppableColumn = memo(function DroppableColumn({ status, tasks, onTaskCli
   );
 }, droppableColumnPropsAreEqual);
 
-export function KanbanBoard({ tasks, onTaskClick, onNewTaskClick, onRefresh, isRefreshing }: KanbanBoardProps) {
+export function KanbanBoard({ tasks, onTaskClick, onNewTaskClick, onRefresh, isRefreshing, onOpenReadiness }: KanbanBoardProps) {
   // zeenha fork: tasks that plan to change the same files, and who a held task waits for
   const { fileOverlaps, holdBlockerTitles } = useStableFileOverlaps(tasks);
   const { t } = useTranslation(['tasks', 'dialogs', 'common']);
@@ -1574,6 +1576,24 @@ export function KanbanBoard({ tasks, onTaskClick, onNewTaskClick, onRefresh, isR
             )}
           </div>
           <div className="flex items-center gap-2">
+            {/* zeenha fork: low-key readiness entry once the project has tasks */}
+            {onOpenReadiness && tasks.length > 0 && (
+              <Tooltip delayDuration={200}>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    onClick={onOpenReadiness}
+                    aria-label={t('tasks:readiness.headerButton')}
+                    data-testid="readiness-header-button"
+                    className="h-8 w-8 text-muted-foreground hover:text-foreground"
+                  >
+                    <ClipboardCheck className="h-4 w-4" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>{t('tasks:readiness.headerButton')}</TooltipContent>
+              </Tooltip>
+            )}
             {onRefresh && (
               <Button
                 variant="ghost"
@@ -1589,6 +1609,26 @@ export function KanbanBoard({ tasks, onTaskClick, onNewTaskClick, onRefresh, isR
           </div>
         </div>
       }
+      {/* zeenha fork: advisory readiness prompt before the first task; it never blocks New Task */}
+      {onOpenReadiness && tasks.length === 0 && (
+        <div className="px-6 pt-4">
+          <div
+            data-testid="readiness-first-task-prompt"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card p-4"
+          >
+            <div className="flex min-w-0 items-start gap-3">
+              <ClipboardCheck className="mt-0.5 h-5 w-5 shrink-0 text-primary" />
+              <div className="min-w-0">
+                <p className="text-sm font-medium">{t('tasks:readiness.openFirstTask')}</p>
+                <p className="text-sm text-muted-foreground">{t('tasks:readiness.openFirstTaskDescription')}</p>
+              </div>
+            </div>
+            <Button variant="outline" size="sm" onClick={onOpenReadiness}>
+              {t('tasks:readiness.open')}
+            </Button>
+          </div>
+        </div>
+      )}
       {/* zeenha fork: show that the serve daemon holds the queue lock */}
       {lockedBy && (
         <div className="px-6 pt-4">

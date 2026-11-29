@@ -182,7 +182,13 @@ export function DeliveryMetrics({ projectId, onOpenTask }: DeliveryMetricsProps)
   );
 
   const deliveryTiming = metrics?.deliveryTiming;
-  if (!metrics || (metrics.completedTasks === 0 && metrics.included === 0 && (deliveryTiming?.eligibleTasks ?? 0) === 0)) {
+  if (
+    !metrics ||
+    (metrics.taskCount === 0 &&
+      metrics.errorTasks.count === 0 &&
+      metrics.included === 0 &&
+      (deliveryTiming?.eligibleTasks ?? 0) === 0)
+  ) {
     return (
       <div className="h-full p-4 space-y-6" data-testid="delivery-metrics">
         {header}
@@ -197,31 +203,48 @@ export function DeliveryMetrics({ projectId, onOpenTask }: DeliveryMetricsProps)
     );
   }
 
-  const failed = metrics.failedBeforeWork.count;
+  // zeenha fork: unknown is not zero. With no readable metrics, token and duration cards show a dash.
+  const noUsage = metrics.included === 0;
+  const errorCount = metrics.errorTasks.count;
+  const avg = metrics.perCompletedTask;
   const cards: Array<{ id: string; label: string; value: string; highlight?: boolean }> = [
     { id: 'tasks-scanned', label: t('tasks:delivery.cards.tasksScanned'), value: fmt(metrics.taskCount) },
     { id: 'completed', label: t('tasks:delivery.cards.completedTasks'), value: fmt(metrics.completedTasks) },
-    { id: 'total-tokens', label: t('tasks:delivery.cards.totalTokens'), value: fmt(metrics.totals.totalTokens) },
+    {
+      id: 'recorded-tokens',
+      label: t('tasks:delivery.cards.recordedTokens'),
+      value: noUsage ? '—' : fmt(metrics.totals.totalTokens)
+    },
+    {
+      id: 'budget-tokens',
+      label: t('tasks:delivery.cards.budgetTokens'),
+      value: noUsage ? '—' : fmt(metrics.totals.budgetTokens)
+    },
     {
       id: 'total-duration',
       label: t('tasks:delivery.cards.totalDuration'),
-      value: formatDuration(metrics.totals.durationMs)
+      value: noUsage ? '—' : formatDuration(metrics.totals.durationMs)
     },
     {
-      id: 'avg-tokens',
-      label: t('tasks:delivery.cards.avgTokens'),
-      value: metrics.perCompletedTask ? fmt(Math.round(metrics.perCompletedTask.totalTokens)) : '—'
+      id: 'avg-recorded-tokens',
+      label: t('tasks:delivery.cards.avgRecordedTokens'),
+      value: avg ? fmt(Math.round(avg.totalTokens)) : '—'
+    },
+    {
+      id: 'avg-budget-tokens',
+      label: t('tasks:delivery.cards.avgBudgetTokens'),
+      value: avg ? fmt(Math.round(avg.budgetTokens)) : '—'
     },
     {
       id: 'avg-duration',
       label: t('tasks:delivery.cards.avgDuration'),
-      value: metrics.perCompletedTask ? formatDuration(metrics.perCompletedTask.durationMs) : '—'
+      value: avg ? formatDuration(avg.durationMs) : '—'
     },
     {
-      id: 'failed-before-work',
-      label: t('tasks:delivery.cards.failedBeforeWork'),
-      value: fmt(failed),
-      highlight: failed > 0
+      id: 'error-tasks',
+      label: t('tasks:delivery.cards.errorTasks'),
+      value: fmt(errorCount),
+      highlight: errorCount > 0
     },
     {
       id: 'avg-qa',
@@ -241,7 +264,7 @@ export function DeliveryMetrics({ projectId, onOpenTask }: DeliveryMetricsProps)
     const d = new Date(`${date}T00:00:00`);
     return Number.isNaN(d.getTime()) ? date : dateFmt.format(d);
   };
-  const failedTasks = metrics.failedBeforeWork.tasks ?? [];
+  const errorTasks = metrics.errorTasks.tasks ?? [];
 
   const renderGroups = (
     title: string,
@@ -311,15 +334,21 @@ export function DeliveryMetrics({ projectId, onOpenTask }: DeliveryMetricsProps)
 
         {deliveryTiming && <DeliveryTimingBreakdown timing={deliveryTiming} />}
 
-        {failedTasks.length > 0 && (
-          <section data-testid="delivery-failed">
-            <h3 className="text-sm font-semibold mb-2">{t('tasks:delivery.failedTasks')}</h3>
+        {noUsage && (
+          <p className="text-xs text-muted-foreground" data-testid="delivery-no-usage">
+            {t('tasks:delivery.noRecordedUsage')}
+          </p>
+        )}
+
+        {errorTasks.length > 0 && (
+          <section data-testid="delivery-error-tasks">
+            <h3 className="text-sm font-semibold mb-2">{t('tasks:delivery.errorTasks')}</h3>
             <ul className="space-y-1">
-              {failedTasks.map((task) => (
+              {errorTasks.map((task) => (
                 <li key={task.specId}>
                   <button
                     type="button"
-                    data-testid="delivery-failed-task"
+                    data-testid="delivery-error-task"
                     disabled={!onOpenTask}
                     onClick={() => onOpenTask?.(task.specId)}
                     className="w-full text-left text-xs px-2 py-1 rounded-md enabled:hover:bg-muted enabled:hover:underline disabled:cursor-default"
@@ -329,62 +358,66 @@ export function DeliveryMetrics({ projectId, onOpenTask }: DeliveryMetricsProps)
                 </li>
               ))}
             </ul>
-            {metrics.failedBeforeWork.count > failedTasks.length && (
-              <p className="text-xs text-muted-foreground mt-1" data-testid="delivery-failed-truncated">
-                {t('tasks:delivery.failedTruncated', {
-                  shown: failedTasks.length,
-                  count: metrics.failedBeforeWork.count
+            {errorCount > errorTasks.length && (
+              <p className="text-xs text-muted-foreground mt-1" data-testid="delivery-error-tasks-truncated">
+                {t('tasks:delivery.errorTasksTruncated', {
+                  shown: errorTasks.length,
+                  count: errorCount
                 })}
               </p>
             )}
           </section>
         )}
 
-        <section data-testid="delivery-trend">
-          <h3 className="text-sm font-semibold mb-2">{t('tasks:delivery.trend')}</h3>
-          <table className="w-full text-xs">
-            <thead>
-              <tr className="border-b border-border">
-                <th className={th}>{t('tasks:delivery.columns.date')}</th>
-                <th className={th}>{t('tasks:delivery.columns.completed')}</th>
-                <th className={th}>{t('tasks:delivery.columns.tokensPerTask')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {metrics.trend.map((p) => {
-                const value = p.tokensPerCompletedTask;
-                const pct = value !== null && maxTrend > 0 ? Math.round((value / maxTrend) * 100) : 0;
-                return (
-                  <tr key={p.date} className="border-b border-border/50">
-                    <td className={td}>{formatTrendDate(p.date)}</td>
-                    <td className={td}>{fmt(p.completedTasks)}</td>
-                    <td className={td}>
-                      <div className="flex items-center gap-2">
-                        <div className="h-2 w-32 rounded bg-muted">
-                          <div className="h-2 rounded bg-primary" style={{ width: `${pct}%` }} />
-                        </div>
-                        <span>{value === null ? '—' : fmt(Math.round(value))}</span>
-                      </div>
-                    </td>
+        {!noUsage && (
+          <>
+            <section data-testid="delivery-trend">
+              <h3 className="text-sm font-semibold mb-2">{t('tasks:delivery.trend')}</h3>
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="border-b border-border">
+                    <th className={th}>{t('tasks:delivery.columns.date')}</th>
+                    <th className={th}>{t('tasks:delivery.columns.completed')}</th>
+                    <th className={th}>{t('tasks:delivery.columns.tokensPerTask')}</th>
                   </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </section>
+                </thead>
+                <tbody>
+                  {metrics.trend.map((p) => {
+                    const value = p.tokensPerCompletedTask;
+                    const pct = value !== null && maxTrend > 0 ? Math.round((value / maxTrend) * 100) : 0;
+                    return (
+                      <tr key={p.date} className="border-b border-border/50">
+                        <td className={td}>{formatTrendDate(p.date)}</td>
+                        <td className={td}>{fmt(p.completedTasks)}</td>
+                        <td className={td}>
+                          <div className="flex items-center gap-2">
+                            <div className="h-2 w-32 rounded bg-muted">
+                              <div className="h-2 rounded bg-primary" style={{ width: `${pct}%` }} />
+                            </div>
+                            <span>{value === null ? '—' : fmt(Math.round(value))}</span>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </section>
 
-        {renderGroups(
-          t('tasks:delivery.byPhase'),
-          t('tasks:delivery.columns.phase'),
-          metrics.byPhase,
-          'delivery-by-phase',
-          (key) => t([`tasks:delivery.phases.${key}`, `tasks:execution.phases.${key}`], { defaultValue: key })
-        )}
-        {renderGroups(
-          t('tasks:delivery.byModel'),
-          t('tasks:delivery.columns.model'),
-          metrics.byModel,
-          'delivery-by-model'
+            {renderGroups(
+              t('tasks:delivery.byPhase'),
+              t('tasks:delivery.columns.phase'),
+              metrics.byPhase,
+              'delivery-by-phase',
+              (key) => t([`tasks:delivery.phases.${key}`, `tasks:execution.phases.${key}`], { defaultValue: key })
+            )}
+            {renderGroups(
+              t('tasks:delivery.byModel'),
+              t('tasks:delivery.columns.model'),
+              metrics.byModel,
+              'delivery-by-model'
+            )}
+          </>
         )}
 
         <p className="text-xs text-muted-foreground" data-testid="delivery-note">

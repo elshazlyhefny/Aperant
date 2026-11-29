@@ -5,6 +5,7 @@
  * `stop <spec>` asks a running serve daemon to stop one task (it writes a stop request file).
  * `check [<spec>]` checks readiness without starting an agent.
  * `why [<spec>]` reads the daemon's last queue diagnostics.
+ * `import github <n>` creates or finds a backlog task without queuing or running it.
  * No Sentry, no app-logger and no electron import may appear below this file.
  */
 import { readFileSync, realpathSync } from 'node:fs';
@@ -13,13 +14,14 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { readDeliveryReceipts } from '../delivery-receipts';
 import { isValidTaskId } from '../utils/spec-path-helpers';
+import { importGitHubIssue } from './github-import';
 import { createHeadlessSpec } from './new-spec';
 import { renderPreflightJson, renderPreflightText, runPreflight } from './preflight';
 import { createProgressReporter } from './progress';
 import { explainQueue, renderQueueWhyJson, renderQueueWhyText } from './queue-why';
 import { runHeadlessTask } from './run-task';
 import { runServe } from './serve';
-import { HeadlessSetupError, resolveDeliveryReceiptRoot, resolveHeadlessProject } from './shared';
+import { AUTO_BUILD_PATH, HeadlessSetupError, resolveDeliveryReceiptRoot, resolveHeadlessProject } from './shared';
 import { findLiveDaemon, writeStopRequest } from './stop-request';
 import { listHeadlessTasks, queueHeadlessTask, resolveSpecId } from './task-store';
 
@@ -30,6 +32,7 @@ export const USAGE = `Usage: cli.js <command> [options]
 Commands:
   run <spec>      Run the spec's build (plan, code, QA) and open a pull request
   new "<description>"  Create a spec from a description (add --run to build it too)
+  import github <n>  Create (or find) a backlog task from one GitHub issue; never queues or runs
   check [<spec>]   Check that the project (and spec) are ready to run, without starting an agent
   serve           Run the project's task queue and recurring schedules until stopped
   list            List the project's tasks (id, status, title)
@@ -44,13 +47,19 @@ Options for run (they also apply to new --run):
   --config <file>       JSON config file
   --base-branch <name>  Branch the task worktree is created from
   --no-push             Do not push the task branch
-  --json                Print machine-readable output (also for list, queue, why, stop and receipts)
+  --json                Print machine-readable output (also for list, queue, why, stop, receipts and import)
   --verbose             Print detailed progress
   --run                 With new: run the build after the spec is created
   --queue               With new: queue the spec for a running serve daemon
   --requeue             With stop: put the task back in the queue instead of leaving it stopped
   --help                Show this help
   --version             Print the version
+
+Options for import:
+  --project <dir>       Project directory (default: current directory)
+  --repo <owner/repo>   Must match GITHUB_REPO in ${AUTO_BUILD_PATH}/.env (assertion only)
+  --base-branch <name>  Record the base branch for the imported task
+  --json                Print a machine-readable import result
 
 Options for check:
   --project <dir>       Project directory (default: current directory)
@@ -83,10 +92,12 @@ Exit codes for why:
   0  report printed (including unavailable or stale diagnostics)
   1  error, such as an unknown spec or bad arguments
 
-Exit codes for list, queue, stop and receipts:
-  0  ok
+Exit codes for list, queue, stop, receipts and import:
+  0  ok (import: created or already imported)
   1  error, such as an unknown spec, a task that is not in the backlog (queue),
-     a task that is not running or no running serve daemon (stop)
+     a task that is not running or no running serve daemon (stop), or an
+     unconfigured repo, no token, issue not found, no access, a pull request,
+     or a repository mismatch (import)
 `;
 
 export interface CliIo {
@@ -99,6 +110,8 @@ export interface CliDeps extends Partial<CliIo> {
   readVersion?: () => string;
   runServe?: typeof runServe;
   runPreflight?: typeof runPreflight;
+  env?: NodeJS.ProcessEnv;
+  fetch?: typeof fetch;
 }
 
 function readPackageVersion(): string {
@@ -379,6 +392,68 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
       return 1;
     }
   }
+  // zeenha fork: explicitly selected issues enter the backlog without starting a build.
+  if (command === 'import') {
+    if (!arg) {
+      err(`Missing <forge> argument\n\n${USAGE}`);
+      return 1;
+    }
+    if (arg !== 'github') {
+      err(`Unsupported forge: ${arg}\n\n${USAGE}`);
+      return 1;
+    }
+    if (extra.length === 0) {
+      err(`Missing <issue> argument\n\n${USAGE}`);
+      return 1;
+    }
+    if (extra.length > 1) {
+      err(`Too many arguments\n\n${USAGE}`);
+      return 1;
+    }
+    if (values.run) {
+      err(`--run only applies to the new command\n\n${USAGE}`);
+      return 1;
+    }
+    const issue = extra[0].replace(/^#/, '');
+    const issueNumber = Number(issue);
+    if (!/^[1-9]\d*$/.test(issue) || !Number.isSafeInteger(issueNumber)) {
+      err(`Invalid issue number: ${extra[0]}\n\n${USAGE}`);
+      return 1;
+    }
+    let project: ReturnType<typeof resolveHeadlessProject>;
+    try {
+      project = resolveHeadlessProject(values.project);
+    } catch (error) {
+      if (error instanceof HeadlessSetupError) {
+        err(`${error.message}\n`);
+        return 1;
+      }
+      throw error;
+    }
+    const imported = await importGitHubIssue(
+      project,
+      { issueNumber, repo: values.repo, baseBranch: values['base-branch'] },
+      { env: deps.env, fetch: deps.fetch },
+    );
+    if (!imported.ok) {
+      err(`${imported.error}\n`);
+      return 1;
+    }
+    const { specId, result, repo } = imported;
+    const status = listHeadlessTasks(project).find((task) => task.specId === specId)?.status
+      ?? (result === 'created' ? 'backlog' : 'unknown');
+    if (values.json) {
+      out(`${JSON.stringify({ specId, result, forge: 'github', repo, issueNumber, status })}\n`);
+    } else {
+      out(
+        result === 'created'
+          ? `Created ${specId} from GitHub issue ${repo}#${issueNumber}\n`
+          : `Already imported ${repo}#${issueNumber} as ${specId}\n`,
+      );
+      out(`Next: cli.js queue ${specId} (with serve running) or cli.js run ${specId}\n`);
+    }
+    return 0;
+  }
   if (command !== 'run' && command !== 'new') {
     err(`${command ? `Unknown command: ${command}` : 'Missing command'}\n\n${USAGE}`);
     return 1;
@@ -450,6 +525,7 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
 
 const OPTIONS = {
   project: { type: 'string' },
+  repo: { type: 'string' },
   config: { type: 'string' },
   schedules: { type: 'string' },
   'project-id': { type: 'string' },

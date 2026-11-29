@@ -18,6 +18,7 @@ import { cn, formatRelativeTime, sanitizeMarkdownForDisplay } from '../lib/utils
 import { PhaseProgressIndicator } from './PhaseProgressIndicator';
 import { QueueWaitBadge } from './QueueWaitBadge';
 import { useTaskQueueStore } from '../stores/task-queue-store';
+import { selectExecutionAction, type ExecutionAction } from './task-detail/execution-action';
 import {
   TASK_CATEGORY_LABELS,
   TASK_CATEGORY_COLORS,
@@ -214,6 +215,18 @@ export const TaskCard = memo(function TaskCard({
   // Check if task is in human_review but has no completed subtasks (crashed/incomplete)
   const isIncomplete = isIncompleteHumanReview(task);
 
+  // zeenha fork: render and dispatch share one decision so daemon ownership wins over
+  // stale stuck, incomplete or account_required state. isStuck can remain true for
+  // one render after isDaemonRun changes, before the stuck-detection effect clears it.
+  const executionAction = selectExecutionAction({
+    status: task.status,
+    reviewReason: task.reviewReason,
+    isDaemonRun,
+    isRunning,
+    isStuck,
+    isIncomplete,
+  });
+
   // Memoize expensive computations to avoid running on every render
   // Truncate description for card display - full description shown in modal
   // Handle JSON error tasks with i18n
@@ -295,26 +308,49 @@ export const TaskCard = memo(function TaskCard({
     };
   }, [task.id, isRunning, isDaemonRun]);
 
-  const handleStartStop = async (e: React.MouseEvent) => {
+  const startLocally = async () => {
+    const result = await startTaskOrQueue(task.id);
+    if (!result.success) {
+      toast({
+        title: t('tasks:wizard.errors.startFailed'),
+        description: result.error,
+        variant: 'destructive',
+      });
+    } else if (result.action === 'held') {
+      toast({ title: t('tasks:overlap.heldToast', { title: task.title }) });
+    } else if (result.action === 'queued') {
+      toast({ title: t('tasks:queue.movedToQueue') });
+    }
+  };
+
+  const executeAction = async (action: ExecutionAction, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (isDaemonRun) {
-      daemonStop.stop();
-    } else if (isRunning) {
-      // Allow stopping both running and stuck tasks
-      // User should be able to force-stop a stuck task
-      stopTask(task.id);
-    } else {
-      const result = await startTaskOrQueue(task.id);
-      if (!result.success) {
-        toast({
-          title: t('tasks:wizard.errors.startFailed'),
-          description: result.error,
-          variant: 'destructive',
-        });
-      } else if (result.action === 'held') {
-        toast({ title: t('tasks:overlap.heldToast', { title: task.title }) });
-      } else if (result.action === 'queued') {
-        toast({ title: t('tasks:queue.movedToQueue') });
+    switch (action.kind) {
+      case 'daemon_stop':
+        daemonStop.stop();
+        return;
+      case 'recover': {
+        setIsRecovering(true);
+        // Auto-restart the task after recovery (no need to click Start again)
+        const result = await recoverStuckTask(task.id, { autoRestart: true });
+        if (result.success) {
+          setIsStuck(false);
+        }
+        setIsRecovering(false);
+        return;
+      }
+      case 'resume':
+      case 'local_start':
+        await startLocally();
+        return;
+      case 'local_stop':
+        stopTask(task.id);
+        return;
+      case 'none':
+        return;
+      default: {
+        const exhaustive: never = action;
+        return exhaustive;
       }
     }
   };
@@ -334,17 +370,6 @@ export const TaskCard = memo(function TaskCard({
     } else if (result.action === 'queued') {
       toast({ title: t('tasks:queue.movedToQueue') });
     }
-  };
-
-  const handleRecover = async (e: React.MouseEvent) => {
-    e.stopPropagation();
-    setIsRecovering(true);
-    // Auto-restart the task after recovery (no need to click Start again)
-    const result = await recoverStuckTask(task.id, { autoRestart: true });
-    if (result.success) {
-      setIsStuck(false);
-    }
-    setIsRecovering(false);
   };
 
   const handleArchive = async (e: React.MouseEvent) => {
@@ -704,12 +729,39 @@ export const TaskCard = memo(function TaskCard({
 
           <div className="flex items-center gap-1.5">
             {/* Action buttons */}
-            {isStuck ? (
+            {executionAction.kind === 'daemon_stop' ? (
+              <div className="flex flex-col items-end gap-1">
+                <Button
+                  variant="destructive"
+                  size="sm"
+                  className="h-7 px-2.5"
+                  onClick={(e) => executeAction(executionAction, e)}
+                  disabled={daemonStop.isPending}
+                  title={daemonStop.isPending ? t('daemonStop.pendingHint') : undefined}
+                  data-testid="task-card-daemon-stop"
+                >
+                  {daemonStop.isPending ? (
+                    <>
+                      <Loader2 className="mr-1.5 h-3 w-3 animate-spin" />
+                      {t('daemonStop.stopping')}
+                    </>
+                  ) : (
+                    <>
+                      <Square className="mr-1.5 h-3 w-3" />
+                      {t('daemonStop.stopOnDaemon')}
+                    </>
+                  )}
+                </Button>
+                {daemonStopError && (
+                  <p role="alert" className="text-xs text-destructive">{daemonStopError}</p>
+                )}
+              </div>
+            ) : executionAction.kind === 'recover' ? (
               <Button
                 variant="warning"
                 size="sm"
                 className="h-7 px-2.5"
-                onClick={handleRecover}
+                onClick={(e) => executeAction(executionAction, e)}
                 disabled={isRecovering}
               >
                 {isRecovering ? (
@@ -724,15 +776,35 @@ export const TaskCard = memo(function TaskCard({
                   </>
                 )}
               </Button>
-            ) : isIncomplete || task.reviewReason === 'account_required' ? (
+            ) : executionAction.kind === 'resume' ? (
               <Button
                 variant="default"
                 size="sm"
                 className="h-7 px-2.5"
-                onClick={handleStartStop}
+                onClick={(e) => executeAction(executionAction, e)}
               >
                 <Play className="mr-1.5 h-3 w-3" />
                 {t('actions.resume')}
+              </Button>
+            ) : executionAction.kind === 'local_stop' ? (
+              <Button
+                variant="destructive"
+                size="sm"
+                className="h-7 px-2.5"
+                onClick={(e) => executeAction(executionAction, e)}
+              >
+                <Square className="mr-1.5 h-3 w-3" />
+                {t('actions.stop')}
+              </Button>
+            ) : executionAction.kind === 'local_start' ? (
+              <Button
+                variant="default"
+                size="sm"
+                className="h-7 px-2.5"
+                onClick={(e) => executeAction(executionAction, e)}
+              >
+                <Play className="mr-1.5 h-3 w-3" />
+                {t('actions.start')}
               </Button>
             ) : isFailed ? (
               <Button
@@ -782,53 +854,7 @@ export const TaskCard = memo(function TaskCard({
                 <Archive className="mr-1.5 h-3 w-3" />
                 {t('actions.archive')}
               </Button>
-            ) : isDaemonRun ? (
-              <div className="flex flex-col items-end gap-1">
-                <Button
-                  variant="destructive"
-                  size="sm"
-                  className="h-7 px-2.5"
-                  onClick={handleStartStop}
-                  disabled={daemonStop.isPending}
-                  title={daemonStop.isPending ? t('daemonStop.pendingHint') : undefined}
-                  data-testid="task-card-daemon-stop"
-                >
-                  {daemonStop.isPending ? (
-                    <>
-                      <Loader2 className="mr-1.5 h-3 w-3 animate-spin" />
-                      {t('daemonStop.stopping')}
-                    </>
-                  ) : (
-                    <>
-                      <Square className="mr-1.5 h-3 w-3" />
-                      {t('daemonStop.stopOnDaemon')}
-                    </>
-                  )}
-                </Button>
-                {daemonStopError && (
-                  <p role="alert" className="text-xs text-destructive">{daemonStopError}</p>
-                )}
-              </div>
-            ) : (task.status === 'backlog' || task.status === 'in_progress') && (
-              <Button
-                variant={isRunning ? 'destructive' : 'default'}
-                size="sm"
-                className="h-7 px-2.5"
-                onClick={handleStartStop}
-              >
-                {isRunning ? (
-                  <>
-                    <Square className="mr-1.5 h-3 w-3" />
-                    {t('actions.stop')}
-                  </>
-                ) : (
-                  <>
-                    <Play className="mr-1.5 h-3 w-3" />
-                    {t('actions.start')}
-                  </>
-                )}
-              </Button>
-            )}
+            ) : null}
 
             {/* Move to menu for keyboard accessibility (and, for a failed task, the Fix options) */}
             {(statusMenuItems || isFailed) && (
