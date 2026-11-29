@@ -356,6 +356,8 @@ npm run cli -- check ...
 | `--daemon` | Check for a conflicting queue owner and use `serve`'s stricter webhook configuration rules. |
 | `--json` | Print one JSON report on stdout instead of a text report. |
 
+The desktop app resolves a task's base branch differently; see [Which base branch wins](project-configuration.md#which-base-branch-wins).
+
 By default, `check` looks for a Git repository with a commit and a locally available base ref (remote-tracking `origin/<base>` or local `<base>`). It does not fetch. It also checks the config file and recognized settings, webhook configuration, availability of tools for the selected Bash sandbox mode, and local credentials for a default run.
 
 Pass a spec id or a path to a spec directory inside the selected checkout's `.auto-claude/specs/` to check that `spec.md` exists, inspect metadata, report the [effective token budget](#token-budget), and check local credential configuration for the planning, coding and QA phases instead of the default run.
