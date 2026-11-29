@@ -4,6 +4,7 @@
  */
 import type { ExecutionProgressData } from '../agent/types';
 import type { DeliveryReceipt } from '../../shared/types/delivery-receipt';
+import type { TaskVerificationEvidenceView } from '../../shared/types/verification-evidence';
 import { stripAnsiCodes } from '../../shared/utils/ansi-sanitizer';
 import type { RunEvent, RunOutcome } from './outcome';
 import type { HeadlessTokenBudget } from './token-budget';
@@ -24,6 +25,7 @@ export interface ResultInfo {
   branch?: string;
   worktree?: string;
   tokenBudget?: { limit: number | null; source: string };
+  verification?: TaskVerificationEvidenceView;
 }
 
 export interface ProgressReporter {
@@ -52,6 +54,34 @@ export function createProgressReporter(options: ProgressReporterOptions = {}): P
   };
   const emit = (obj: Record<string, unknown>) =>
     out(`${JSON.stringify(options.taskId === undefined ? obj : { ...obj, taskId: options.taskId })}\n`);
+
+  // zeenha fork: allowlist the CLI fields and redact all string values before emitting.
+  const cleanOptional = (value: string | null | undefined) => typeof value === 'string' ? clean(value) : value;
+  const shortSha = (sha: string | null | undefined) => {
+    if (typeof sha !== 'string') return undefined;
+    const cleaned = clean(sha);
+    // Do not expose a fragment of a secret that straddles the preview boundary.
+    return cleaned === sha ? cleaned.slice(0, 12) : '[REDACTED]';
+  };
+  const verificationForJson = (view: TaskVerificationEvidenceView) => ({
+    state: clean(view.state),
+    reason: cleanOptional(view.reason),
+    taskHead: cleanOptional(view.taskHead),
+    taskHeadShort: shortSha(view.taskHead),
+    testedTree: cleanOptional(view.testedTree),
+    testedTreeShort: shortSha(view.testedTree),
+    baseCommit: cleanOptional(view.baseCommit),
+    baseCommitShort: shortSha(view.baseCommit),
+    baseRef: cleanOptional(view.baseRef),
+    fetchSucceeded: view.fetchSucceeded,
+    baseMode: cleanOptional(view.baseMode),
+    fallbackReason: cleanOptional(view.fallbackReason),
+    failureKind: cleanOptional(view.failureKind),
+    dirtyAtRun: view.dirtyAtRun,
+    configFingerprint: cleanOptional(view.configFingerprint),
+    startedAt: cleanOptional(view.startedAt),
+    finishedAt: cleanOptional(view.finishedAt),
+  });
 
   let lastPhase: string | undefined;
   let lastSubtask: string | undefined;
@@ -125,19 +155,24 @@ export function createProgressReporter(options: ProgressReporterOptions = {}): P
 
     summary(outcome, info = {}) {
       const reason = outcome.reason ? clean(outcome.reason) : undefined;
-      const { spec, branch, worktree, tokenBudget } = info;
+      const { spec, branch, worktree, tokenBudget, verification } = info;
       if (json) {
         emit({ type: 'result', kind: outcome.kind, exitCode: outcome.exitCode, reason,
           spec: spec === undefined ? undefined : clean(spec),
           branch: branch === undefined ? undefined : clean(branch),
           worktree: worktree === undefined ? undefined : clean(worktree),
-          tokenBudget: tokenBudget === undefined ? undefined : { limit: tokenBudget.limit, source: clean(tokenBudget.source) } });
+          tokenBudget: tokenBudget === undefined ? undefined : { limit: tokenBudget.limit, source: clean(tokenBudget.source) },
+          verification: verification === undefined ? undefined : verificationForJson(verification) });
         return;
       }
       const parts = [`RESULT ${outcome.kind} exit=${outcome.exitCode}`];
       if (spec) parts.push(`spec=${clean(spec)}`);
       if (branch) parts.push(`branch=${clean(branch)}`);
       if (worktree) parts.push(`worktree=${clean(worktree)}`);
+      if (verification) {
+        parts.push(`verification=${clean(verification.state)}`);
+        if (verification.reason !== null) parts.push(`verification_reason=${clean(verification.reason)}`);
+      }
       out(`${parts.join(' ')}\n`);
       if (reason) err(`reason: ${reason}\n`);
     },

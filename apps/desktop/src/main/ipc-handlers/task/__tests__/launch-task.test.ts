@@ -29,6 +29,7 @@ vi.mock('../../../settings-utils', () => ({ readSettingsFile: () => settings.val
 vi.mock('../../../cli-tool-manager', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../cli-tool-manager')>()),
   getToolPath: (tool: string) => tool,
+  getToolPathAsync: async (tool: string) => tool,
 }));
 
 import {

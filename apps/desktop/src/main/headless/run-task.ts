@@ -12,6 +12,7 @@ import { existsSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 import { getSpecsDir } from '../../shared/constants';
+import type { TaskVerificationEvidenceView } from '../../shared/types/verification-evidence';
 import type { AgentExecutorConfig, SerializableSessionConfig } from '../ai/agent/types';
 import { WorkerBridgeCore } from '../ai/agent/worker-bridge-core';
 import type { WorkerBridgeCoreOptions } from '../ai/agent/worker-bridge-core';
@@ -23,6 +24,7 @@ import {
   resolveTaskPhaseProvider,
   serializeSecurityProfile,
 } from '../ai/agent/task-session';
+import { resolveVerificationView } from '../ai/orchestration/verification-facts';
 import { tryLoadPrompt } from '../ai/prompts/prompt-loader';
 import { createOrGetWorktree } from '../ai/worktree/worktree-manager';
 import { phaseConnectionResolver } from '../ai/agent/phase-connection';
@@ -92,6 +94,8 @@ export interface HeadlessRunOptions {
   sendWriteback?: boolean;
   /** Test-only: replaces the source write-back dispatcher. */
   reportOutcome?: typeof reportOutcomeToSource;
+  /** Test-only: replaces the verification evidence resolver. */
+  resolveVerification?: typeof resolveVerificationView;
 }
 
 export interface HeadlessRunResult {
@@ -101,6 +105,7 @@ export interface HeadlessRunResult {
   branch?: string;
   worktreePath?: string;
   aborted: boolean;
+  verification?: TaskVerificationEvidenceView;
 }
 
 export async function runHeadlessTask(options: HeadlessRunOptions): Promise<number> {
@@ -347,6 +352,13 @@ export async function runHeadlessTaskDetailed(options: HeadlessRunOptions): Prom
           warn: (message) => rawErr(redact(`warning: ${message}\n`)),
         })
       : undefined;
+    if (!memory) {
+      try {
+        reporter.log('memory: disabled');
+      } catch {
+        // Memory diagnostics are best-effort.
+      }
+    }
     const bridgeOptions: WorkerBridgeCoreOptions = {
       resolveWorkerPath: () => {
         if (!workerPath) throw new Error('No worker path was supplied');
@@ -375,6 +387,20 @@ export async function runHeadlessTaskDetailed(options: HeadlessRunOptions): Prom
     await memory?.settle();
     const reported = classifyRun(runInput);
 
+    // zeenha fork: evidence describes the completed run without changing its outcome.
+    let verification: TaskVerificationEvidenceView;
+    try {
+      verification = await (options.resolveVerification ?? resolveVerificationView)({
+        worktreeSpecDir,
+        mainSpecDir: specDir,
+        taskDir: worktreePath,
+        projectPath,
+        baseBranch: settings.baseBranch,
+      });
+    } catch {
+      verification = { state: 'unavailable', reason: 'unknown' };
+    }
+
     result = {
       exitCode: reported.exitCode,
       outcome: reported,
@@ -382,6 +408,7 @@ export async function runHeadlessTaskDetailed(options: HeadlessRunOptions): Prom
       branch,
       worktreePath,
       aborted: runInput.abortSignal !== undefined,
+      verification,
     };
     resultTokenBudget = { limit: tokenBudget.limit ?? null, source: tokenBudget.source };
   } catch (error) {
@@ -401,6 +428,7 @@ export async function runHeadlessTaskDetailed(options: HeadlessRunOptions): Prom
     branch: result.branch,
     worktree: result.worktreePath,
     tokenBudget: resultTokenBudget,
+    verification: result.verification,
   });
   return result;
 }

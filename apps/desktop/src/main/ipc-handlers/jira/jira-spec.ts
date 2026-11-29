@@ -4,7 +4,7 @@
 
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'fs';
 import path from 'path';
-import { AUTO_BUILD_PATHS } from '../../../shared/constants';
+import { AUTO_BUILD_PATHS, getSpecsDir } from '../../../shared/constants';
 import type { TaskMetadata } from '../../../shared/types';
 import { sanitizeText, sanitizeUrl, sanitizeStringArray } from '../shared/sanitize';
 import { allocateSpecDir } from '../../utils/spec-number-lock';
@@ -13,12 +13,9 @@ import { readSettingsFile } from '../../settings-utils';
 import { normalizeJiraSiteUrl, isValidIssueKey } from './jira-client';
 import type { JiraIssueData } from './jira-client';
 
-export interface JiraSpecResult {
-  specId: string;
-  specDir: string;
-  description: string;
-  metadata: TaskMetadata;
-}
+export type JiraSpecResult =
+  | { kind: 'existing'; specId: string }
+  | { kind: 'created'; specId: string; specDir: string; description: string; metadata: TaskMetadata };
 
 /**
  * Map of Jira issue key -> spec id for specs already imported from this site.
@@ -55,7 +52,8 @@ export function findExistingJiraSpecs(specsDir: string, siteUrl: string): Map<st
 export async function createSpecFromJiraIssue(
   project: { path: string; autoBuildPath?: string },
   siteUrl: string,
-  issue: JiraIssueData
+  issue: JiraIssueData,
+  allowDuplicates = false
 ): Promise<JiraSpecResult> {
   const site = normalizeJiraSiteUrl(siteUrl);
   if (!site) throw new Error('Invalid Jira site URL');
@@ -78,33 +76,47 @@ export async function createSpecFromJiraIssue(
   if (labels.length > 0) lines.push(`**Labels:** ${labels.join(', ')}`);
   lines.push('', '## Description', '', body || 'No description provided.', '');
   const description = lines.join('\n');
+  const specsDir = path.join(project.path, getSpecsDir(project.autoBuildPath));
 
-  const { specId, specDir } = await allocateSpecDir(project, title);
+  // zeenha fork: recheck for duplicates and write metadata under the shared allocator's lock
+  // so overlapping ordinary imports cannot both create a spec.
+  const allocation = await allocateSpecDir<JiraSpecResult, JiraSpecResult>(project, title, {
+    beforeAllocate: () => {
+      if (allowDuplicates !== true) {
+        const specId = findExistingJiraSpecs(specsDir, site).get(key);
+        if (specId) return { skip: { kind: 'existing', specId } };
+      }
+      return undefined;
+    },
+    afterCreate: ({ specId, specDir }) => {
+      const now = new Date().toISOString();
+      const category = issueType.toLowerCase() === 'bug' ? 'bug_fix' : 'feature';
 
-  const now = new Date().toISOString();
-  const category = issueType.toLowerCase() === 'bug' ? 'bug_fix' : 'feature';
+      writeFileSync(
+        path.join(specDir, AUTO_BUILD_PATHS.IMPLEMENTATION_PLAN),
+        JSON.stringify({ feature: title, description, created_at: now, updated_at: now, status: 'pending', phases: [] }, null, 2),
+        'utf-8'
+      );
+      writeFileSync(
+        path.join(specDir, AUTO_BUILD_PATHS.REQUIREMENTS),
+        JSON.stringify({ task_description: description, workflow_type: 'feature' }, null, 2),
+        'utf-8'
+      );
 
-  writeFileSync(
-    path.join(specDir, AUTO_BUILD_PATHS.IMPLEMENTATION_PLAN),
-    JSON.stringify({ feature: title, description, created_at: now, updated_at: now, status: 'pending', phases: [] }, null, 2),
-    'utf-8'
-  );
-  writeFileSync(
-    path.join(specDir, AUTO_BUILD_PATHS.REQUIREMENTS),
-    JSON.stringify({ task_description: description, workflow_type: 'feature' }, null, 2),
-    'utf-8'
-  );
+      // zeenha fork: tasks created here get the Settings default task agent, like tasks created by hand.
+      const metadata: TaskMetadata = applyDefaultTaskAgent({
+        sourceType: 'jira',
+        jiraIssueKey: key,
+        jiraIssueId: issueId,
+        jiraSiteUrl: site,
+        jiraUrl,
+        category,
+      }, readSettingsFile());
+      // Publish the Jira identity last, before releasing the lock, so the next import can find this spec.
+      writeFileSync(path.join(specDir, 'task_metadata.json'), JSON.stringify(metadata, null, 2), 'utf-8');
 
-  // zeenha fork: tasks created here get the Settings default task agent, like tasks created by hand.
-  const metadata: TaskMetadata = applyDefaultTaskAgent({
-    sourceType: 'jira',
-    jiraIssueKey: key,
-    jiraIssueId: issueId,
-    jiraSiteUrl: site,
-    jiraUrl,
-    category,
-  }, readSettingsFile());
-  writeFileSync(path.join(specDir, 'task_metadata.json'), JSON.stringify(metadata, null, 2), 'utf-8');
-
-  return { specId, specDir, description, metadata };
+      return { kind: 'created', specId, specDir, description, metadata };
+    },
+  });
+  return 'skipped' in allocation ? allocation.skipped : allocation.created;
 }

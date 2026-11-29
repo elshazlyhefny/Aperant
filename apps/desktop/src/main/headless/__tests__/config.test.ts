@@ -112,7 +112,7 @@ describe('loadHeadlessConfig', () => {
       ['x', /writeback must be an object/],
       [{ github: 'yes' }, /writeback\.github must be a boolean/],
       [{ gitlab: 1 }, /writeback\.gitlab must be a boolean/],
-      [{ linear: {} }, /writeback\.linear must be a boolean/],
+      [{ linear: 'yes' }, /writeback\.linear must be a boolean or an object/],
       [{ jira: 'x' }, /writeback\.jira must be an object/],
       [{ jira: { enabled: 'x' } }, /writeback\.jira\.enabled must be a boolean/],
       [{ jira: { comment: 1 } }, /writeback\.jira\.comment must be a boolean/],
@@ -151,6 +151,69 @@ describe('loadHeadlessConfig', () => {
     expect(() => loadHeadlessConfig(bad)).toThrow(/providerAccounts/);
     writeFileSync(bad, JSON.stringify({ project: { pushNewBranches: 'yes' } }));
     expect(() => loadHeadlessConfig(bad)).toThrow(/pushNewBranches/);
+  });
+});
+
+describe('loadHeadlessConfig writeback.linear', () => {
+  const write = (linear: unknown) => {
+    const file = path.join(dir, 'wblinear.json');
+    writeFileSync(file, JSON.stringify({ writeback: { linear } }));
+    return file;
+  };
+
+  it.each<[unknown, unknown]>([
+    [undefined, undefined],
+    [false, false],
+    [true, true],
+    [{}, {}],
+    [{ enabled: true }, { enabled: true }],
+    [
+      { enabled: true, transitionOnReview: true, transitionStateName: 'Ready for Review', extra: 1 },
+      { enabled: true, transitionOnReview: true, transitionStateName: 'Ready for Review' },
+    ],
+    [
+      { transitionOnReview: true, transitionStateName: '  In Review  ' },
+      { transitionOnReview: true, transitionStateName: 'In Review' },
+    ],
+    [
+      { transitionOnReview: true, transitionStateName: ` ${'x'.repeat(100)} ` },
+      { transitionOnReview: true, transitionStateName: 'x'.repeat(100) },
+    ],
+    [
+      { transitionOnReview: false, transitionStateName: '   ' },
+      { transitionOnReview: false, transitionStateName: '   ' },
+    ],
+    [{ transitionStateName: '  In Review  ' }, { transitionStateName: '  In Review  ' }],
+  ])('parses %j', (linear, expected) => {
+    expect(loadHeadlessConfig(write(linear)).writeback?.linear).toStrictEqual(expected);
+  });
+
+  it.each<[unknown, string]>([
+    ['yes', 'linear must be a boolean or an object'],
+    [1, 'linear must be a boolean or an object'],
+    [[], 'linear must be a boolean or an object'],
+    [null, 'linear must be a boolean or an object'],
+    [{ enabled: 'true' }, 'linear.enabled must be a boolean'],
+    [{ transitionOnReview: 1 }, 'linear.transitionOnReview must be a boolean'],
+    [{ transitionStateName: 5 }, 'linear.transitionStateName must be a string'],
+  ])('rejects a mistyped value %j', (linear, message) => {
+    const file = write(linear);
+    expect(() => loadHeadlessConfig(file)).toThrow(`Config file ${file}: writeback.${message}`);
+  });
+
+  it.each<[Record<string, unknown>, string]>([
+    [{}, 'must be a non-blank state name'],
+    [{ transitionStateName: '' }, 'must be a non-blank state name'],
+    [{ transitionStateName: '   ' }, 'must be a non-blank state name'],
+    [{ enabled: false, transitionStateName: '' }, 'must be a non-blank state name'],
+    [{ transitionStateName: 'x'.repeat(101) }, 'must be at most 100 characters'],
+    [{ transitionStateName: 'In\nReview' }, 'must not contain control characters'],
+    [{ transitionStateName: 'In Review\n' }, 'must not contain control characters'],
+  ])('rejects an unusable state name with transitionOnReview enabled: %j', (options, reason) => {
+    const file = write({ ...options, transitionOnReview: true });
+    expect(() => loadHeadlessConfig(file)).toThrow(
+      `Config file ${file}: writeback.linear.transitionStateName ${reason} when transitionOnReview is true`,
+    );
   });
 });
 

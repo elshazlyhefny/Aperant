@@ -1,4 +1,5 @@
-import type { Task, WorktreeStatus, WorktreeDiff, MergeConflict, MergeStats, GitConflictInfo, ImageAttachment, WorktreeCreatePRResult } from '../../../shared/types';
+import type { Task, WorktreeStatus, WorktreeDiff, MergeConflict, MergeStats, GitConflictInfo } from '../../../shared/types';
+import type { ReviewActions } from './hooks/useReviewActions';
 import type { WorkspaceCheckState } from './hooks/useTaskDetail';
 import {
   StagedSuccessMessage,
@@ -18,36 +19,20 @@ type WorkspaceCheck = { state: WorkspaceCheckState; error: string | null };
 
 interface TaskReviewProps {
   task: Task;
-  feedback: string;
-  isSubmitting: boolean;
+  actions: ReviewActions;
   worktreeStatus: WorktreeStatus | null;
   worktreeDiff: WorktreeDiff | null;
   worktreeStatusCheck: WorkspaceCheck;
   worktreeDiffCheck: WorkspaceCheck;
   isLoadingWorktree: boolean;
-  isMerging: boolean;
-  isDiscarding: boolean;
   showDiscardDialog: boolean;
   showDiffDialog: boolean;
   workspaceError: string | null;
-  stageOnly: boolean;
-  stagedSuccess: string | null;
-  stagedProjectPath: string | undefined;
-  suggestedCommitMessage: string | undefined;
   mergePreview: { files: string[]; conflicts: MergeConflict[]; summary: MergeStats; gitConflicts?: GitConflictInfo; uncommittedChanges?: { hasChanges: boolean; files: string[]; count: number } | null } | null;
   isLoadingPreview: boolean;
   showConflictDialog: boolean;
-  onFeedbackChange: (value: string) => void;
-  onReject: () => void;
-  /** Image attachments for visual feedback */
-  images?: ImageAttachment[];
-  /** Callback when images change */
-  onImagesChange?: (images: ImageAttachment[]) => void;
-  onMerge: () => void;
-  onDiscard: () => void;
   onShowDiscardDialog: (show: boolean) => void;
   onShowDiffDialog: (show: boolean) => void;
-  onStageOnlyChange: (value: boolean) => void;
   onShowConflictDialog: (show: boolean) => void;
   onLoadMergePreview: () => void;
   onRetryWorktreeStatus: () => void;
@@ -58,9 +43,7 @@ interface TaskReviewProps {
   onReviewAgain?: () => void;
   // PR creation
   showPRDialog: boolean;
-  isCreatingPR: boolean;
   onShowPRDialog: (show: boolean) => void;
-  onCreatePR: (options: { targetBranch?: string; title?: string; draft?: boolean }) => Promise<WorktreeCreatePRResult | null>;
 }
 
 /**
@@ -74,34 +57,20 @@ interface TaskReviewProps {
  */
 export function TaskReview({
   task,
-  feedback,
-  isSubmitting,
+  actions,
   worktreeStatus,
   worktreeDiff,
   worktreeStatusCheck,
   worktreeDiffCheck,
   isLoadingWorktree,
-  isMerging,
-  isDiscarding,
   showDiscardDialog,
   showDiffDialog,
   workspaceError,
-  stageOnly,
-  stagedSuccess,
-  stagedProjectPath,
-  suggestedCommitMessage,
   mergePreview,
   isLoadingPreview,
   showConflictDialog,
-  onFeedbackChange,
-  onReject,
-  images,
-  onImagesChange,
-  onMerge,
-  onDiscard,
   onShowDiscardDialog,
   onShowDiffDialog,
-  onStageOnlyChange,
   onShowConflictDialog,
   onLoadMergePreview,
   onRetryWorktreeStatus,
@@ -111,9 +80,7 @@ export function TaskReview({
   onOpenInbuiltTerminal,
   onReviewAgain,
   showPRDialog,
-  isCreatingPR,
-  onShowPRDialog,
-  onCreatePR
+  onShowPRDialog
 }: TaskReviewProps) {
   const statusVerified = worktreeStatusCheck.state === 'success';
   const hasWorktree = statusVerified && worktreeStatus?.exists === true;
@@ -133,16 +100,16 @@ export function TaskReview({
       {/* zeenha fork: a failed status check is not proof of absence; only verified status enables workspace actions. */}
       {isLoadingWorktree ? (
         <LoadingMessage />
-      ) : stagedSuccess ? (
+      ) : actions.stagedSuccess ? (
         <>
           {statusError}
           <StagedSuccessMessage
-            stagedSuccess={stagedSuccess}
-            suggestedCommitMessage={suggestedCommitMessage}
+            stagedSuccess={actions.stagedSuccess}
+            suggestedCommitMessage={actions.suggestedCommitMessage}
             task={task}
             hasWorktree={hasWorktree}
             isWorktreeVerified={statusVerified}
-            projectPath={stagedProjectPath}
+            projectPath={actions.stagedProjectPath}
             onClose={onClose}
             onReviewAgain={onReviewAgain}
           />
@@ -152,7 +119,7 @@ export function TaskReview({
           {statusError}
           <StagedInProjectMessage
             task={task}
-            projectPath={stagedProjectPath}
+            projectPath={actions.stagedProjectPath}
             hasWorktree={hasWorktree}
             isWorktreeVerified={statusVerified}
             onClose={onClose}
@@ -168,19 +135,19 @@ export function TaskReview({
           diffCheckState={worktreeDiffCheck.state}
           diffError={worktreeDiffCheck.error}
           onRetryDiff={onRetryWorktreeDiff}
-          workspaceError={workspaceError}
-          stageOnly={stageOnly}
+          workspaceError={actions.error ?? workspaceError}
+          stageOnly={actions.stageOnly}
           mergePreview={mergePreview}
           isLoadingPreview={isLoadingPreview}
-          isMerging={isMerging}
-          isDiscarding={isDiscarding}
-          isCreatingPR={isCreatingPR}
+          isMerging={actions.isMerging}
+          isDiscarding={actions.isDiscarding}
+          isCreatingPR={actions.isCreatingPR}
           onShowDiffDialog={onShowDiffDialog}
           onShowDiscardDialog={onShowDiscardDialog}
           onShowConflictDialog={onShowConflictDialog}
           onLoadMergePreview={onLoadMergePreview}
-          onStageOnlyChange={onStageOnlyChange}
-          onMerge={onMerge}
+          onStageOnlyChange={actions.setStageOnly}
+          onMerge={actions.merge}
           onShowPRDialog={onShowPRDialog}
           onClose={onClose}
           onSwitchToTerminals={onSwitchToTerminals}
@@ -194,12 +161,13 @@ export function TaskReview({
 
       {/* QA Feedback Section */}
       <QAFeedbackSection
-        feedback={feedback}
-        isSubmitting={isSubmitting}
-        onFeedbackChange={onFeedbackChange}
-        onReject={onReject}
-        images={images}
-        onImagesChange={onImagesChange}
+        feedback={actions.feedback.text}
+        isSubmitting={actions.feedback.isSubmitting}
+        onFeedbackChange={actions.feedback.setText}
+        onReject={actions.feedback.submit}
+        images={actions.feedback.images}
+        onImagesChange={actions.feedback.setImages}
+        submitError={actions.feedback.error}
       />
 
       {/* Discard Confirmation Dialog */}
@@ -207,9 +175,10 @@ export function TaskReview({
         open={showDiscardDialog}
         task={task}
         worktreeStatus={worktreeStatus}
-        isDiscarding={isDiscarding}
+        isDiscarding={actions.isDiscarding}
         onOpenChange={onShowDiscardDialog}
-        onDiscard={onDiscard}
+        onDiscard={actions.discard}
+        error={actions.discardError}
       />
 
       {/* Diff View Dialog */}
@@ -223,9 +192,9 @@ export function TaskReview({
       <ConflictDetailsDialog
         open={showConflictDialog}
         mergePreview={mergePreview}
-        stageOnly={stageOnly}
+        stageOnly={actions.stageOnly}
         onOpenChange={onShowConflictDialog}
-        onMerge={onMerge}
+        onMerge={actions.merge}
       />
 
       {/* Create PR Dialog */}
@@ -234,7 +203,7 @@ export function TaskReview({
         task={task}
         worktreeStatus={worktreeStatus}
         onOpenChange={onShowPRDialog}
-        onCreatePR={onCreatePR}
+        onCreatePR={actions.createPR}
       />
     </div>
   );
