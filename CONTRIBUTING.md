@@ -180,14 +180,24 @@ npm test               # Run frontend tests
 ```
 
 <details>
-<summary><b>Windows users:</b> If installation fails with node-gyp errors, click here</summary>
+<summary><b>Windows users:</b> If installation fails with a native module or terminal binary error</summary>
 
-Auto Claude automatically downloads prebuilt binaries for Windows. If prebuilts aren't available for your Electron version yet, you'll need Visual Studio Build Tools:
+The Windows terminal binary comes from `@lydell/node-pty-win32-x64` or
+`@lydell/node-pty-win32-arm64`. npm checks the package against the integrity hash in the
+lockfile, so no compiler is normally needed.
 
-1. Download [Visual Studio Build Tools 2022](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
-2. Select "Desktop development with C++" workload
-3. In "Individual Components", add "MSVC v143 - VS 2022 C++ x64/x86 Spectre-mitigated libs"
-4. Restart terminal and run `npm install` again
+If the terminal binary is missing, delete `node_modules` at the repository root and
+`apps/desktop/node_modules`, then run `npm ci` from the repository root without omitting
+optional dependencies. Check `npm config get omit` to make sure it doesn't list `optional`.
+Don't copy `node_modules` from another OS or architecture, including from WSL or Docker.
+
+If another installed native module still needs rebuilding, use Visual Studio Build Tools as a
+last resort. This won't restore a missing `@lydell` package.
+
+1. Install [Visual Studio Build Tools 2022](https://visualstudio.microsoft.com/visual-cpp-build-tools/).
+2. Select the "Desktop development with C++" workload.
+3. In "Individual Components", add the MSVC v143 Spectre-mitigated libs for your architecture.
+4. Restart your terminal and run `npm run rebuild` from `apps/desktop`.
 
 </details>
 
