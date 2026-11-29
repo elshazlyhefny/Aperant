@@ -35,6 +35,13 @@ interface OAuthStepProps {
   onSkip: () => void;
 }
 
+// zeenha fork: Only show known, localized messages in this credential flow.
+export function getTokenSaveErrorKey(error?: string) {
+  return error === 'SECURE_STORAGE_UNAVAILABLE'
+    ? 'oauth.toast.secureStorageUnavailable'
+    : 'oauth.toast.tryAgain';
+}
+
 /**
  * OAuth step component for the onboarding wizard.
  * Guides users through Claude profile management and OAuth authentication,
@@ -331,11 +338,11 @@ export function OAuthStep({ onNext, onBack, onSkip }: OAuthStepProps) {
         toast({
           variant: 'destructive',
           title: t('oauth.toast.tokenSaveFailed'),
-          description: result.error || t('oauth.toast.tryAgain'),
+          description: t(getTokenSaveErrorKey(result.error)),
         });
       }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save token');
+    } catch {
+      setError(t('oauth.toast.tokenSaveFailed'));
       toast({
         variant: 'destructive',
         title: t('oauth.toast.tokenSaveFailed'),

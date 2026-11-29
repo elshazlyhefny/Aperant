@@ -73,6 +73,7 @@
       "tokenSaved": "Token saved",
       "tokenSavedDescription": "Your token has been saved successfully.",
       "tokenSaveFailed": "Failed to save token",
+      "secureStorageUnavailable": "Secure credential storage is unavailable on this system, so the token was not saved. Sign in through the Claude CLI or terminal login instead, or enable your OS keyring (libsecret or KWallet on Linux) and try again.",
       "tryAgain": "Please try again."
     },
     "alerts": {

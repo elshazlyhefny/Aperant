@@ -569,6 +569,7 @@
         "sendUnsigned": "Envoyer sans signature",
         "stopSigning": "Désactiver la signature",
         "generateFailed": "Impossible de générer le secret du projet. Vérifiez que l’URL est toujours approuvée et que le stockage sécurisé est disponible, puis réessayez.",
+        "secureStorageUnavailable": "Le stockage sécurisé est indisponible. Le secret du projet n’a donc pas été enregistré. Activez ou déverrouillez le trousseau de votre système (libsecret ou KWallet sous Linux), puis réessayez.",
         "unsignedFailed": "Impossible de passer aux envois sans signature. Vérifiez que l’URL est toujours approuvée, puis réessayez.",
         "secretLabel": "Nouveau secret du projet",
         "copySecret": "Copier le secret",
