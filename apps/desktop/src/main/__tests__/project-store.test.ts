@@ -23,6 +23,15 @@ vi.mock('electron', () => ({
   }
 }));
 
+// zeenha fork: addProject asks git whether .auto-claude/.env is tracked, and
+// vi.resetModules() below drops the CLI tool cache, so every test re-ran git
+// path detection (1-3s each). On a loaded full-suite run that pushed most tests
+// past the 5s timeout. execFileSync still finds the real git on PATH by name.
+vi.mock('../cli-tool-manager', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../cli-tool-manager')>()),
+  getToolPath: (tool: string) => tool,
+}));
+
 // Setup test directories with unique secure temp dir
 function setupTestDirs(): void {
   // Create a unique, secure temporary directory

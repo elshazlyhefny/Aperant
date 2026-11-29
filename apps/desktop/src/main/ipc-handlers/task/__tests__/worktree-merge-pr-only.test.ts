@@ -24,6 +24,14 @@ vi.mock('electron', () => ({
   app: { getPath: () => os.tmpdir(), isPackaged: false, on: vi.fn() },
 }));
 
+// zeenha fork: the first git call in this file ran cold git path detection,
+// which on a loaded full-suite run used most of the 5s test timeout.
+// execFileSync still finds the real git on PATH by name.
+vi.mock('../../../cli-tool-manager', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../cli-tool-manager')>()),
+  getToolPath: (tool: string) => tool,
+}));
+
 const ref = vi.hoisted(() => ({ settings: {} as Record<string, unknown>, path: '' }));
 vi.mock('../shared', () => ({
   findTaskAndProject: () => ({

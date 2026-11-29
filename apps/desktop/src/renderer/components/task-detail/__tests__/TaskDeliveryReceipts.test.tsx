@@ -58,7 +58,10 @@ function pendingRead() {
   return resolve;
 }
 
-describe('TaskDeliveryReceipts', () => {
+// zeenha fork: the first test pays the cold render of the receipts tree in jsdom.
+// Alone it is fast, but on a loaded full-suite run it went past the default 5s
+// timeout. Same allowance as kanban-search.test.tsx.
+describe('TaskDeliveryReceipts', { timeout: 20000 }, () => {
   it('shows distinct operations, outcomes and safe details in newest-first order', async () => {
     getTaskDeliveryReceipts.mockResolvedValue({ success: true, data: [skipped, comment, transition, webhook] });
     await renderHistory();
