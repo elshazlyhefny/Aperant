@@ -623,6 +623,36 @@ describe('Roadmap Store', () => {
       expect(state.roadmap?.features[0].linkedSpecId).toBe('spec-abc');
       expect(state.roadmap?.features[0].status).toBe('in_progress');
     });
+
+    // zeenha fork: a conversion replay should not write a new roadmap when the link is unchanged.
+    it('should leave the roadmap unchanged when linking the same spec again', () => {
+      const feature = createTestFeature({ id: 'feature-1', status: 'under_review' });
+      useRoadmapStore.setState({ roadmap: createTestRoadmap({ features: [feature] }) });
+      const { updateFeatureLinkedSpec } = useRoadmapStore.getState();
+
+      updateFeatureLinkedSpec(feature.id, 'spec-abc');
+      const linkedRoadmap = useRoadmapStore.getState().roadmap;
+
+      updateFeatureLinkedSpec(feature.id, 'spec-abc');
+      const replayedRoadmap = useRoadmapStore.getState().roadmap;
+      expect(replayedRoadmap).toBe(linkedRoadmap);
+      expect(replayedRoadmap?.features[0]).toMatchObject({
+        linkedSpecId: 'spec-abc',
+        status: 'in_progress'
+      });
+    });
+
+    it('should keep a done feature done when linking its spec', () => {
+      const feature = createTestFeature({ id: 'feature-1', status: 'done' });
+      useRoadmapStore.setState({ roadmap: createTestRoadmap({ features: [feature] }) });
+
+      useRoadmapStore.getState().updateFeatureLinkedSpec(feature.id, 'spec-abc');
+
+      // The feature state machine ignores LINK_SPEC in `done`, so the link stays unchanged.
+      const updated = useRoadmapStore.getState().roadmap?.features[0];
+      expect(updated?.status).toBe('done');
+      expect(updated?.linkedSpecId).toBeUndefined();
+    });
   });
 
   describe('setGenerationStatus catch-up logic', () => {

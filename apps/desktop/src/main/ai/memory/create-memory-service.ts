@@ -7,6 +7,7 @@
 import type { Client } from '@libsql/client';
 import { EmbeddingService } from './embedding-service';
 import type { EmbeddingConfig } from './embedding-service';
+import { buildRetrievalDiagnostics, type MemoryRetrievalDiagnostics } from './retrieval-mode';
 import { RetrievalPipeline } from './retrieval/pipeline';
 import { Reranker } from './retrieval/reranker';
 import { MemoryServiceImpl } from './memory-service';
@@ -15,6 +16,7 @@ export interface CreatedMemoryService {
   service: MemoryServiceImpl;
   /** The detected embedding provider (e.g. 'ollama-4b', 'openai'). */
   embeddingProvider: string;
+  retrieval: MemoryRetrievalDiagnostics;
 }
 
 export async function createMemoryService(
@@ -27,5 +29,9 @@ export async function createMemoryService(
   const reranker = new Reranker();
   await reranker.initialize();
   const pipeline = new RetrievalPipeline(db, embeddingService, reranker);
-  return { service: new MemoryServiceImpl(db, embeddingService, pipeline), embeddingProvider };
+  return {
+    service: new MemoryServiceImpl(db, embeddingService, pipeline),
+    embeddingProvider,
+    retrieval: buildRetrievalDiagnostics(embeddingProvider, embeddingService.getFallbackReason()),
+  };
 }

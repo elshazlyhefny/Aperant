@@ -643,6 +643,8 @@
       "integrationTitle": "Memory",
       "integrationDescription": "What agents learn while working, saved and searched across sessions",
       "syncDescription": "Configure persistent memory",
+      "legacyOpenRouterOption": "OpenRouter (no longer supported)",
+      "legacyOpenRouterNotice": "OpenRouter embeddings are not supported. Memory uses Ollama or keyword search instead. Stored memories are unchanged.",
       "agent": {
         "title": "Agent memory",
         "state": {

@@ -12,7 +12,7 @@ This table covers AI review, issue import and outcome write-back. For separate w
 | --- | --- | --- | --- | --- | --- | --- |
 | GitHub (github.com) | Desktop | Desktop | Comment | Comment | None | [Project setup](project-configuration.md#github) · [Write-back](issue-writeback.md#turn-it-on) |
 | GitLab (GitLab.com or a configured self-managed instance) | Desktop | Desktop | Note | Note | None | [Project setup](project-configuration.md#gitlab) · [Write-back](issue-writeback.md#turn-it-on) |
-| Linear | Unsupported | Desktop | Comment | Comment | State — Desktop | [Project setup](project-configuration.md#linear) · [Write-back](issue-writeback.md#turn-it-on) |
+| Linear | Unsupported | Desktop | Comment | Comment | State — Desktop, Headless run/serve | [Project setup](project-configuration.md#linear) · [Write-back](issue-writeback.md#turn-it-on) |
 | Jira (Cloud only) | Unsupported | Desktop | Comment | Comment | Status — Desktop, Headless run/serve | [Project setup](project-configuration.md#jira) · [Write-back](issue-writeback.md#turn-it-on) |
 | Bitbucket Cloud | Desktop | Unsupported | Unsupported | Unsupported | None | [Project setup](project-configuration.md#bitbucket) · [AI review](project-configuration.md#ai-review) |
 | Bitbucket Server | Unsupported | Unsupported | Unsupported | Unsupported | None | [Edition limits](project-configuration.md#bitbucket) |
@@ -45,7 +45,7 @@ Status/state moves are optional and only available on the surfaces listed.
 | **[delivery-timing.md](delivery-timing.md)** | Queue-to-review-ready timing, segment definitions, coverage, and a reproducible fixture baseline |
 | **[pr-follow-ups.md](pr-follow-ups.md)** | Sending a task's failing CI checks and unresolved review comments back to the agent: when the panel shows, what is listed, how QA checks the fix and Aperant pushes it, and why the panel can be disabled |
 | **[delivery-metrics.md](delivery-metrics.md)** | How to read recorded versus budget tokens, which tasks the period selects, how error-status tasks and missing or unreadable metrics count, and how to compare with a task's Usage tab |
-| **[usage-and-account-switching.md](usage-and-account-switching.md)** | The usage monitor, what each provider reports, the automatic account switching settings and their defaults, proactive versus reactive switching, the pending-auth indicator and troubleshooting |
+| **[usage-and-account-switching.md](usage-and-account-switching.md)** | The usage monitor, what each provider reports, the automatic account switching settings and their defaults, proactive versus reactive switching, the pending-auth indicator and troubleshooting, including how to use an API key for the current session when secure storage is unavailable |
 | **[creating-pull-requests.md](creating-pull-requests.md)** | How **Create PR** picks the forge, builds the title and body, and handles existing pull requests |
 
 ## Internal notes

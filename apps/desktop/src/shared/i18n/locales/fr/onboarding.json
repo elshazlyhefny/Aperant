@@ -115,8 +115,10 @@
       "openai": "OpenAI",
       "voyage": "Voyage AI",
       "google": "Google AI",
-      "azure": "Azure OpenAI"
+      "azure": "Azure OpenAI",
+      "openrouterLegacy": "OpenRouter (n’est plus pris en charge)"
     },
+    "legacyOpenRouterNotice": "Les embeddings OpenRouter ne sont pas pris en charge. La mémoire utilise Ollama ou la recherche par mots-clés à la place. Les mémoires enregistrées restent inchangées.",
     "ollamaConfig": "Configuration Ollama",
     "checking": "Vérification...",
     "connected": "Connecté",

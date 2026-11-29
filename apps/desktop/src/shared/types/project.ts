@@ -175,6 +175,31 @@ export interface ConventionsInfo {
   git_hooks?: string;
 }
 
+// zeenha fork: report the effective retrieval mode and safe reason codes across IPC.
+export type MemoryRetrievalMode =
+  | 'disabled'
+  | 'not_detected'
+  | 'keyword'
+  | 'local_embeddings'
+  | 'hosted_embeddings';
+
+export type MemoryFallbackReason =
+  | 'legacy_openrouter'
+  | 'hosted_key_missing'
+  | 'ollama_unreachable'
+  | 'no_ollama_embedding_model'
+  | 'configured_ollama_model_missing';
+
+export type MemoryRetrievalReason = MemoryFallbackReason | 'init_failed';
+export type MemoryHostedService = 'openai' | 'google' | 'azure' | 'voyage';
+
+export interface MemoryRetrievalDiagnostics {
+  mode: MemoryRetrievalMode;
+  provider?: string;
+  reason?: MemoryRetrievalReason;
+  hostedService?: MemoryHostedService;
+}
+
 export interface MemorySystemStatus {
   enabled: boolean;
   available: boolean;
@@ -182,6 +207,10 @@ export interface MemorySystemStatus {
   dbPath?: string;
   embeddingProvider?: string;
   reason?: string;
+  retrievalMode?: MemoryRetrievalMode;
+  retrievalReason?: MemoryRetrievalReason;
+  hostedService?: MemoryHostedService;
+  legacyEmbeddingSelection?: 'openrouter';
   /** zeenha fork: live (not deprecated) memories stored for the asked project. */
   projectMemoryCount?: number;
 }
@@ -245,9 +274,17 @@ export interface MemoryConnectionTestResult {
 }
 
 // Memory Provider Types
-// Embedding Providers: OpenAI, Voyage AI, Azure OpenAI, Ollama (local), Google, OpenRouter
+// zeenha fork: 'openrouter' is a legacy value, unsupported for embeddings and kept only so saved settings load.
 // Note: LLM provider removed - Claude SDK handles RAG queries
 export type MemoryEmbeddingProvider = 'openai' | 'voyage' | 'azure_openai' | 'ollama' | 'google' | 'openrouter';
+
+export const SELECTABLE_MEMORY_EMBEDDING_PROVIDERS = [
+  'ollama', 'openai', 'voyage', 'google', 'azure_openai',
+] as const satisfies readonly MemoryEmbeddingProvider[];
+
+export function isLegacyMemoryEmbeddingProvider(value: unknown): value is 'openrouter' {
+  return value === 'openrouter';
+}
 
 export interface MemoryProviderConfig {
   // Embedding Provider (LLM provider removed - Claude SDK handles RAG)

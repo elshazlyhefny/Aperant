@@ -1,7 +1,7 @@
 import { ipcMain } from 'electron';
 import type { BrowserWindow, IpcMainInvokeEvent } from 'electron';
 import { IPC_CHANNELS, DEFAULT_APP_SETTINGS } from '../../shared/constants';
-import type { IPCResult, ProjectEnvConfig, AppSettings } from '../../shared/types';
+import type { IPCResult, ProjectEnvConfig, AppSettings, MemoryEmbeddingProvider } from '../../shared/types';
 import path from 'path';
 import { app } from 'electron';
 import { chmodSync, existsSync, readFileSync, writeFileSync } from 'fs';
@@ -807,7 +807,8 @@ ${existingVars['GRAPHITI_DB_PATH'] ? `GRAPHITI_DB_PATH=${existingVars['GRAPHITI_
       if (embeddingProvider || vars['AZURE_OPENAI_API_KEY'] ||
           vars['VOYAGE_API_KEY'] || vars['GOOGLE_API_KEY'] || vars['OLLAMA_BASE_URL']) {
         config.memoryProviderConfig = {
-          embeddingProvider: (embeddingProvider as 'openai' | 'voyage' | 'azure_openai' | 'ollama' | 'google') || 'ollama',
+          // zeenha fork: preserve saved legacy values such as OpenRouter on read-back.
+          embeddingProvider: (embeddingProvider as MemoryEmbeddingProvider) || 'ollama',
           // OpenAI Embeddings
           openaiApiKey: vars['OPENAI_API_KEY'],
           openaiEmbeddingModel: vars['OPENAI_EMBEDDING_MODEL'],

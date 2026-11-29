@@ -98,6 +98,11 @@ const api = {
   importLinearIssues: vi.fn()
 };
 
+// zeenha fork: the modal loads teams, then issues, before the first row renders. RTL's
+// 1s default wait was too short for that chain on a loaded full-suite run, so give the
+// async waits more room (still inside the 5s test timeout). The assertions are unchanged.
+const LOAD_WAIT = { timeout: 4000 };
+
 function renderModal() {
   return render(
     <LinearTaskImportModalRefactored
@@ -130,7 +135,7 @@ describe('LinearTaskImportModalRefactored', () => {
 
   it('renders translation keys and imports the selected issue', async () => {
     renderModal();
-    expect(await screen.findByText('Title 1')).toBeTruthy();
+    expect(await screen.findByText('Title 1', {}, LOAD_WAIT)).toBeTruthy();
     expect(screen.getByText('import.title')).toBeTruthy();
     expect(screen.getByPlaceholderText('import.searchPlaceholder')).toBeTruthy();
     expect(screen.getByText('import.selectAll')).toBeTruthy();
@@ -145,20 +150,20 @@ describe('LinearTaskImportModalRefactored', () => {
     expect((updated as HTMLButtonElement).disabled).toBe(false);
 
     fireEvent.click(updated);
-    await waitFor(() => expect(api.importLinearIssues).toHaveBeenCalledWith('p1', ['1']));
+    await waitFor(() => expect(api.importLinearIssues).toHaveBeenCalledWith('p1', ['1']), LOAD_WAIT);
   });
 
   it('shows a translated error code, not raw server text, for failed team load', async () => {
     api.getLinearTeams.mockResolvedValue({ success: false, error: 'raw English server text' });
     renderModal();
-    expect(await screen.findByText('import.errors.loadTeams')).toBeTruthy();
+    expect(await screen.findByText('import.errors.loadTeams', {}, LOAD_WAIT)).toBeTruthy();
     expect(screen.queryByText('raw English server text')).toBeNull();
   });
 
   it('shows the unknown error code when loading issues rejects', async () => {
     api.getLinearIssues.mockRejectedValue(new Error('raw English failure'));
     renderModal();
-    expect(await screen.findByText('import.errors.unknown')).toBeTruthy();
+    expect(await screen.findByText('import.errors.unknown', {}, LOAD_WAIT)).toBeTruthy();
     expect(screen.queryByText('raw English failure')).toBeNull();
   });
 });
