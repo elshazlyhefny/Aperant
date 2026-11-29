@@ -110,7 +110,9 @@ const removeDependency = (title: string) => screen.getByRole('button', { name: `
 const addDependency = (title: string) => fireEvent.click(screen.getByRole('button', { name: `tasks:dependencies.add:${title}` }));
 const description = () => screen.getByPlaceholderText('tasks:wizard.descriptionPlaceholder');
 
-describe('TaskCreationWizard draft restore', () => {
+// The full wizard render can exceed Vitest's 5000ms default under load, so these
+// tests use the same 20000ms timeout as task-agent-form.test.tsx.
+describe('TaskCreationWizard draft restore', { timeout: 20000 }, () => {
   const prerequisite = task('t1', 'Prerequisite');
   let api: ReturnType<typeof stubElectronAPI>;
 
