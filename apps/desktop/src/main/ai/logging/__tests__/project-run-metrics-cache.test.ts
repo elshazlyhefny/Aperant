@@ -3,31 +3,54 @@
  * the uncached path, re-read only changed files, and never keep a missing,
  * corrupt-then-repaired or replaced file stale.
  */
-import { mkdirSync, mkdtempSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import {
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
+import { type FileHandle, open, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { DeliveryTimingEvent, SessionMetricsEntry } from '../../../../shared/types/run-metrics';
-import { DELIVERY_TIMING_FILE } from '../delivery-timing';
-import { MetricsInputCache } from '../metrics-input-cache';
-import { buildProjectRunMetrics, loadProjectRunMetricInputs, type ProjectTaskRef } from '../project-run-metrics';
+import { DELIVERY_TIMING_FILE, deriveDeliveryTiming } from '../delivery-timing';
+import {
+  buildProjectRunMetrics,
+  evictProjectRunMetricsCache,
+  getProjectRunMetricsCache,
+  loadProjectRunMetricInputs,
+  MAX_CACHED_PROJECTS,
+  type ProjectTaskRef,
+} from '../project-run-metrics';
 import { RUN_METRICS_FILE } from '../run-metrics';
+import { DELIVERY_TIMING_SCENARIOS, FIXTURE_QUEUE_ENTRY } from './delivery-timing-fixtures';
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...actual, readFile: vi.fn(actual.readFile) };
+  return { ...actual, open: vi.fn(actual.open), readFile: vi.fn(actual.readFile) };
 });
 
-const readFileSpy = readFile as unknown as Mock;
+vi.mock('../delivery-timing', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../delivery-timing')>();
+  return { ...actual, deriveDeliveryTiming: vi.fn(actual.deriveDeliveryTiming) };
+});
 
-const NOW = new Date('2026-06-30T12:00:00.000Z');
+const openSpy = vi.mocked(open);
+const readFileSpy = vi.mocked(readFile);
+const deriveSpy = vi.mocked(deriveDeliveryTiming);
+
+const NOW = new Date(FIXTURE_QUEUE_ENTRY);
 const DAY = 24 * 60 * 60 * 1000;
-const daysAgo = (n: number) => new Date(NOW.getTime() - n * DAY).toISOString();
+const daysAgo = (n: number) => new Date(FIXTURE_QUEUE_ENTRY - n * DAY).toISOString();
 // Older than the cache's racy window, so files written by a test are cacheable.
-const OLD = new Date(Date.now() - 60 * 60 * 1000);
+const OLD = new Date(Date.now() - 60_000);
 
 const session = (over: Partial<SessionMetricsEntry> = {}): SessionMetricsEntry => ({
   agentType: 'coder',
@@ -81,132 +104,325 @@ const task = (specId: string, status: string, over: Partial<ProjectTaskRef> = {}
   ...over,
 });
 
-async function cachedBuild(cache: MetricsInputCache, tasks: ProjectTaskRef[], periodDays: number | null = null) {
-  const inputs = await loadProjectRunMetricInputs(tasks, root, { cache });
-  return buildProjectRunMetrics(inputs, { periodDays, now: NOW });
+function replaceFile(specId: string, file: string, content: string, mtime = OLD): void {
+  const target = join(root, specId, file);
+  renameSync(writeFile(specId, `${file}.tmp`, content, mtime), target);
+  utimesSync(target, mtime, mtime);
 }
 
-beforeEach(() => {
+function writeCompleteTask(specId: string, days: number): ProjectTaskRef {
+  writeFile(specId, RUN_METRICS_FILE, metricsJson([session({ startedAt: daysAgo(days) })]));
+  writeFile(specId, DELIVERY_TIMING_FILE, timingJson(completeTimeline(days)));
+  return task(specId, 'done');
+}
+
+function loadCached(tasks: ProjectTaskRef[], concurrency?: number) {
+  return loadProjectRunMetricInputs(tasks, root, { cache: getProjectRunMetricsCache(root), concurrency });
+}
+
+async function cachedBuild(tasks: ProjectTaskRef[], periodDays: number | null = null) {
+  return buildProjectRunMetrics(await loadCached(tasks), { periodDays, now: NOW });
+}
+
+function contentReads(): number {
+  const handleReads = openedHandles.reduce((n, handle) => n + vi.mocked(handle.readFile).mock.calls.length, 0);
+  return readFileSpy.mock.calls.length + handleReads;
+}
+
+function expectAllHandlesClosed(): void {
+  for (const handle of openedHandles) expect(handle.close).toHaveBeenCalledTimes(1);
+}
+
+const openedHandles: FileHandle[] = [];
+let openTracked: typeof open;
+
+beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), 'project-run-metrics-cache-'));
-  readFileSpy.mockClear();
+  evictProjectRunMetricsCache();
+  vi.clearAllMocks();
+  openedHandles.length = 0;
+  const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+  openTracked = async (...args) => {
+    const handle = await actual.open(...args);
+    vi.spyOn(handle, 'readFile');
+    vi.spyOn(handle, 'close');
+    openedHandles.push(handle);
+    return handle;
+  };
+  openSpy.mockReset().mockImplementation(openTracked);
 });
+
 afterEach(() => {
+  vi.restoreAllMocks();
   rmSync(root, { recursive: true, force: true });
 });
 
-describe('cached project run metric inputs', () => {
-  it('matches the uncached aggregate for every period, cold and warm', async () => {
-    writeFile('a', RUN_METRICS_FILE, metricsJson([session(), session({ agentType: 'qa_reviewer', phase: 'qa' })]));
-    writeFile('a', DELIVERY_TIMING_FILE, timingJson(completeTimeline(2)));
-    writeFile('b', RUN_METRICS_FILE, metricsJson([session({ startedAt: daysAgo(20), model: 'sonnet' })]));
-    writeFile('b', DELIVERY_TIMING_FILE, timingJson(completeTimeline(40)));
-    writeFile('c', RUN_METRICS_FILE, '{not json');
-    writeFile('c', DELIVERY_TIMING_FILE, '{not json');
-    writeFile('d', DELIVERY_TIMING_FILE, timingJson([event(daysAgo(3), 'queue'), event(daysAgo(2), 'in_progress')]));
-    writeFile('e', RUN_METRICS_FILE, metricsJson([session({ startedAt: daysAgo(100) })]));
-    const tasks = [
-      task('a', 'done'),
-      task('b', 'pr_created'),
-      task('c', 'done'),
-      task('d', 'human_review', { reviewReason: 'completed' }),
-      task('e', 'error'),
-      task('f', 'backlog'),
-    ];
-
-    const cache = new MetricsInputCache();
-    for (const pass of ['cold', 'warm']) {
-      for (const periodDays of [7, 30, 90, null]) {
-        const uncached = buildProjectRunMetrics(await loadProjectRunMetricInputs(tasks, root), { periodDays, now: NOW });
-        expect(await cachedBuild(cache, tasks, periodDays), `${pass} ${periodDays}`).toEqual(uncached);
-      }
+function mixedFixture(): ProjectTaskRef[] {
+  const bases = [3, 20, 60, 2, 200, 4];
+  const statuses = ['done', 'pr_created', 'human_review', 'human_review', 'error', 'done'];
+  const tasks = DELIVERY_TIMING_SCENARIOS.map(({ steps }, i) => {
+    const specId = `scenario-${i}`;
+    const age = bases[i];
+    const base = FIXTURE_QUEUE_ENTRY - age * DAY;
+    const events = steps.map(({ afterMs, status, ...extra }) =>
+      event(new Date(base + afterMs).toISOString(), status, extra)
+    );
+    writeFile(specId, DELIVERY_TIMING_FILE, timingJson(events));
+    if (i === 0) {
+      writeFile(
+        specId,
+        RUN_METRICS_FILE,
+        metricsJson([session(), session({ agentType: 'qa_reviewer', phase: 'qa' })])
+      );
+    } else if (i % 2 === 0) {
+      writeFile(specId, RUN_METRICS_FILE, metricsJson([session({ startedAt: daysAgo(age), model: 'sonnet' })]));
     }
+    const status = statuses[i];
+    return task(specId, status, {
+      updatedAt: daysAgo(age),
+      ...(status === 'human_review' ? { reviewReason: 'completed' } : {}),
+    });
+  });
+  writeFile('no-start', DELIVERY_TIMING_FILE, timingJson([event(daysAgo(2), 'backlog'), event(daysAgo(1), 'done')]));
+  writeFile('corrupt', RUN_METRICS_FILE, '{not json');
+  writeFile('corrupt', DELIVERY_TIMING_FILE, '{not json');
+  return [
+    ...tasks,
+    task('no-start', 'done'),
+    task('corrupt', 'done'),
+    task('missing', 'done'),
+    task('backlog', 'backlog'),
+    task('active', 'in_progress'),
+  ];
+}
+
+describe('cached project run metric inputs', () => {
+  it.each([
+    { periodDays: 7, measured: 1 },
+    { periodDays: 30, measured: 2 },
+    { periodDays: 90, measured: 3 },
+    { periodDays: null, measured: 4 },
+  ])('matches the uncached aggregate for period $periodDays, cold and warm', async ({ periodDays, measured }) => {
+    const tasks = mixedFixture();
+    const uncached = buildProjectRunMetrics(await loadProjectRunMetricInputs(tasks, root), {
+      periodDays,
+      now: NOW,
+    });
+    const cold = await cachedBuild(tasks, periodDays);
+    const warm = await cachedBuild(tasks, periodDays);
+    expect(uncached.deliveryTiming.measuredTasks).toBe(measured);
+    expect(uncached.deliveryTiming.unknown).toEqual({ missing: 1, corrupt: 1, incomplete: 3 });
+    expect(cold).toEqual(uncached);
+    expect(warm).toEqual(uncached);
   });
 
-  it('does not re-read unchanged files on a warm request, but takes task status fresh', async () => {
-    writeFile('a', RUN_METRICS_FILE, metricsJson([session()]));
-    writeFile('a', DELIVERY_TIMING_FILE, timingJson(completeTimeline(2)));
-    const cache = new MetricsInputCache();
+  it('revalidates both files per task but skips all content reads and derivations when warm', async () => {
+    const tasks = [writeCompleteTask('a', 2), writeCompleteTask('b', 3), writeCompleteTask('c', 4)];
+    const cache = getProjectRunMetricsCache(root);
+    const cold = await loadCached(tasks);
+    expect(cache.stats).toEqual({ hits: 0, misses: 2 * tasks.length });
+    expect(contentReads()).toBe(2 * tasks.length);
+    expect(deriveSpy).toHaveBeenCalledTimes(tasks.length);
+    for (const input of cold) {
+      expect(input.delivery?.state).toBe('complete');
+      expect(input).not.toHaveProperty('timing');
+    }
 
-    const first = await cachedBuild(cache, [task('a', 'in_progress')], 30);
-    expect(readFileSpy).toHaveBeenCalledTimes(2);
-    expect(first.completedTasks).toBe(0);
-
-    readFileSpy.mockClear();
-    const second = await cachedBuild(cache, [task('a', 'done')], 7);
-    expect(readFileSpy).not.toHaveBeenCalled();
-    expect(second.completedTasks).toBe(1);
-    expect(second.deliveryTiming.measuredTasks).toBe(1);
-    expect(cache.project(root).stats).toEqual({ hits: 2, misses: 2 });
+    vi.clearAllMocks();
+    expect(await loadCached(tasks)).toEqual(cold);
+    expect(openSpy).toHaveBeenCalledTimes(2 * tasks.length);
+    expect(cache.stats).toEqual({ hits: 2 * tasks.length, misses: 2 * tasks.length });
+    expect(contentReads()).toBe(0);
+    expect(deriveSpy).not.toHaveBeenCalled();
   });
 
-  it('picks up an atomic replacement with the same mtime and size', async () => {
-    const path = writeFile('a', RUN_METRICS_FILE, metricsJson([session({ tokens: { input: 100, output: 10, cacheRead: 0, cacheCreation: 0 } })]));
-    const cache = new MetricsInputCache();
-    expect((await cachedBuild(cache, [task('a', 'done')])).totals.totalTokens).toBe(110);
+  it('only re-reads and derives the timeline that changed', async () => {
+    const tasks = [writeCompleteTask('a', 2), writeCompleteTask('b', 3)];
+    const cache = getProjectRunMetricsCache(root);
+    const before = await loadCached(tasks);
+    expect(cache.stats).toEqual({ hits: 0, misses: 4 });
+    vi.clearAllMocks();
 
-    const tmp = writeFile('a', 'run_metrics.json.tmp', metricsJson([session({ tokens: { input: 200, output: 20, cacheRead: 0, cacheCreation: 0 } })]));
-    renameSync(tmp, path);
-    expect((await cachedBuild(cache, [task('a', 'done')])).totals.totalTokens).toBe(220);
+    replaceFile('b', DELIVERY_TIMING_FILE, timingJson(completeTimeline(4)), new Date(OLD.getTime() + 1000));
+    const [a, b] = await loadCached(tasks);
+    expect(a).toEqual(before[0]);
+    expect(b.delivery).toMatchObject({ state: 'complete', reviewReadyAt: daysAgo(4) });
+    expect(cache.stats).toEqual({ hits: 3, misses: 5 });
+    expect(contentReads()).toBe(1);
+    expect(deriveSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('picks up a missing file that appears later', async () => {
-    const cache = new MetricsInputCache();
-    const before = await cachedBuild(cache, [task('a', 'done')]);
-    expect(before.excluded.missing).toBe(1);
-    expect(before.deliveryTiming.unknown.missing).toBe(1);
+  it('recomputes the period cutoff and applies current task refs without rereading files', async () => {
+    const recent = { ...writeCompleteTask('recent', 2), status: 'in_progress' };
+    const older = writeCompleteTask('older', 15);
+    const noFiles = task('no-files', 'done', { updatedAt: daysAgo(15) });
+    const tasks = [recent, older, noFiles];
+    const first = await cachedBuild(tasks, 30);
+    expect(first.completedTasks).toBe(1);
+    expect(first.deliveryTiming.measuredTasks).toBe(2);
 
-    writeFile('a', RUN_METRICS_FILE, metricsJson([session()]));
-    writeFile('a', DELIVERY_TIMING_FILE, timingJson(completeTimeline(2)));
-    const after = await cachedBuild(cache, [task('a', 'done')]);
-    expect(after.included).toBe(1);
-    expect(after.deliveryTiming.measuredTasks).toBe(1);
+    const sevenDays = await cachedBuild(tasks, 7);
+    const uncached = buildProjectRunMetrics(await loadProjectRunMetricInputs(tasks, root), {
+      periodDays: 7,
+      now: NOW,
+    });
+    expect(sevenDays).toEqual(uncached);
+    expect(sevenDays.completedTasks).toBe(0);
+    expect(sevenDays.deliveryTiming.measuredTasks).toBe(1);
+    expect(sevenDays.deliveryTiming.unknown.missing).toBe(0);
+
+    vi.clearAllMocks();
+    const updated = await cachedBuild(
+      [{ ...recent, status: 'done' }, older, { ...noFiles, updatedAt: daysAgo(1) }],
+      7
+    );
+    expect(updated.completedTasks).toBe(1);
+    expect(updated.deliveryTiming.measuredTasks).toBe(1);
+    expect(updated.deliveryTiming.unknown.missing).toBe(1);
+    expect(contentReads()).toBe(0);
+    expect(deriveSpy).not.toHaveBeenCalled();
   });
 
-  it('picks up a corrupt file repaired in place', async () => {
+  it('reads newly created files and drops cached entries when files are deleted', async () => {
+    const tasks = [task('a', 'done')];
+    const cache = getProjectRunMetricsCache(root);
+    const missing = { metrics: { state: 'missing' }, delivery: { state: 'missing' } };
+    expect(await loadCached(tasks)).toMatchObject([missing]);
+    expect(cache.size).toBe(0);
+
+    writeCompleteTask('a', 2);
+    expect(await loadCached(tasks)).toMatchObject([{ metrics: { state: 'ok' }, delivery: { state: 'complete' } }]);
+    expect(cache.size).toBe(2);
+
+    unlinkSync(join(root, 'a', RUN_METRICS_FILE));
+    unlinkSync(join(root, 'a', DELIVERY_TIMING_FILE));
+    expect(await loadCached(tasks)).toMatchObject([missing]);
+    expect(cache.size).toBe(0);
+  });
+
+  it('re-reads corrupt files that are repaired and valid files that become corrupt', async () => {
+    const tasks = [task('a', 'done')];
+    const corrupt = { metrics: { state: 'corrupt' }, delivery: { state: 'corrupt' } };
     writeFile('a', RUN_METRICS_FILE, '{"sessions": [');
     writeFile('a', DELIVERY_TIMING_FILE, '{"events": [');
-    const cache = new MetricsInputCache();
-    const before = await cachedBuild(cache, [task('a', 'done')]);
-    expect(before.excluded.corrupt).toBe(1);
-    expect(before.deliveryTiming.unknown.corrupt).toBe(1);
+    expect(await loadCached(tasks)).toMatchObject([corrupt]);
+    vi.clearAllMocks();
+    expect(await loadCached(tasks)).toMatchObject([corrupt]);
+    expect(contentReads()).toBe(0);
 
     const later = new Date(OLD.getTime() + 1000);
     writeFile('a', RUN_METRICS_FILE, metricsJson([session()]), later);
     writeFile('a', DELIVERY_TIMING_FILE, timingJson(completeTimeline(2)), later);
-    const after = await cachedBuild(cache, [task('a', 'done')]);
-    expect(after.included).toBe(1);
-    expect(after.deliveryTiming.measuredTasks).toBe(1);
+    expect(await loadCached(tasks)).toMatchObject([{ metrics: { state: 'ok' }, delivery: { state: 'complete' } }]);
+
+    writeFile('a', RUN_METRICS_FILE, '{"sessions": [');
+    writeFile('a', DELIVERY_TIMING_FILE, '{"events": [');
+    expect(await loadCached(tasks)).toMatchObject([corrupt]);
   });
 
-  it('does not cache a transient read error', async () => {
-    writeFile('a', RUN_METRICS_FILE, metricsJson([session()]));
-    const cache = new MetricsInputCache();
-    readFileSpy.mockRejectedValueOnce(Object.assign(new Error('too many open files'), { code: 'EMFILE' }));
-    expect((await cachedBuild(cache, [task('a', 'done')])).excluded.corrupt).toBe(1);
-    expect((await cachedBuild(cache, [task('a', 'done')])).included).toBe(1);
+  it('picks up an atomic replacement with the same mtime and size', async () => {
+    const tasks = [task('a', 'done')];
+    const metrics = (input: number) =>
+      metricsJson([session({ tokens: { input, output: 10, cacheRead: 0, cacheCreation: 0 } })]);
+    const path = writeFile('a', RUN_METRICS_FILE, metrics(100));
+    const before = statSync(path);
+    expect((await cachedBuild(tasks)).totals.totalTokens).toBe(110);
+
+    replaceFile('a', RUN_METRICS_FILE, metrics(210));
+    const after = statSync(path);
+    expect(after.size).toBe(before.size);
+    expect(after.mtimeMs).toBe(before.mtimeMs);
+    expect(after.ino).not.toBe(before.ino);
+    expect((await cachedBuild(tasks)).totals.totalTokens).toBe(220);
   });
 
-  it('does not cache a file modified within the racy window', async () => {
-    writeFile('a', RUN_METRICS_FILE, metricsJson([session()]), new Date());
-    const cache = new MetricsInputCache();
-    await cachedBuild(cache, [task('a', 'done')]);
-    readFileSpy.mockClear();
-    await cachedBuild(cache, [task('a', 'done')]);
-    expect(readFileSpy).toHaveBeenCalledTimes(1);
+  it.each(['open', 'readFile', 'directory'])('returns corrupt for a %s fault and retries next request', async (fault) => {
+    const tasks = [task('a', 'done')];
+    const path = writeFile('a', RUN_METRICS_FILE, metricsJson([session()]));
+    if (fault === 'open') {
+      openSpy.mockRejectedValueOnce(Object.assign(new Error('too many open files'), { code: 'EMFILE' }));
+    } else if (fault === 'readFile') {
+      openSpy.mockImplementationOnce(async (...args) => {
+        const handle = await openTracked(...args);
+        vi.mocked(handle.readFile).mockRejectedValueOnce(
+          Object.assign(new Error('access denied'), { code: 'EACCES' })
+        );
+        return handle;
+      });
+    } else {
+      unlinkSync(path);
+      mkdirSync(path);
+    }
+
+    expect(await loadCached(tasks)).toMatchObject([{ metrics: { state: 'corrupt' }, delivery: { state: 'missing' } }]);
+    expect(getProjectRunMetricsCache(root).size).toBe(0);
+    expect(openSpy).toHaveBeenCalledTimes(2);
+    expect(openedHandles).toHaveLength(fault === 'open' ? 0 : 1); // No handle for missing timing or failed open.
+    expectAllHandlesClosed();
+
+    if (fault === 'directory') {
+      rmSync(path, { recursive: true });
+      writeFile('a', RUN_METRICS_FILE, metricsJson([session()]));
+    }
+    expect(await loadCached(tasks)).toMatchObject([{ metrics: { state: 'ok' }, delivery: { state: 'missing' } }]);
+    expect(getProjectRunMetricsCache(root).size).toBe(1);
+    expect(openedHandles).toHaveLength(fault === 'open' ? 1 : 2);
+    expectAllHandlesClosed();
   });
 
-  it('stays bounded: drops tasks no longer requested and evicts the oldest project', async () => {
-    writeFile('a', RUN_METRICS_FILE, metricsJson([session()]));
-    writeFile('b', RUN_METRICS_FILE, metricsJson([session()]));
-    const cache = new MetricsInputCache(2);
-    await cachedBuild(cache, [task('a', 'done'), task('b', 'done')]);
-    expect(cache.project(root).size).toBe(2);
-    await cachedBuild(cache, [task('a', 'done')]);
-    expect(cache.project(root).size).toBe(1);
+  it('prunes both cached files of tasks no longer requested', async () => {
+    const a = writeCompleteTask('a', 1);
+    const b = writeCompleteTask('b', 2);
+    const cache = getProjectRunMetricsCache(root);
+    await loadCached([a, b]);
+    expect(cache.size).toBe(4);
+    await loadCached([a]);
+    expect(cache.size).toBe(2);
+    expect(cache.stats).toEqual({ hits: 2, misses: 4 });
+    await loadCached([a, b]);
+    expect(cache.stats).toEqual({ hits: 4, misses: 6 });
+  });
 
-    cache.project('/other/one');
-    cache.project('/other/two');
-    expect(cache.has(root)).toBe(false);
-    expect(cache.has('/other/two')).toBe(true);
+  it('evicts the least recently used project, not the one most recently touched', () => {
+    expect(MAX_CACHED_PROJECTS).toBe(4);
+    const recent = getProjectRunMetricsCache(root);
+    const other = Array.from({ length: MAX_CACHED_PROJECTS }, (_, i) => join(root, `project-${i}`));
+    const oldest = getProjectRunMetricsCache(other[0]);
+    getProjectRunMetricsCache(other[1]);
+    getProjectRunMetricsCache(other[2]);
+    expect(getProjectRunMetricsCache(root)).toBe(recent);
+    getProjectRunMetricsCache(other[3]);
+    expect(getProjectRunMetricsCache(root)).toBe(recent);
+    expect(getProjectRunMetricsCache(other[0])).not.toBe(oldest);
+
+    evictProjectRunMetricsCache(root);
+    expect(getProjectRunMetricsCache(root)).not.toBe(recent);
+  });
+
+  it('yields to the event loop before starting the next batch', async () => {
+    const concurrency = 8;
+    const tasks = Array.from({ length: concurrency + 2 }, (_, i) => writeCompleteTask(`task-${i}`, 1));
+    let closed = 0;
+    let opensAtYield: number | undefined;
+    openSpy.mockImplementation(async (...args) => {
+      const handle = await openTracked(...args);
+      const close = handle.close.bind(handle);
+      vi.mocked(handle.close).mockImplementationOnce(async () => {
+        await close();
+        closed++;
+        if (closed === 2 * concurrency) {
+          setImmediate(() => {
+            opensAtYield = openSpy.mock.calls.length;
+          });
+        }
+      });
+      return handle;
+    });
+
+    const pending = loadCached(tasks, concurrency);
+    expect(openSpy).toHaveBeenCalledTimes(concurrency);
+    expect(await pending).toHaveLength(tasks.length);
+    expect(opensAtYield).toBe(2 * concurrency);
+    expect(closed).toBe(2 * tasks.length);
   });
 });

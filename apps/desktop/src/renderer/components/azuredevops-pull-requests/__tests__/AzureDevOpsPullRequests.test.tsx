@@ -7,6 +7,10 @@ import '@testing-library/jest-dom';
 import '../../../../shared/i18n';
 import { AzureDevOpsPullRequests } from '../AzureDevOpsPullRequests';
 
+// zeenha fork: these tests do heavy setup (module imports, full renders); give them headroom
+// so they do not hit the 5s default when parallel task verify runs share the CPU.
+vi.setConfig({ testTimeout: 30000 });
+
 const api = {
   getAzureDevOpsPullRequests: vi.fn(),
   getAzureDevOpsPullRequest: vi.fn(),

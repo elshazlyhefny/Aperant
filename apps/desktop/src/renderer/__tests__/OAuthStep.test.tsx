@@ -5,10 +5,25 @@
  * @vitest-environment jsdom
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import enOnboarding from '../../shared/i18n/locales/en/onboarding.json';
+import frOnboarding from '../../shared/i18n/locales/fr/onboarding.json';
 import type { ClaudeProfile } from '../../shared/types';
+import { getTokenSaveErrorKey } from '../components/onboarding/OAuthStep';
 
 // Import browser mock to get full ElectronAPI structure
 import '../lib/browser-mock';
+
+describe('OAuthStep token save errors', () => {
+  it('selects the localized secure-storage message when the keyring is unavailable', () => {
+    expect(getTokenSaveErrorKey('SECURE_STORAGE_UNAVAILABLE')).toBe('oauth.toast.secureStorageUnavailable');
+    expect(enOnboarding.oauth.toast.secureStorageUnavailable.trim()).not.toBe('');
+    expect(frOnboarding.oauth.toast.secureStorageUnavailable.trim()).not.toBe('');
+  });
+
+  it.each(['Unexpected backend error', undefined])('uses a generic retry message for %s', (error) => {
+    expect(getTokenSaveErrorKey(error)).toBe('oauth.toast.tryAgain');
+  });
+});
 
 // Helper to create test profiles
 function createTestProfile(overrides: Partial<ClaudeProfile> = {}): ClaudeProfile {

@@ -25,8 +25,10 @@ import { appLogPort } from '../../../log-port';
 import { createSimpleClient } from '../../client/factory';
 import { formatIssueClosingLines, readIssueRefs } from '../commit-message';
 import type { ModelShorthand, ThinkingLevel } from '../../config/types';
-import type { WorktreeCreatePRErrorCode } from '../../../../shared/types';
+import type { CreatePRVerificationDetails, CreatePRVerificationReason, WorktreeCreatePRErrorCode } from '../../../../shared/types';
 import { capPRTitle } from '../../../../shared/utils/pr-title';
+import { checkCreatePRVerification } from '../../orchestration/create-pr-verification';
+import type { EvidenceReadResult } from '../../orchestration/verification-evidence';
 import { formatSecretFindings, listBranchFiles, scanChangedFiles } from '../../security/secret-gate';
 import {
   createGitLabMergeRequest,
@@ -181,6 +183,9 @@ export const FETCH_TIMEOUT_MS = 60_000;
 /** The only branches Create PR may push (worktree-manager.ts names them). */
 const TASK_BRANCH_RE = /^auto-claude\/[A-Za-z0-9._\-/]+$/;
 
+/** zeenha fork: accept full Git object IDs (SHA-1 or SHA-256), not refs. */
+const FULL_GIT_SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
 // =============================================================================
 // Types
 // =============================================================================
@@ -209,6 +214,10 @@ export interface CreatePRConfig {
   taskTitle?: string;
   /** zeenha fork: subtask counts from the task's plan, when it has one. */
   subtaskProgress?: { completed: number; total: number };
+  /** zeenha fork: require evidence for the exact tree being published when checks are configured. */
+  verification?:
+    | { configured: false }
+    | { configured: true; evidence: EvidenceReadResult; configFingerprint: string };
   /** Whether to create as a draft PR */
   draft?: boolean;
   /** Path to the gh CLI executable */
@@ -233,6 +242,10 @@ export interface CreatePRResult {
   errorCode?: WorktreeCreatePRErrorCode;
   /** zeenha fork: files that conflict with the latest base (errorCode BASE_CONFLICT). */
   conflictFiles?: string[];
+  /** zeenha fork: why verification did not authorize publishing the branch. */
+  verification?: CreatePRVerificationDetails;
+  /** zeenha fork: false when publishing is based on human approval alone. */
+  automatedChecksConfigured?: boolean;
 }
 
 // =============================================================================
@@ -455,8 +468,16 @@ export async function commitsBehindBase(
   }
 }
 
+/** zeenha fork: pin a commit or tree instead of following a ref that can move. */
+async function resolveGitObject(worktreePath: string, gitPath: string, revision: string): Promise<string> {
+  const sha = (await run(gitPath, ['rev-parse', '--verify', '--quiet', revision], worktreePath, GIT_READ_TIMEOUT_MS)).trim();
+  if (!FULL_GIT_SHA_RE.test(sha)) throw new Error('Git did not resolve a full object SHA.');
+  return sha;
+}
+
 export type RefreshBaseResult =
-  | { status: 'up-to-date' | 'merged' | 'fetch-failed' | 'merge-failed' }
+  | { status: 'up-to-date' | 'merged'; baseCommit: string }
+  | { status: 'fetch-failed' | 'merge-failed' }
   | { status: 'conflict'; files: string[] };
 
 /**
@@ -464,15 +485,15 @@ export type RefreshBaseResult =
  * is pushed. Task worktrees are created from origin/<base> once and never
  * refreshed, so Create PR used to push a branch that could be far behind the
  * base, and conflicts with recently merged PRs went untested. This fetches the
- * base and merges it into the task branch (a merge, not a rebase, so the
- * existing --force-with-lease push still applies and the task's own commits
- * keep their hashes).
+ * base, pins its commit once and merges that SHA into the task branch. The
+ * task's own commits keep their hashes and the existing lease still applies.
  *
- * - Fetch failure (offline, no remote): logged, and Create PR goes on as before.
+ * - Fetch or resolution failure: logged and returned as `fetch-failed`.
  * - Conflict: the merge is aborted (the worktree is left as it was) and the
  *   conflicting files are returned.
  * - Any other merge failure (a hook, an untracked file in the way): aborted,
- *   logged, and Create PR goes on with the branch as it was.
+ *   logged and returned as `merge-failed`. Create PR only proceeds on fetch
+ *   or merge failures when automated verification is not required.
  */
 export async function refreshBranchOntoBase(
   worktreePath: string,
@@ -483,20 +504,33 @@ export async function refreshBranchOntoBase(
   const remoteRef = `refs/remotes/origin/${base}`;
   const fetchError = await fetchBase(worktreePath, gitPath, base, FETCH_TIMEOUT_MS);
   if (fetchError !== null) {
-    appLogPort.warn(`[CreatePR] Could not fetch origin/${base}; the branch is pushed without merging the latest base: ${fetchError}`);
+    appLogPort.warn(`[CreatePR] Could not fetch origin/${base}: ${fetchError}`);
+    return { status: 'fetch-failed' };
+  }
+
+  let baseCommit: string;
+  try {
+    baseCommit = await resolveGitObject(worktreePath, gitPath, `${remoteRef}^{commit}`);
+  } catch (err) {
+    appLogPort.warn(`[CreatePR] Could not resolve fetched origin/${base}: ${describeError(err)}`);
     return { status: 'fetch-failed' };
   }
 
   try {
-    await run(gitPath, ['merge-base', '--is-ancestor', remoteRef, 'HEAD'], worktreePath, GIT_READ_TIMEOUT_MS);
-    return { status: 'up-to-date' };
+    await run(gitPath, ['merge-base', '--is-ancestor', baseCommit, 'HEAD'], worktreePath, GIT_READ_TIMEOUT_MS);
+    return { status: 'up-to-date', baseCommit };
   } catch {
     // Not an ancestor (or git could not tell): try the merge.
   }
 
   try {
-    await run(gitPath, ['merge', '--no-edit', remoteRef], worktreePath, PUSH_TIMEOUT_MS);
-    return { status: 'merged' };
+    await run(
+      gitPath,
+      ['merge', '--no-edit', '-m', `Merge remote-tracking branch 'origin/${base}'`, baseCommit],
+      worktreePath,
+      PUSH_TIMEOUT_MS,
+    );
+    return { status: 'merged', baseCommit };
   } catch (err) {
     let files: string[] = [];
     try {
@@ -513,7 +547,7 @@ export async function refreshBranchOntoBase(
       // No merge in progress (git refused before starting it).
     }
     if (files.length > 0) return { status: 'conflict', files };
-    appLogPort.warn(`[CreatePR] Could not merge origin/${base} into the task branch; pushing it as it was: ${describeError(err)}`);
+    appLogPort.warn(`[CreatePR] Could not merge origin/${base} into the task branch: ${describeError(err)}`);
     return { status: 'merge-failed' };
   }
 }
@@ -526,6 +560,22 @@ export function baseConflictMessage(baseBranch: string, files: string[]): string
     `The latest ${base} conflicts with this task's changes in: ${shown}. ` +
     `Nothing was pushed. Merge origin/${base} into the task branch and resolve the conflicts, then create the PR again.`
   );
+}
+
+/** zeenha fork: English fallback for a refusal before anything is published. */
+export function verificationRefusedMessage(reason: CreatePRVerificationReason, baseBranch: string): string {
+  const base = baseBranch.replace(/^origin\//, '');
+  const explanations: Record<CreatePRVerificationReason, string> = {
+    record_missing: 'There is no verification record for this task.',
+    record_unreadable: 'The verification record could not be read.',
+    record_not_passed: 'The last verification run did not pass.',
+    record_fallback: 'The last verification did not test an isolated snapshot against a freshly fetched base.',
+    base_unavailable: `The latest ${base} could not be fetched or merged, or the task branch could not be read.`,
+    base_changed: `The latest ${base} is not the base tested by the last verification run.`,
+    tree_changed: 'The task branch contains changes that the last verification did not test.',
+    config_changed: 'The verification commands or target branch changed since the last verification run.',
+  };
+  return `Nothing was pushed. ${explanations[reason]} Use Refresh verification, then retry Create PR.`;
 }
 
 /**
@@ -896,17 +946,22 @@ export async function suggestPRTitleForWorktree(options: {
  * Create PR could never succeed again. The lease still refuses to overwrite
  * remote work this clone has not seen. Only the task's own `auto-claude/*`
  * branch is ever force-pushed: anything else is refused before git runs.
+ * When given a verified SHA, publish it even if the local branch has moved.
  */
 export async function pushBranch(
   worktreePath: string,
   gitPath: string,
   branchName: string,
+  sourceSha?: string,
 ): Promise<string | undefined> {
+  if (sourceSha !== undefined && !FULL_GIT_SHA_RE.test(sourceSha)) {
+    return 'The verified revision is not a full commit SHA.';
+  }
   const ref = `refs/heads/${branchName}`;
   try {
     await run(
       gitPath,
-      ['push', '--force-with-lease', '--set-upstream', 'origin', `${ref}:${ref}`],
+      ['push', '--force-with-lease', '--set-upstream', 'origin', `${sourceSha ?? ref}:${ref}`],
       worktreePath,
       PUSH_TIMEOUT_MS,
     );
@@ -1038,8 +1093,8 @@ export type PrepareBranchResult =
 
 /**
  * Provider-neutral half of Create PR / Create MR: guard the branch, commit
- * pending work, check there is something to propose, pick a title, push, and
- * write the description. Stops at the first failure with the result to return.
+ * pending work, check there is something to propose, verify the candidate
+ * when required, pick a title, push, and write the description. Stops at the first failure with the result to return.
  */
 export async function prepareBranch(config: PrepareBranchConfig): Promise<PrepareBranchResult> {
   const {
@@ -1051,22 +1106,35 @@ export async function prepareBranch(config: PrepareBranchConfig): Promise<Prepar
     title: typedTitle,
     fallbackTitle,
     taskTitle,
+    verification,
     gitPath,
     modelShorthand = 'haiku',
     thinkingLevel = 'low',
   } = config;
 
+  // zeenha fork: distinguish an explicitly unconfigured project from callers
+  // that have not supplied verification settings.
+  const fail = (result: Omit<CreatePRResult, 'success'>): PrepareBranchResult => ({
+    ok: false,
+    result: {
+      ...result,
+      success: false,
+      ...(verification?.configured === false ? { automatedChecksConfigured: false } : {}),
+    },
+  });
+  const refuseVerification = (details: CreatePRVerificationDetails): PrepareBranchResult => fail({
+    errorCode: details.reason === 'base_unavailable' ? 'VERIFICATION_UNAVAILABLE' : 'VERIFICATION_MISMATCH',
+    error: verificationRefusedMessage(details.reason, baseBranch),
+    verification: details,
+  });
+
   // zeenha fork: Create PR force-pushes (with lease), so it must only ever
   // touch this task's own branch. Refuse anything else before git runs.
   if (branchName !== `auto-claude/${specId}` || !TASK_BRANCH_RE.test(branchName) || branchName.includes('..')) {
-    return {
-      ok: false,
-      result: {
-        success: false,
-        errorCode: 'BRANCH_REFUSED',
-        error: `Refusing to push "${branchName}": Create PR only pushes the task's own branch (auto-claude/${specId}).`,
-      },
-    };
+    return fail({
+      errorCode: 'BRANCH_REFUSED',
+      error: `Refusing to push "${branchName}": Create PR only pushes the task's own branch (auto-claude/${specId}).`,
+    });
   }
 
   // zeenha fork: the coder is told to commit after each subtask but does not
@@ -1077,10 +1145,7 @@ export async function prepareBranch(config: PrepareBranchConfig): Promise<Prepar
   const fallback = typed ?? (capPRTitle(fallbackTitle) || `auto-claude: ${specId}`);
   const commitError = await commitPendingWork(worktreePath, gitPath, fallback);
   if (commitError) {
-    return {
-      ok: false,
-      result: { success: false, errorCode: 'COMMIT_FAILED', error: `Could not commit the task's changes: ${commitError}` },
-    };
+    return fail({ errorCode: 'COMMIT_FAILED', error: `Could not commit the task's changes: ${commitError}` });
   }
 
   // zeenha fork: merge the latest base into the task branch so the PR is
@@ -1089,15 +1154,15 @@ export async function prepareBranch(config: PrepareBranchConfig): Promise<Prepar
   // commits brought in are not counted or scanned as the task's own changes.
   const refresh = await refreshBranchOntoBase(worktreePath, gitPath, baseBranch);
   if (refresh.status === 'conflict') {
-    return {
-      ok: false,
-      result: {
-        success: false,
-        errorCode: 'BASE_CONFLICT',
-        error: baseConflictMessage(baseBranch, refresh.files),
-        conflictFiles: refresh.files,
-      },
-    };
+    return fail({
+      errorCode: 'BASE_CONFLICT',
+      error: baseConflictMessage(baseBranch, refresh.files),
+      conflictFiles: refresh.files,
+    });
+  }
+  const freshBase = 'baseCommit' in refresh ? refresh.baseCommit : null;
+  if (verification?.configured && freshBase === null) {
+    return refuseVerification({ reason: 'base_unavailable' });
   }
 
   // zeenha fork: a task can legitimately finish without changing code (e.g.
@@ -1106,22 +1171,37 @@ export async function prepareBranch(config: PrepareBranchConfig): Promise<Prepar
   if (ahead === 0) {
     const progress = config.subtaskProgress;
     const unfinished = progress !== undefined && progress.total > 0 && progress.completed < progress.total;
-    return {
-      ok: false,
-      result: {
-        success: false,
-        noChanges: true,
-        errorCode: 'NO_CHANGES',
-        error: unfinished ? unfinishedTaskMessage(progress.completed, progress.total) : NO_CHANGES_MESSAGE,
-      },
-    };
+    return fail({
+      noChanges: true,
+      errorCode: 'NO_CHANGES',
+      error: unfinished ? unfinishedTaskMessage(progress.completed, progress.total) : NO_CHANGES_MESSAGE,
+    });
+  }
+
+  // zeenha fork: authorize the candidate tree and pin its commit for the push.
+  let candidateCommit: string | undefined;
+  if (verification?.configured) {
+    let candidateTree: string;
+    try {
+      candidateCommit = await resolveGitObject(worktreePath, gitPath, 'HEAD^{commit}');
+      candidateTree = await resolveGitObject(worktreePath, gitPath, `${candidateCommit}^{tree}`);
+    } catch (err) {
+      appLogPort.warn(`[CreatePR] Could not resolve the candidate branch: ${describeError(err)}`);
+      return refuseVerification({ reason: 'base_unavailable' });
+    }
+    const check = checkCreatePRVerification(
+      verification.evidence,
+      { commit: candidateCommit, tree: candidateTree },
+      { freshBase, configFingerprint: verification.configFingerprint },
+    );
+    if (!check.ok) return refuseVerification({ reason: check.reason, ...check.details, candidateCommit });
   }
 
   // zeenha fork: scan before the title call and the push, so nothing reaches
   // the remote and no AI call is spent on a refused branch. This covers
   // GitHub, GitLab, Bitbucket and Azure DevOps: they all prepare here.
   const secretResult = await scanBranchForSecrets(worktreePath, gitPath, baseBranch);
-  if (secretResult) return { ok: false, result: secretResult };
+  if (secretResult) return fail(secretResult);
 
   // zeenha fork: the title is suggested only now, from the committed branch.
   const { diffSummary, commitLog } = await gatherPRContext(worktreePath, gitPath, baseBranch);
@@ -1130,12 +1210,12 @@ export async function prepareBranch(config: PrepareBranchConfig): Promise<Prepar
     (await suggestPRTitle({ taskTitle: taskTitle?.trim() ? taskTitle : fallback, specId, diffSummary, commitLog })) ??
     fallback;
 
-  const pushError = await pushBranch(worktreePath, gitPath, branchName);
+  const pushError = await pushBranch(worktreePath, gitPath, branchName, candidateCommit);
   if (pushError) {
     // If it looks like the branch is already up-to-date, don't bail
     const isUpToDate = pushError.includes('Everything up-to-date') || pushError.includes('up to date');
     if (!isUpToDate) {
-      return { ok: false, result: { success: false, errorCode: 'PUSH_FAILED', error: `Failed to push branch: ${pushError}` } };
+      return fail({ errorCode: 'PUSH_FAILED', error: `Failed to push branch: ${pushError}` });
     }
   }
 

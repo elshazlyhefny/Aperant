@@ -14,6 +14,12 @@ export interface DenseResult {
   distance: number;
 }
 
+export interface DenseSearchOutput {
+  results: DenseResult[];
+  /** The query embedding used for the search; undefined when the search returned early without embedding. */
+  queryEmbedding?: number[];
+}
+
 /**
  * Check whether any non-deprecated memory in the project has an embedding at `dims`.
  * On query error returns true so callers fall back to the normal search path.
@@ -62,10 +68,33 @@ export async function searchDense(
   limit: number = 30,
   rowsKnownCache?: Map<string, boolean>,
 ): Promise<DenseResult[]> {
+  return (
+    await searchDenseWithQueryEmbedding(
+      db,
+      query,
+      embeddingService,
+      projectId,
+      dims,
+      limit,
+      rowsKnownCache,
+    )
+  ).results;
+}
+
+// zeenha fork: expose the query vector so the pipeline can rerank locally without a second embedding lookup.
+export async function searchDenseWithQueryEmbedding(
+  db: Client,
+  query: string,
+  embeddingService: EmbeddingService,
+  projectId: string,
+  dims: 256 | 1024 = 1024,
+  limit: number = 30,
+  rowsKnownCache?: Map<string, boolean>,
+): Promise<DenseSearchOutput> {
   // Skip embedding and vector queries entirely when nothing was stored at these dims.
   const cacheKey = `${projectId}:${dims}`;
   if (!rowsKnownCache?.get(cacheKey)) {
-    if (!(await hasEmbeddingsForDims(db, projectId, dims))) return [];
+    if (!(await hasEmbeddingsForDims(db, projectId, dims))) return { results: [] };
     rowsKnownCache?.set(cacheKey, true);
   }
 
@@ -88,13 +117,19 @@ export async function searchDense(
       args: [embeddingBlob, projectId, dims, limit],
     });
 
-    return result.rows.map((r) => ({
-      memoryId: r.memory_id as string,
-      distance: r.distance as number,
-    }));
+    return {
+      results: result.rows.map((r) => ({
+        memoryId: r.memory_id as string,
+        distance: r.distance as number,
+      })),
+      queryEmbedding,
+    };
   } catch {
     // Native vector query failed — use JS-side cosine similarity
-    return searchDenseJsFallback(db, queryEmbedding, projectId, dims, limit);
+    return {
+      results: await searchDenseJsFallback(db, queryEmbedding, projectId, dims, limit),
+      queryEmbedding,
+    };
   }
 }
 

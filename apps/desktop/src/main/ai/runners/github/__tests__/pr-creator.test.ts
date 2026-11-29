@@ -38,6 +38,10 @@ vi.mock('node:child_process', () => ({
     const call = { command, args, options };
     state.calls.push(call);
     const outcome = state.respond(call);
+    // zeenha fork: normal fetches leave a resolvable remote-tracking commit.
+    if (command === 'git' && args[0] === 'rev-parse' && args[3] === BASE_REVISION && !outcome.error && !outcome.stdout?.trim()) {
+      outcome.stdout = `${BASE_SHA}\n`;
+    }
     // zeenha fork: the secret gate needs a resolvable base; tests that leave
     // rev-list unanswered get "one commit ahead" so they reach the code under test.
     if (command === 'git' && args[0] === 'rev-list' && !outcome.error && !outcome.stdout?.trim()) {
@@ -112,9 +116,14 @@ vi.mock('../../../../ipc-handlers/azuredevops/utils', () => ({
 vi.mock('ai', () => ({ generateText: vi.fn(async () => ({ text: '## Summary\n- body' })) }));
 
 import { generateText } from 'ai';
-import { createAzureDevOpsPR, createBitbucketPR, createMR, createPR, GH_TIMEOUT_MS, NO_CHANGES_MESSAGE, PUSH_TIMEOUT_MS, unfinishedTaskMessage } from '../pr-creator';
+import { createAzureDevOpsPR, createBitbucketPR, createMR, createPR, GH_TIMEOUT_MS, NO_CHANGES_MESSAGE, PUSH_TIMEOUT_MS, pushBranch, refreshBranchOntoBase, unfinishedTaskMessage } from '../pr-creator';
 
 const PR_URL = 'https://github.com/o/r/pull/7';
+const BASE_SHA = 'b'.repeat(40);
+const CANDIDATE_SHA = 'c'.repeat(40);
+const CANDIDATE_TREE = 'd'.repeat(40);
+const BASE_REVISION = 'refs/remotes/origin/main^{commit}';
+const MISSING_EVIDENCE = { configured: true, evidence: { kind: 'missing' }, configFingerprint: 'fingerprint' } as const;
 
 function config(overrides: Partial<Parameters<typeof createPR>[0]> = {}) {
   return {
@@ -136,6 +145,86 @@ const createCalls = () => state.calls.filter((c) => c.command === 'gh' && c.args
 beforeEach(() => {
   state.calls = [];
   state.respond = (call) => (call.command === 'gh' && call.args[1] === 'create' ? { stdout: `${PR_URL}\n` } : { stdout: '' });
+});
+
+// zeenha fork: Create PR fails before publishing if the verification inputs
+// cannot be resolved, and a passed gate can only publish a full commit SHA.
+describe('Create PR verification gate', () => {
+  it('checks ancestry and merges the same pinned base commit', async () => {
+    state.respond = (call) => call.args[0] === 'merge-base' ? { error: { message: 'not an ancestor' } } : {};
+    expect(await refreshBranchOntoBase('/task', 'git', 'origin/main')).toEqual({ status: 'merged', baseCommit: BASE_SHA });
+    expect(state.calls.map(({ args }) => args)).toEqual([
+      ['fetch', '--no-tags', 'origin', '+refs/heads/main:refs/remotes/origin/main'],
+      ['rev-parse', '--verify', '--quiet', BASE_REVISION],
+      ['merge-base', '--is-ancestor', BASE_SHA, 'HEAD'],
+      ['merge', '--no-edit', '-m', "Merge remote-tracking branch 'origin/main'", BASE_SHA],
+    ]);
+  });
+
+  it.each([
+    ['fetch', 'origin'],
+    ['rev-parse', BASE_REVISION],
+    ['merge', '--no-edit'],
+    ['rev-parse', 'HEAD^{commit}'],
+    ['rev-parse', `${CANDIDATE_SHA}^{tree}`],
+  ])('refuses before publishing when %s (%s) fails', async (subcommand, arg) => {
+    vi.mocked(generateText).mockClear();
+    state.respond = (call) => {
+      if (call.args[0] === subcommand && call.args.includes(arg)) return { error: { message: 'unavailable' } };
+      if (subcommand === 'merge' && call.args[0] === 'merge-base') return { error: { message: 'not an ancestor' } };
+      if (call.args.includes('HEAD^{commit}')) return { stdout: `${CANDIDATE_SHA}\n` };
+      return {};
+    };
+    const result = await createPR(config({ verification: MISSING_EVIDENCE, title: undefined }));
+    expect(result).toMatchObject({
+      success: false,
+      errorCode: 'VERIFICATION_UNAVAILABLE',
+      verification: { reason: 'base_unavailable' },
+    });
+    expect(result.error).toMatch(/Nothing was pushed.*Refresh verification/);
+    expect(pushCalls()).toHaveLength(0);
+    expect(createCalls()).toHaveLength(0);
+    expect(generateText).not.toHaveBeenCalled();
+  });
+
+  it('returns structured mismatch details before scanning, generating text or pushing', async () => {
+    vi.mocked(generateText).mockClear();
+    state.respond = (call) => {
+      if (call.args.includes('HEAD^{commit}')) return { stdout: `${CANDIDATE_SHA}\n` };
+      if (call.args.includes(`${CANDIDATE_SHA}^{tree}`)) return { stdout: `${CANDIDATE_TREE}\n` };
+      return {};
+    };
+    const result = await createPR(config({ verification: MISSING_EVIDENCE, title: undefined }));
+    expect(result).toMatchObject({
+      success: false,
+      errorCode: 'VERIFICATION_MISMATCH',
+      verification: { reason: 'record_missing', candidateCommit: CANDIDATE_SHA, candidateTree: CANDIDATE_TREE, freshBase: BASE_SHA },
+    });
+    expect(result.error).toMatch(/Nothing was pushed.*Refresh verification/);
+    expect(state.calls.at(-1)?.args).toEqual(['rev-parse', '--verify', '--quiet', `${CANDIDATE_SHA}^{tree}`]);
+    expect(generateText).not.toHaveBeenCalled();
+  });
+
+  it('preserves the unconfigured branch-ref push on fetch failure and annotates a push refusal', async () => {
+    state.respond = (call) => ['fetch', 'push'].includes(call.args[0]) ? { error: { message: 'offline' } } : {};
+    const result = await createPR(config({ verification: { configured: false } }));
+    expect(result).toMatchObject({ success: false, errorCode: 'PUSH_FAILED', automatedChecksConfigured: false });
+    expect(pushCalls()[0].args.at(-1)).toBe('refs/heads/auto-claude/001-x:refs/heads/auto-claude/001-x');
+  });
+
+  it.each([CANDIDATE_SHA, 'e'.repeat(64)])('pushes the full commit SHA with the existing lease and timeout', async (sha) => {
+    expect(await pushBranch('/task', 'git', 'auto-claude/001-x', sha)).toBeUndefined();
+    expect(pushCalls()).toHaveLength(1);
+    expect(pushCalls()[0].args).toEqual([
+      'push', '--force-with-lease', '--set-upstream', 'origin', `${sha}:refs/heads/auto-claude/001-x`,
+    ]);
+    expect(pushCalls()[0].options.timeout).toBe(PUSH_TIMEOUT_MS);
+  });
+
+  it.each(['', 'HEAD', 'abcdef0'])('refuses SHA source %j without invoking Git', async (source) => {
+    expect(await pushBranch('/task', 'git', 'auto-claude/001-x', source)).toContain('not a full commit SHA');
+    expect(state.calls).toHaveLength(0);
+  });
 });
 
 describe('createPR push', () => {

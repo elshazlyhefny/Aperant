@@ -171,6 +171,7 @@ export function BulkPRDialog({
             idx === i ? {
               ...r,
               status: isSkippedErrorCode(errorCode) ? 'skipped' as const : 'error' as const,
+              result: prResult?.data,
               errorCode,
               error: resolveErrorMessage(errorCode, prResult?.error || prResult?.data?.error, prResult?.data?.conflictFiles)
             } : r
@@ -215,6 +216,8 @@ export function BulkPRDialog({
   const successCount = taskResults.filter(r => r.status === 'success').length;
   const errorCount = taskResults.filter(r => r.status === 'error').length;
   const skippedCount = taskResults.filter(r => r.status === 'skipped').length;
+  // zeenha fork: all tasks share a project; show a single human-approval notice.
+  const checksNotConfigured = taskResults.some(r => r.result?.automatedChecksConfigured === false);
   const progress = tasks.length > 0 ? (completedCount / tasks.length) * 100 : 0;
 
   return (
@@ -352,6 +355,10 @@ export function BulkPRDialog({
                 </div>
               )}
             </div>
+
+            {checksNotConfigured && (
+              <p className="text-sm text-muted-foreground">{t('taskReview:bulkPR.automatedChecksNotConfigured')}</p>
+            )}
 
             {/* Results List */}
             <ScrollArea className="h-56 rounded-md border border-border">

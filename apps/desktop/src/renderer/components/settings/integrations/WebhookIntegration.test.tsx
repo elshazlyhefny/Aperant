@@ -310,6 +310,18 @@ describe('WebhookIntegration', () => {
     expect(updateEnvConfig).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['unsigned', signingKeys.generate],
+    ['signed', signingKeys.rotate]
+  ] as const)('reports unavailable secure storage without revealing a secret or changing %s signing metadata', async (status, label) => {
+    generateProjectWebhookSecret.mockResolvedValue({ success: false, error: 'SECURE_STORAGE_UNAVAILABLE' });
+    render(signingView(status));
+    fireEvent.click(screen.getByRole('button', { name: label }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(signingKeys.secureStorageUnavailable);
+    expect(screen.queryByLabelText(signingKeys.secretLabel)).not.toBeInTheDocument();
+    expect(updateEnvConfig).not.toHaveBeenCalled();
+  });
+
   it('tests an approved URL through the project-specific endpoint', async () => {
     sendProjectTestWebhook.mockResolvedValue({ success: true });
     render(signingView('signed', { webhookFormat: 'discord' }));

@@ -3,11 +3,12 @@
  * Handles persistence of profile data to disk
  */
 
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs';
+import { chmodSync, existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs';
 import { readFile } from 'fs/promises';
 import { homedir } from 'os';
 import { join } from 'path';
 import type { ClaudeProfile, ClaudeAutoSwitchSettings } from '../../shared/types';
+import { isSecretEnvelope } from '../../shared/utils/secret-envelope';
 
 /**
  * Directory constants for profile isolation
@@ -46,6 +47,11 @@ export interface ProfileStoreData {
    * Cleared after successful re-authentication.
    */
   migratedProfileIds?: string[];
+}
+
+interface LoadedProfileStore {
+  data: ProfileStoreData;
+  strippedLegacyTokens: boolean;
 }
 
 /**
@@ -135,7 +141,7 @@ function migrateProfileToIsolatedDirectory(profile: ClaudeProfile): string {
  * Handles version migration and date parsing.
  * Shared helper used by both sync and async loaders.
  */
-function parseAndMigrateProfileData(data: Record<string, unknown>): ProfileStoreData | null {
+function parseAndMigrateProfileData(data: Record<string, unknown>): LoadedProfileStore | null {
   // Handle version migration
   if (data.version === 1) {
     // Migrate v1 to v2: add usage and rateLimitEvents fields
@@ -146,6 +152,7 @@ function parseAndMigrateProfileData(data: Record<string, unknown>): ProfileStore
   if (data.version === STORE_VERSION) {
     // Track profiles that were migrated in this session
     const newlyMigratedProfileIds: string[] = [];
+    let strippedLegacyTokens = false;
 
     // Parse dates and migrate profile data
     const profiles = data.profiles as ClaudeProfile[];
@@ -155,6 +162,11 @@ function parseAndMigrateProfileData(data: Record<string, unknown>): ProfileStore
       // instead of caching them. See: docs/LONG_LIVED_AUTH_PLAN.md
       if (p.oauthToken) {
         console.warn('[ProfileStorage] Migrating profile - removing cached oauthToken:', p.name);
+      }
+
+      // zeenha fork: flag cached values that may not have been encrypted by an OS-backed store.
+      if (p.oauthToken !== undefined && !isSecretEnvelope(p.oauthToken)) {
+        strippedLegacyTokens = true;
       }
 
       // Destructure to remove oauthToken and tokenCreatedAt from the profile
@@ -199,7 +211,7 @@ function parseAndMigrateProfileData(data: Record<string, unknown>): ProfileStore
       data.migratedProfileIds = allMigratedIds;
     }
 
-    return data as unknown as ProfileStoreData;
+    return { data: data as unknown as ProfileStoreData, strippedLegacyTokens };
   }
 
   return null;
@@ -213,10 +225,11 @@ export function loadProfileStore(storePath: string): ProfileStoreData | null {
     if (existsSync(storePath)) {
       const content = readFileSync(storePath, 'utf-8');
       const data = JSON.parse(content);
-      return parseAndMigrateProfileData(data);
+      return parseAndMigrateProfileData(data)?.data ?? null;
     }
-  } catch (error) {
-    console.error('[ProfileStorage] Error loading profiles:', error);
+  } catch {
+    // Parsing errors may contain snippets of the store, including cached credentials.
+    console.error('[ProfileStorage] Error loading profiles');
   }
 
   return null;
@@ -227,6 +240,11 @@ export function loadProfileStore(storePath: string): ProfileStoreData | null {
  * Use this version for initialization to avoid blocking the main process.
  */
 export async function loadProfileStoreAsync(storePath: string): Promise<ProfileStoreData | null> {
+  return (await loadProfileStoreWithStatusAsync(storePath))?.data ?? null;
+}
+
+/** Load profiles and report whether unsafe cached tokens need to be purged from disk. */
+export async function loadProfileStoreWithStatusAsync(storePath: string): Promise<LoadedProfileStore | null> {
   try {
     // Read file directly - avoid TOCTOU race condition by not checking existence first
     // If file doesn't exist, readFile will throw ENOENT which we handle below
@@ -236,7 +254,7 @@ export async function loadProfileStoreAsync(storePath: string): Promise<ProfileS
   } catch (error) {
     // ENOENT is expected if file doesn't exist yet
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-      console.error('[ProfileStorage] Error loading profiles:', error);
+      console.error('[ProfileStorage] Error loading profiles');
     }
   }
 
@@ -248,8 +266,14 @@ export async function loadProfileStoreAsync(storePath: string): Promise<ProfileS
  */
 export function saveProfileStore(storePath: string, data: ProfileStoreData): void {
   try {
-    writeFileSync(storePath, JSON.stringify(data, null, 2), 'utf-8');
-  } catch (error) {
-    console.error('[ProfileStorage] Error saving profiles:', error);
+    writeFileSync(storePath, JSON.stringify(data, null, 2), { encoding: 'utf-8', mode: 0o600 });
+    try {
+      // The mode passed to writeFileSync only applies to new files.
+      chmodSync(storePath, 0o600);
+    } catch {
+      // Best effort on platforms/filesystems that do not support POSIX modes.
+    }
+  } catch {
+    console.error('[ProfileStorage] Error saving profiles');
   }
 }

@@ -98,6 +98,34 @@
       "creating": "Creating PR...",
       "create": "Create Pull Request"
     },
+    "verification": {
+      "title": "Verification required",
+      "nothingPushed": "Nothing was pushed.",
+      "reasons": {
+        "record_missing": "There is no verification record for this branch.",
+        "record_unreadable": "The verification record could not be read.",
+        "record_not_passed": "The last verification run did not pass.",
+        "record_fallback": "The last checks did not verify a clean snapshot against a freshly fetched target branch.",
+        "base_unavailable": "The target branch could not be fetched or merged, or the task branch could not be read.",
+        "base_changed": "The target branch changed since the last verification, or a different target branch was selected.",
+        "tree_changed": "The task branch contains changes that were not covered by the last verification.",
+        "config_changed": "The verification commands or target branch changed since the last verification."
+      },
+      "howToFix": "Refresh verification to rerun the checks in isolation, then try creating the pull request again.",
+      "refresh": "Refresh verification",
+      "refreshing": "Running verification in isolation…",
+      "refreshResult": {
+        "verified_fresh": "Verification passed. You can now retry creating the pull request.",
+        "fallback": "The checks passed, but could not verify a clean snapshot against a freshly fetched target branch.",
+        "failed": "Verification failed. Fix the issue and run verification again.",
+        "skipped": "Verification was skipped.",
+        "not_configured": "Automated checks are not configured for this project.",
+        "busy": "The task is active or verification is already running. Wait for it to finish, then try again.",
+        "error": "Could not refresh verification. Try again."
+      },
+      "retry": "Retry Create PR",
+      "notConfigured": "Automated checks are not configured. This pull request reflects human approval only."
+    },
     "labels": {
       "sourceBranch": "Source branch",
       "targetBranch": "Target branch",
@@ -178,7 +206,10 @@
     "skipped": "skipped",
     "alreadyExisted": "already existed",
     "noWorktree": "No worktree found for this task",
+    "automatedChecksNotConfigured": "Automated checks are not configured. These pull requests reflect human approval only.",
     "errors": {
+      "verificationMismatch": "Nothing was pushed: verification does not match this branch. Open the task’s Create PR dialog to refresh verification and retry.",
+      "verificationUnavailable": "Nothing was pushed: the target or task branch could not be verified. Open the task’s Create PR dialog to refresh verification and retry.",
       "taskNotFound": "Task not found",
       "specDirNotFound": "Task spec directory not found",
       "invalidTargetBranch": "Invalid target branch name",

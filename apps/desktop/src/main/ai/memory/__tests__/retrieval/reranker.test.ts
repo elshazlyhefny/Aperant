@@ -26,6 +26,24 @@ describe('cosineSimilarity', () => {
   });
 });
 
+describe('Reranker.needsRerankInputs', () => {
+  it.each([
+    ['none', 2, false],
+    ['none', 3, false],
+    ['none', 4, false],
+    ['cohere', 4, false],
+    ['ollama', 2, false],
+    ['ollama', 3, false],
+    ['ollama', 4, true],
+  ] as const)('for %s with %i candidates and topK 3 returns %s', (provider, count, expected) => {
+    expect(new Reranker(provider).needsRerankInputs(count, 3)).toBe(expected);
+  });
+
+  it('does not need inputs by default', () => {
+    expect(new Reranker().needsRerankInputs(10, 3)).toBe(false);
+  });
+});
+
 describe('Reranker (ollama cosine)', () => {
   const query = [1, 0, 0];
 
@@ -61,6 +79,53 @@ describe('Reranker (ollama cosine)', () => {
       { queryEmbedding: q },
     );
     expect(result.map((x) => x.memoryId)).toEqual(['a', 'c']);
+  });
+
+  it('preserves near-tie rankings for derived and dedicated query vectors under Float32 rounding', async () => {
+    const providerValue = (i: number) => Math.sin(i * 0.37) + 0.3 * Math.cos(i * 0.23);
+    const full = Array.from({ length: 1024 }, (_, i) => providerValue(i));
+    const derive = (embedding: number[]) => {
+      const prefix = embedding.slice(0, 256);
+      const norm = Math.hypot(...prefix);
+      return prefix.map((value) => value / norm);
+    };
+    const derived = derive(full);
+    // Model the dedicated cold embed(query, 256) path from a separate provider response.
+    const coldPrefix = Array.from({ length: 256 }, (_, i) => providerValue(i));
+    const coldNorm = Math.sqrt(coldPrefix.reduce((sum, value) => sum + value * value, 0));
+    const dedicated = coldPrefix.map((value) => value / coldNorm);
+
+    const candidates = Array.from({ length: 8 }, (_, j) => {
+      const embedding = full.map((_, i) => Math.sin(i * 0.11 * (j + 1)) + 0.25 * Math.cos(i * 0.13 * (j + 2)));
+      return cand(`other-${j}`, embedding);
+    });
+    const near = (noise: number) => full.map((value, i) => value + noise * Math.cos(i * 0.61));
+    candidates.push(cand('near-second', near(0.041)), cand('near-first', near(0.04)));
+
+    const roundTrip = (vector: number[]) => Array.from(new Float32Array(vector));
+    const cachedCandidates = candidates.map(({ memoryId, embedding }) =>
+      cand(memoryId, embedding && roundTrip(embedding)),
+    );
+    const reranker = new Reranker('ollama');
+    const rank = (queryEmbedding: number[], inputs: RerankerCandidate[]) =>
+      reranker.rerank('q', inputs, 5, { queryEmbedding });
+    const baseline = await rank(dedicated, candidates);
+    const ids = baseline.map(({ memoryId }) => memoryId);
+    expect(ids.slice(0, 2)).toEqual(['near-first', 'near-second']);
+    const gap = baseline[0].score - baseline[1].score;
+    expect(gap).toBeGreaterThan(0);
+    expect(gap).toBeLessThan(0.0001);
+
+    const variants = [
+      await rank(derived, candidates),
+      await rank(roundTrip(dedicated), cachedCandidates),
+      await rank(roundTrip(derived), cachedCandidates),
+      await rank(derive(roundTrip(full)), cachedCandidates),
+    ];
+    for (const result of variants) {
+      expect(result.map(({ memoryId }) => memoryId)).toEqual(ids);
+      result.forEach(({ score }, i) => expect(score).toBeCloseTo(baseline[i].score, 6));
+    }
   });
 
   it('passes through when the query embedding is missing', async () => {

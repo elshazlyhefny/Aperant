@@ -16,7 +16,7 @@ vi.mock('../../stores/task-store', () => ({
 }));
 
 import { WORKTREE_CREATE_PR_ERROR_CODES } from '../../../shared/types';
-import type { WorktreeCreatePRErrorCode } from '../../../shared/types';
+import type { Task, WorktreeCreatePRErrorCode } from '../../../shared/types';
 import { BulkPRDialog } from '../BulkPRDialog';
 import { getBulkPRErrorMessageKey } from '../bulk-pr-errors';
 
@@ -24,11 +24,11 @@ const SKIPPED: WorktreeCreatePRErrorCode[] = ['NO_WORKTREE', 'TASK_NOT_FOUND', '
 
 const createWorktreePR = vi.fn();
 
-const task = { id: 't1', specId: '001-x', projectId: 'p1', title: 'My task', metadata: {} } as never;
+const task = { id: 't1', specId: '001-x', projectId: 'p1', title: 'My task', metadata: {} } as Task;
 
-async function runDialog() {
-  const { rerender } = render(<BulkPRDialog open={false} tasks={[task]} onOpenChange={() => {}} />);
-  rerender(<BulkPRDialog open tasks={[task]} onOpenChange={() => {}} />);
+async function runDialog(tasks = [task]) {
+  const { rerender } = render(<BulkPRDialog open={false} tasks={tasks} onOpenChange={() => {}} />);
+  rerender(<BulkPRDialog open tasks={tasks} onOpenChange={() => {}} />);
   fireEvent.click(await screen.findByText('taskReview:bulkPR.createAll'));
   await screen.findByText('common:buttons.close');
 }
@@ -57,6 +57,41 @@ describe('BulkPRDialog error codes', () => {
       expect(screen.getByText('1 taskReview:bulkPR.failed')).toBeInTheDocument();
       expect(screen.queryByText('1 taskReview:bulkPR.skipped')).not.toBeInTheDocument();
     }
+  });
+
+  // zeenha fork: a verification refusal must not stop later tasks in a bulk run.
+  it('reports a verification refusal as a localized error and still creates the next PR', async () => {
+    const next = { ...task, id: 't2', title: 'Next task' };
+    createWorktreePR.mockResolvedValueOnce({
+      success: false,
+      error: 'server detail',
+      data: { success: false, errorCode: 'VERIFICATION_MISMATCH' },
+    }).mockResolvedValueOnce({
+      success: true,
+      data: { success: true, prUrl: 'https://example.com/pull/2' },
+    });
+
+    await runDialog([task, next]);
+
+    expect(screen.getByText('taskReview:bulkPR.errors.verificationMismatch')).toBeInTheDocument();
+    expect(screen.queryByText('server detail')).not.toBeInTheDocument();
+    expect(screen.getByText('1 taskReview:bulkPR.failed')).toBeInTheDocument();
+    expect(screen.getByText('1 taskReview:bulkPR.succeeded')).toBeInTheDocument();
+    expect(createWorktreePR).toHaveBeenNthCalledWith(2, next.id, { targetBranch: undefined, draft: false });
+  });
+
+  it('shows one no-checks notice for both success and failure results', async () => {
+    createWorktreePR.mockResolvedValueOnce({
+      success: false,
+      data: { success: false, errorCode: 'PUSH_FAILED', automatedChecksConfigured: false },
+    }).mockResolvedValueOnce({
+      success: true,
+      data: { success: true, automatedChecksConfigured: false },
+    });
+
+    await runDialog([task, { ...task, id: 't2' }]);
+
+    expect(screen.getAllByText('taskReview:bulkPR.automatedChecksNotConfigured')).toHaveLength(1);
   });
 
   it('treats the old "no worktree" text without a code as an error', async () => {

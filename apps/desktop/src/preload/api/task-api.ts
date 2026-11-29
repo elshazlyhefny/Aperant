@@ -16,6 +16,8 @@ import type {
   SupportedTerminal,
   WorktreeCreatePROptions,
   WorktreeCreatePRResult,
+  WorktreeRefreshVerificationOptions,
+  WorktreeRefreshVerificationResult,
   ImageAttachment
 } from '../../shared/types';
 import type { DeliveryReceipt } from '../../shared/types/delivery-receipt';
@@ -83,6 +85,7 @@ export interface TaskAPI {
   archiveTasks: (projectId: string, taskIds: string[], version?: string) => Promise<IPCResult<boolean>>;
   unarchiveTasks: (projectId: string, taskIds: string[]) => Promise<IPCResult<boolean>>;
   createWorktreePR: (taskId: string, options?: WorktreeCreatePROptions) => Promise<IPCResult<WorktreeCreatePRResult>>;
+  refreshWorktreeVerification: (taskId: string, options?: WorktreeRefreshVerificationOptions) => Promise<IPCResult<WorktreeRefreshVerificationResult>>;
   suggestWorktreePRTitle: (taskId: string, targetBranch?: string) => Promise<IPCResult<string | null>>;
 
   // Task Event Listeners
@@ -236,6 +239,9 @@ export const createTaskAPI = (): TaskAPI => ({
 
   createWorktreePR: (taskId: string, options?: WorktreeCreatePROptions): Promise<IPCResult<WorktreeCreatePRResult>> =>
     ipcRenderer.invoke(IPC_CHANNELS.TASK_WORKTREE_CREATE_PR, taskId, options),
+
+  refreshWorktreeVerification: (taskId: string, options?: WorktreeRefreshVerificationOptions): Promise<IPCResult<WorktreeRefreshVerificationResult>> =>
+    ipcRenderer.invoke(IPC_CHANNELS.TASK_WORKTREE_REFRESH_VERIFICATION, taskId, options),
 
   suggestWorktreePRTitle: (taskId: string, targetBranch?: string): Promise<IPCResult<string | null>> =>
     ipcRenderer.invoke(IPC_CHANNELS.TASK_WORKTREE_SUGGEST_PR_TITLE, taskId, targetBranch),

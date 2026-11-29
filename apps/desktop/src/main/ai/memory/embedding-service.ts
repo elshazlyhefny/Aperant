@@ -298,6 +298,16 @@ async function ollamaEmbedBatch(model: string, texts: string[], baseUrl = OLLAMA
 // MRL TRUNCATION
 // ============================================================
 
+// zeenha fork: keep this in sync with the computeEmbed() and computeEmbedBatch()
+// branches that use truncateToDim for 256-dim requests.
+const LOCAL_TRUNCATION_PROVIDERS: ReadonlySet<EmbeddingProvider> = new Set([
+  'voyage',
+  'ollama-8b',
+  'ollama-4b',
+  'ollama-0.6b',
+  'ollama-generic',
+]);
+
 /**
  * Truncate an embedding to a target dimension.
  * For Qwen3 MRL models, the first N dimensions preserve most of the information.
@@ -424,6 +434,23 @@ export class EmbeddingService {
 
   getFallbackReason(): EmbeddingFallbackReason | undefined {
     return this.fallbackReason;
+  }
+
+  /**
+   * zeenha fork: derive a reduced-dim query vector from an already-computed full vector,
+   * only for providers whose computeEmbed() itself derives that size by local MRL truncation.
+   * Returns null when the provider requests reduced dims natively (openai/azure/google),
+   * for the degraded 'none' provider, or when the input is unusable; callers must then use embed().
+   */
+  deriveQueryEmbedding(fullEmbedding: number[] | undefined, targetDims: 256): number[] | null {
+    if (
+      !LOCAL_TRUNCATION_PROVIDERS.has(this.provider) ||
+      !Array.isArray(fullEmbedding) ||
+      fullEmbedding.length < targetDims
+    ) {
+      return null;
+    }
+    return truncateToDim(fullEmbedding, targetDims);
   }
 
   /**
