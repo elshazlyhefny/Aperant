@@ -3,12 +3,16 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { embed, embedMany } from 'ai';
 import { getInMemoryClient } from '../db';
 import {
   EmbeddingService,
   buildContextualText,
   buildMemoryContextualText,
   type ASTChunk,
+  type EmbeddingConfig,
+  type EmbeddingFallbackReason,
+  type EmbeddingProvider,
 } from '../embedding-service';
 import type { Memory } from '../types';
 import type { Client } from '@libsql/client';
@@ -16,6 +20,8 @@ import type { Client } from '@libsql/client';
 // ============================================================
 // GLOBAL FETCH MOCK
 // ============================================================
+
+vi.mock('ai', () => ({ embed: vi.fn(), embedMany: vi.fn() }));
 
 const mockFetch = vi.fn();
 vi.stubGlobal('fetch', mockFetch);
@@ -527,5 +533,85 @@ describe('EmbeddingService.initialize idempotence', () => {
     await service.initialize();
     await service.initialize();
     expect(service.getProvider()).toBe('none');
+  });
+});
+
+// zeenha fork: verify the reported reason follows detection and preserves configuration failures.
+describe('EmbeddingService fallback reasons', () => {
+  let client: Client;
+
+  beforeEach(async () => {
+    mockFetch.mockReset();
+    client = await getInMemoryClient();
+  });
+
+  afterEach(() => {
+    client.close();
+  });
+
+  function mockOllama(modelNames?: string[]) {
+    if (modelNames === undefined) {
+      mockFetch.mockRejectedValue(new Error('Connection refused'));
+    } else {
+      mockFetch.mockResolvedValue({
+        ok: true,
+        json: async () => ({ models: modelNames.map((name) => ({ name })) }),
+      });
+    }
+  }
+
+  it.each<[EmbeddingConfig | undefined, string[] | undefined, EmbeddingProvider, EmbeddingFallbackReason | undefined]>([
+    [undefined, undefined, 'none', 'ollama_unreachable'],
+    [undefined, ['llama3:8b'], 'none', 'no_ollama_embedding_model'],
+    [undefined, ['qwen3-embedding:4b'], 'ollama-4b', undefined],
+    [{ provider: 'openai' }, undefined, 'none', 'hosted_key_missing'],
+    [{ provider: 'google' }, ['llama3:8b'], 'none', 'hosted_key_missing'],
+    [{ provider: 'azure_openai', azureApiKey: 'test-key' }, undefined, 'none', 'hosted_key_missing'],
+    [{ provider: 'voyage', ollamaModel: 'missing-embed' }, ['qwen3-embedding:4b'], 'ollama-4b', 'hosted_key_missing'],
+    [{ provider: 'ollama', ollamaModel: 'missing-embed' }, ['llama3:8b'], 'none', 'configured_ollama_model_missing'],
+    [{ provider: 'ollama', ollamaModel: 'missing-embed' }, ['qwen3-embedding:4b'], 'ollama-4b', 'configured_ollama_model_missing'],
+    [{ provider: 'ollama', ollamaModel: 'nomic-embed-text' }, ['nomic-embed-text:latest'], 'ollama-generic', undefined],
+  ])('detects %j with Ollama models %j as %s (reason: %s)', async (config, modelNames, provider, reason) => {
+    mockOllama(modelNames);
+    const service = new EmbeddingService(client, config);
+    await service.initialize();
+
+    expect(service.getProvider()).toBe(provider);
+    expect(service.getFallbackReason()).toBe(reason);
+  });
+
+  it.each([
+    { modelNames: ['qwen3-embedding:4b'], provider: 'ollama-4b' },
+    { modelNames: undefined, provider: 'none' },
+  ])('reports legacy_openrouter with $provider and only probes Ollama', async ({ modelNames, provider }) => {
+    mockOllama(modelNames);
+    const ollamaBaseUrl = 'http://ollama.example.test:11434';
+    const readHostedKey = vi.fn(() => 'unused-test-key');
+    const service = new EmbeddingService(client, {
+      provider: 'openrouter',
+      ollamaBaseUrl,
+      ollamaModel: 'missing-embed',
+      get openaiApiKey() {
+        return readHostedKey();
+      },
+    });
+    await service.initialize();
+
+    expect(service.getProvider()).toBe(provider);
+    expect(service.getFallbackReason()).toBe('legacy_openrouter');
+    expect(mockFetch.mock.calls.map(([url]) => url)).toEqual([`${ollamaBaseUrl}/api/tags`]);
+    expect(readHostedKey).not.toHaveBeenCalled();
+    expect(embed).not.toHaveBeenCalled();
+    expect(embedMany).not.toHaveBeenCalled();
+  });
+
+  it('uses configured OpenAI without a fallback reason or an Ollama probe', async () => {
+    mockOllama();
+    const service = new EmbeddingService(client, { provider: 'openai', openaiApiKey: 'test-key' });
+    await service.initialize();
+
+    expect(service.getProvider()).toBe('openai');
+    expect(service.getFallbackReason()).toBeUndefined();
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 });
