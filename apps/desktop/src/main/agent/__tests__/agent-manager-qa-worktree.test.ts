@@ -10,6 +10,14 @@ vi.mock('electron', () => ({
   BrowserWindow: vi.fn(),
 }));
 
+// Resolve git by name. The first real getToolPath('git') runs CLI tool
+// detection, which spawns `git --version` and `npm config get prefix` and took
+// over 5s on a loaded machine. Git itself still runs; only the lookup is stubbed.
+vi.mock('../../cli-tool-manager', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../cli-tool-manager')>()),
+  getToolPath: (tool: string) => tool,
+}));
+
 import { projectStore } from '../../project-store';
 import { AgentManager } from '../agent-manager';
 import { getTaskWorktreePath } from '../../worktree-paths';

@@ -23,6 +23,16 @@ vi.mock('electron', () => ({
   }
 }));
 
+// Resolve git by name. Real detection runs `git --version` and
+// `npm config get prefix` as child processes, and vi.resetModules() below drops
+// its cache, so every test paid about 1s for it. Under a loaded full-suite run
+// that pushed single tests past the 5s timeout. These tests cover the store,
+// not tool detection.
+vi.mock('../cli-tool-manager', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../cli-tool-manager')>()),
+  getToolPath: (tool: string) => tool,
+}));
+
 // Setup test directories with unique secure temp dir
 function setupTestDirs(): void {
   // Create a unique, secure temporary directory
