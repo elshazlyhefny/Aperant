@@ -2,7 +2,8 @@
  * Mock implementation for task operations
  */
 
-import type { TaskRecoveryOptions } from '../../../shared/types';
+import type { IPCResult, TaskRecoveryOptions } from '../../../shared/types';
+import type { TaskVerificationEvidenceView } from '../../../shared/types/verification-evidence';
 import { mockTasks } from './mock-data';
 
 export const taskMock = {
@@ -106,6 +107,15 @@ export const taskMock = {
     data: []
   }),
 
+  // zeenha fork: browser previews have no persisted QA evidence.
+  getTaskVerificationEvidence: async (
+    _projectId: string,
+    _specId: string
+  ): Promise<IPCResult<TaskVerificationEvidenceView>> => ({
+    success: true,
+    data: { state: 'unavailable', reason: 'missing' }
+  }),
+
   getTaskRunMetrics: async () => ({
     success: true,
     data: null
@@ -129,6 +139,11 @@ export const taskMock = {
   getTaskQueueState: async () => ({
     success: true,
     data: { projectId: '', maxParallelTasks: 0, inProgressCount: 0, queuedTaskIds: [], skippedTaskIds: [] }
+  }),
+  // zeenha fork: browser mode cannot inspect a queue owner.
+  getTaskQueueDiagnostics: async (projectId: string) => ({
+    success: true,
+    data: { state: 'owner_unavailable' as const, projectId, detail: 'no_daemon' as const }
   }),
   onTaskQueueStateChange: () => () => {},
   daemonStopTask: async () => ({ success: false, error: 'Not available in browser mode' }),

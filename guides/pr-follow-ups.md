@@ -46,25 +46,33 @@ If a pull request has more than 50 items in a group, only the first 50 show. Fix
 3. Tick the items you want fixed. Nothing is pre-selected.
 4. Click **Send selected to agent**.
 
-The panel then shows: "Follow-up started. The agent will push to the pull request only after QA approves."
+If the run starts, the panel shows: "Follow-up started. The agent will push to the pull request only after QA approves."
 
 What Aperant does next:
 
-1. The main process loads the feedback from GitHub again. It builds the request itself from the IDs of the items you ticked. The text you saw in the panel is not what is sent.
+1. The main process loads the feedback again from the forge that hosts the pull request. It compares the current head commit with the loaded revision that the panel labels `"Feedback for revision <sha>"`. The label shows the first seven characters, but the check compares the loaded and current revisions exactly, ignoring case. A matching shorter prefix is not enough. It builds the request itself from the IDs of the items you ticked. The text you saw in the panel is not what is sent.
 2. It writes `PR_FOLLOWUP.json` and `QA_FIX_REQUEST.md` into the spec directory of the task's worktree.
 3. It starts the QA process in the same worktree (`agentManager.startQAProcess`).
 4. The agent fixes the items. Its instructions tell it not to push.
 5. QA reviews the changes.
 6. Only after a fresh QA approval does Aperant push to the same branch.
 
+If the head changes or cannot be verified, Aperant cancels the send before it writes anything or starts the agent. See [When the pull request changes](#when-the-pull-request-changes). Your selection is tied to the loaded revision. When **Refresh** loads a new head commit, the panel resets your selection.
+
 ### When Aperant pushes
 
 Aperant pushes only if all of these hold:
 
 - QA exited cleanly and wrote a fresh approved sign-off. An approval left over from before the follow-up does not count.
-- The worktree is on `auto-claude/<specId>` and descends from the commit the follow-up started at.
+- The worktree is on `auto-claude/<specId>`. The reviewed revision is the one you saw when you clicked **Send selected to agent**. It is recorded in `PR_FOLLOWUP.json` and resolves to a commit in the worktree. Local history fast-forwards from that commit.
 - There are no uncommitted changes. Aperant's own `.auto-claude` files are excepted.
 - The pull request is still open and its head branch is that same `auto-claude/<specId>` branch.
+- Aperant can verify that the pull request head is still the reviewed revision.
+- The worktree's `origin` push URL matches the one recorded at launch.
+- The remote branch `auto-claude/<specId>` is still at the reviewed revision.
+- The push is a fast-forward with an exact lease on the reviewed revision. Git refuses the push if the remote branch moves after these checks.
+
+If there are no new commits, Aperant reports `no_changes` only after the revision checks pass.
 
 ### Outcomes
 
@@ -74,8 +82,43 @@ When the run ends you see a status line starting with `[PR follow-up]` in the ta
 |---------|-------------|---------------|------------|
 | `pushed` | `[PR follow-up] Pushed to the pull request branch (abc1234).` | The checks passed and the new commits are on the pull request branch. | Review the pushed changes on GitHub. |
 | `no_changes` | `[PR follow-up] Not pushed (no_changes): QA approved, but the agent made no new commits. Nothing was pushed.` | QA approved, but the agent changed nothing. | Read the items again. Fix by hand, or send them again. |
-| `failed` | `[PR follow-up] Not pushed (failed): <reason>` | A condition was not met. The reason names it, for example QA did not finish cleanly, QA did not approve, the worktree has uncommitted changes, the branch no longer descends from the start commit, or the pull request is no longer open. | Fix the cause named in the reason. For uncommitted changes, commit or discard them, then use **Create PR** to push. |
+| `failed` | `[PR follow-up] Not pushed (failed): <reason>` | QA did not finish cleanly or did not approve, the worktree is not on `auto-claude/<specId>`, the worktree has uncommitted changes or could not be inspected, or the pull request is no longer open or its branch changed. | Fix the cause named in the reason. For uncommitted changes, commit or discard them, then use **Create PR** to push. |
+| `stale` | `[PR follow-up] Not pushed (stale): <reason> Your local commits are kept in the worktree. Refresh the PR feedback, review the new revision, then send feedback again or push by hand. Nothing was pushed.` | The pull request's head commit, the commit at the tip of the remote branch, or the push destination changed or could not be verified. Local revision checks can also lead to this outcome. Nothing is published. Your local work stays in the worktree, and Aperant does not rewrite local history. | Click **Refresh**. Compare your local commits in the worktree with the updated pull request, including anyone else's new commits. Then send feedback again, push by hand, or discard your local commits. |
 | `push_failed` | `[PR follow-up] Not pushed (push_failed): <git error>` | The git push itself failed. | Read the error. Check your network and your push access to the repository, then push the branch by hand. |
+
+The log gives one of these reasons for `stale`:
+
+- "The reviewed revision could not be verified in the worktree."
+- "Local history does not fast-forward from the reviewed revision."
+- "Could not verify the pull request's current revision."
+- `"The pull request revision changed from <old> to <new>."`
+- "The push destination of the worktree changed (or was not recorded)."
+- "The branch on the remote is no longer at the reviewed revision."
+- "The branch no longer allows a fast-forward push from the reviewed revision."
+
+If the remote branch moves after verification, the lease catches it. Aperant reports a lease or non-fast-forward rejection as `stale`, not `push_failed`.
+
+When the latest `[PR follow-up]` line reports `stale`, the panel adds: "Not pushed because the pull request changed during QA. Your local commits are kept in the worktree. Refresh, review the new revision, then send feedback again or push by hand."
+
+### When the pull request changes
+
+**Before you send.** If the pull request head moves after you load the panel, or Aperant cannot verify the revision, the send is cancelled. This also happens if Aperant cannot read the worktree's `origin` push URL. Nothing is written or started. The panel clears your selection, disables the checkboxes and **Send selected to agent**, and shows one of these messages with a **Refresh** button:
+
+- `head_changed`: "The pull request changed since you loaded this feedback. Your selection was cleared and nothing was started. Refresh and select again."
+- `head_unverified`: "The pull request revision could not be verified. Your selection was cleared and nothing was started. Refresh and try again."
+
+There is nothing to recover. Click **Refresh**, check the new revision label, and tick the items again.
+
+**After QA.** A `stale` outcome means nothing was pushed. The agent may already have made commits in the worktree. Inspect them before deciding what to do.
+
+**Example: a teammate pushes while QA runs.** Alice loads feedback for revision `abc1234`, ticks two review comments, and clicks **Send selected to agent**. While QA runs, her teammate Bob pushes `def5678` to the same pull request branch. QA approves. Aperant sees that the pull request head is now `def5678` and does not push. The log shows:
+
+`[PR follow-up] Not pushed (stale): The pull request revision changed from abc1234 to def5678. Your local commits are kept in the worktree. Refresh the PR feedback, review the new revision, then send feedback again or push by hand. Nothing was pushed.`
+
+Alice's commits stay in the worktree. She clicks **Refresh**, reads Bob's commit, and compares it with her local commits. Then she decides whether to send feedback again on the new revision, push by hand, or discard her commits.
+
+- If Bob pushes after the pull request head check but before Aperant pushes, the remote branch check or the lease catches it. The result is also `stale`.
+- If Bob pushes after Alice loads the panel but before she clicks **Send selected to agent**, Aperant refuses the send (`head_changed`). The panel clears her selection and nothing starts.
 
 ## Why is the panel disabled?
 
@@ -92,6 +135,7 @@ The panel can show the feedback but keep **Send selected to agent** disabled. It
 | `no_gitlab_config` | "GitLab is not configured for this project." | The project has no GitLab token or project set, or the merge request is not on the configured GitLab project. | Configure GitLab for the project, then click **Refresh**. |
 | `no_bitbucket_config` | "Bitbucket is not configured for this project." | `BITBUCKET_ENABLED`, `BITBUCKET_USERNAME`, `BITBUCKET_TOKEN` or `BITBUCKET_REPOSITORY` is missing in the project `.env`, or the pull request is not on the configured repository. | See [Bitbucket Cloud](#bitbucket-cloud). |
 | `no_azuredevops_config` | "Azure DevOps is not configured for this project." | The project has no Azure DevOps organization, project, repository or token set, or the pull request is not on the configured repository. | See [Azure DevOps](#azure-devops). |
+| `head_unverified` | "The pull request revision could not be verified, so the follow-up was not started. Refresh and try again. Nothing was started." | The forge returned no verifiable head commit for the pull request. | Click **Refresh**. |
 
 ### A missing worktree
 
@@ -150,7 +194,7 @@ The panel shows forge text as plain text.
 
 - Opening the panel and clicking **Refresh** only read from GitHub.
 - One click on **Send selected to agent**, with at least one item ticked, starts one run.
-- If a precondition fails, nothing is written. The message ends with "Nothing was started."
+- If a precondition fails, nothing is written. The message ends with "Nothing was started." For a changed or unverifiable revision, the panel shows its own message instead (see [When the pull request changes](#when-the-pull-request-changes)).
 - If starting fails after files were written, Aperant removes `PR_FOLLOWUP.json` and `QA_FIX_REQUEST.md` again.
 
 ## Not covered

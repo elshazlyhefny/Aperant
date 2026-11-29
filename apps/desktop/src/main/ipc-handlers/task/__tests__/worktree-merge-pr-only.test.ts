@@ -24,6 +24,15 @@ vi.mock('electron', () => ({
   app: { getPath: () => os.tmpdir(), isPackaged: false, on: vi.fn() },
 }));
 
+// Resolve git by name. Real detection spawns `git --version` and
+// `npm config get prefix` on first use, which made the past-the-guard test
+// take about 1s and time out under a loaded full-suite run.
+vi.mock('../../../cli-tool-manager', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../cli-tool-manager')>()),
+  getToolPath: (tool: string) => tool,
+  getToolPathAsync: async (tool: string) => tool,
+}));
+
 const ref = vi.hoisted(() => ({ settings: {} as Record<string, unknown>, path: '' }));
 vi.mock('../shared', () => ({
   findTaskAndProject: () => ({

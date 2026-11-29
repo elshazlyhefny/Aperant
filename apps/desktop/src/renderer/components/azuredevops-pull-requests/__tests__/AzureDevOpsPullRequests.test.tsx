@@ -46,7 +46,10 @@ async function selectPR() {
   fireEvent.click(await screen.findByText(/#7 Add thing/));
 }
 
-describe('AzureDevOpsPullRequests', () => {
+// zeenha fork: each test renders the full PR list and detail tree in jsdom. Alone
+// the first test takes ~0.6s, but on a loaded full-suite run it went past the
+// default 5s timeout. Same allowance as kanban-search.test.tsx.
+describe('AzureDevOpsPullRequests', { timeout: 20000 }, () => {
   beforeEach(() => {
     vi.clearAllMocks();
     api.getAzureDevOpsPRReview.mockResolvedValue(null);

@@ -21,6 +21,7 @@ import { openLocalMemoryClient } from '../ai/memory/db';
 import { createMemoryService } from '../ai/memory/create-memory-service';
 import type { MainMemoryHandler } from '../ai/memory/ipc/main-memory-handler';
 import { startWorkerMemory } from '../ai/memory/ipc/start-worker-memory';
+import type { MemoryRetrievalDiagnostics } from '../ai/memory/retrieval-mode';
 import type { MemoryService } from '../ai/memory/types';
 import type { HeadlessConfig } from './config';
 import { AUTO_BUILD_PATH, resolveDeliveryReceiptRoot } from './shared';
@@ -48,15 +49,33 @@ export function resolveHeadlessMemoryProject(projectPath: string): { id: string;
 // One service per database file for the life of the process (the daemon runs many tasks).
 const services = new Map<string, Promise<MemoryService>>();
 const clients = new Map<string, Client>();
+const diagnostics = new Map<string, MemoryRetrievalDiagnostics>();
+const logged = new Set<string>();
 
-function getHeadlessMemoryService(dbPath: string): Promise<MemoryService> {
+/** zeenha fork: read the detected mode without opening the database or probing Ollama. */
+export function getHeadlessMemoryDiagnostics(dbPath: string): MemoryRetrievalDiagnostics {
+  return diagnostics.get(dbPath) ?? { mode: 'not_detected' };
+}
+
+function getHeadlessMemoryService(dbPath: string, log?: (message: string) => void): Promise<MemoryService> {
   let service = services.get(dbPath);
   if (!service) {
     service = (async () => {
       mkdirSync(path.dirname(dbPath), { recursive: true });
       const db = await openLocalMemoryClient(dbPath);
       clients.set(dbPath, db);
-      return (await createMemoryService(db, undefined)).service;
+      const created = await createMemoryService(db, undefined);
+      diagnostics.set(dbPath, created.retrieval);
+      if (log && !logged.has(dbPath)) {
+        logged.add(dbPath);
+        const { mode, reason } = created.retrieval;
+        try {
+          log(`memory: retrieval mode ${mode}${reason ? ` (reason: ${reason})` : ''}`);
+        } catch {
+          // A failed log write must not stop memory from initializing.
+        }
+      }
+      return created.service;
     })();
     // A failed open is retried by the next run instead of being cached.
     service.catch(() => services.delete(dbPath));
@@ -75,6 +94,8 @@ export async function closeHeadlessMemoryDatabases(): Promise<void> {
   for (const client of clients.values()) client.close();
   clients.clear();
   services.clear();
+  diagnostics.clear();
+  logged.clear();
 }
 
 export interface HeadlessMemory {
@@ -99,7 +120,7 @@ export function createHeadlessMemory(options: {
         const project = resolveHeadlessMemoryProject(options.projectPath);
         const started = startWorkerMemory(config, {
           project,
-          getService: () => getHeadlessMemoryService(project.dbPath),
+          getService: () => getHeadlessMemoryService(project.dbPath, options.log),
           log: options.log,
         });
         handler = started.handler;

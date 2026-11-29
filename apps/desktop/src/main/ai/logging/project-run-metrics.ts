@@ -21,16 +21,21 @@ import type {
   ProjectRunMetricsTrendPoint,
   SessionMetricsEntry,
 } from '../../../shared/types/run-metrics';
+import { budgetTokens } from '../../../shared/utils/token-budget';
 import {
-  deriveDeliveryTiming,
   type DeliveryTimingState,
+  DELIVERY_TIMING_FILE,
+  type DerivedDeliveryTiming,
+  deriveDeliveryTimingState,
+  parseTimingState,
   percentileNearestRank,
   readDeliveryTimingState,
 } from './delivery-timing';
+import type { CachedRead, MetricsInputCache } from './metrics-input-cache';
 import { emptyTokens, num, RUN_METRICS_FILE } from './run-metrics';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const FAILED_LIST_CAP = 50;
+const ERROR_TASK_LIST_CAP = 50;
 const DEFAULT_CONCURRENCY = 8;
 
 export type RunMetricsState =
@@ -47,6 +52,10 @@ export async function readRunMetricsState(specDir: string): Promise<RunMetricsSt
     if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { state: 'missing' };
     return { state: 'corrupt' };
   }
+  return parseRunMetricsState(raw);
+}
+
+export function parseRunMetricsState(raw: string): RunMetricsState {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -72,41 +81,75 @@ export interface ProjectTaskRef {
 
 export interface ProjectRunMetricInput extends ProjectTaskRef {
   metrics: RunMetricsState;
+  /** Raw timeline, for hand-built inputs. The loader passes `delivery` instead. */
   timing?: DeliveryTimingState;
+  /** Timeline already derived by the loader; takes precedence over `timing`. */
+  delivery?: DerivedDeliveryTiming;
 }
 
 const tick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
-/** Reads every task's metrics, `concurrency` at a time, yielding between batches. */
+const fromCache = <T>(read: CachedRead<T>): T | { state: 'missing' } | { state: 'corrupt' } =>
+  read.kind === 'value' ? read.value : { state: read.kind === 'missing' ? 'missing' : 'corrupt' };
+
+const parseDerivedTiming = (raw: string): DerivedDeliveryTiming => deriveDeliveryTimingState(parseTimingState(raw));
+
+/**
+ * Reads every task's metrics, `concurrency` at a time, yielding between batches.
+ * zeenha fork: with a `cache`, unchanged files are only stat-ed, and their parsed
+ * usage and derived timing are reused. Task status and titles always come from
+ * `tasks`, so the aggregate stays fresh.
+ */
 export async function loadProjectRunMetricInputs(
   tasks: ProjectTaskRef[],
   specsDir: string,
-  { concurrency = DEFAULT_CONCURRENCY }: { concurrency?: number } = {}
+  { concurrency = DEFAULT_CONCURRENCY, cache }: { concurrency?: number; cache?: MetricsInputCache } = {}
 ): Promise<ProjectRunMetricInput[]> {
   const size = Math.max(1, Math.floor(concurrency) || DEFAULT_CONCURRENCY);
+  const scope = cache?.project(specsDir);
+  const kept = new Set<string>();
   const inputs: ProjectRunMetricInput[] = [];
   for (let i = 0; i < tasks.length; i += size) {
     const batch = tasks.slice(i, i + size);
     const results = await Promise.all(
-      batch.map(async (task) => {
+      batch.map(async (task): Promise<ProjectRunMetricInput> => {
+        const specDir = join(specsDir, task.specId);
         let metrics: RunMetricsState;
+        let delivery: DerivedDeliveryTiming;
+        if (scope) {
+          const metricsPath = join(specDir, RUN_METRICS_FILE);
+          const timingPath = join(specDir, DELIVERY_TIMING_FILE);
+          kept.add(metricsPath);
+          kept.add(timingPath);
+          try {
+            metrics = fromCache(await scope.read(metricsPath, parseRunMetricsState));
+          } catch {
+            metrics = { state: 'corrupt' };
+          }
+          try {
+            delivery = fromCache(await scope.read(timingPath, parseDerivedTiming));
+          } catch {
+            delivery = { state: 'corrupt' };
+          }
+          return { ...task, metrics, delivery };
+        }
         try {
-          metrics = await readRunMetricsState(join(specsDir, task.specId));
+          metrics = await readRunMetricsState(specDir);
         } catch {
           metrics = { state: 'corrupt' };
         }
-        let timing: DeliveryTimingState;
         try {
-          timing = await readDeliveryTimingState(join(specsDir, task.specId));
+          delivery = deriveDeliveryTimingState(await readDeliveryTimingState(specDir));
         } catch {
-          timing = { state: 'corrupt' };
+          delivery = { state: 'corrupt' };
         }
-        return { ...task, metrics, timing };
+        return { ...task, metrics, delivery };
       })
     );
     inputs.push(...results);
     await tick();
   }
+  scope?.retainOnly(kept);
   return inputs;
 }
 
@@ -188,7 +231,10 @@ function summarizeDeliveryTiming(
   };
 }
 
-/** Pure aggregate. Total tokens = input + output; cacheRead is already inside input. */
+/**
+ * Pure aggregate. Recorded tokens = input + output (cacheRead is already inside input);
+ * budget tokens = budgetTokens() per task, then summed (matches the Usage tab).
+ */
 export function buildProjectRunMetrics(
   inputs: ProjectRunMetricInput[],
   { periodDays, now = new Date() }: { periodDays: number | null; now?: Date }
@@ -200,7 +246,7 @@ export function buildProjectRunMetrics(
   const phaseTasks = new Map<string, Set<string>>();
   const modelTasks = new Map<string, Set<string>>();
   const trend = new Map<string, { completedTasks: number; totalTokens: number }>();
-  const failed: Array<{ specId: string; title?: string }> = [];
+  const errorTaskList: Array<{ specId: string; title?: string }> = [];
 
   const timingSamples: DeliveryTimingSample[] = [];
   const unknownTiming: ProjectDeliveryTiming['unknown'] = { missing: 0, corrupt: 0, incomplete: 0 };
@@ -212,8 +258,8 @@ export function buildProjectRunMetrics(
     included: 0,
     excluded: { missing: 0, corrupt: 0 },
     completedTasks: 0,
-    failedBeforeWork: { count: 0 },
-    totals: { sessions: 0, durationMs: 0, tokens: emptyTokens(), totalTokens: 0 },
+    errorTasks: { count: 0 },
+    totals: { sessions: 0, durationMs: 0, tokens: emptyTokens(), totalTokens: 0, budgetTokens: 0 },
     perCompletedTask: null,
     qa: { tasksWithQa: 0, totalIterations: 0, averageIterations: null },
     byPhase: [],
@@ -222,6 +268,7 @@ export function buildProjectRunMetrics(
   };
 
   let completedTokens = 0;
+  let completedBudget = 0;
   let completedDuration = 0;
 
   for (const input of inputs) {
@@ -231,8 +278,7 @@ export function buildProjectRunMetrics(
     const taskTime = newest > 0 ? newest : toMs(input.updatedAt);
 
     // A known review-ready date takes precedence over the legacy taskTime cutoff.
-    const timing = input.timing ?? { state: 'missing' };
-    const delivery = timing.state === 'ok' ? deriveDeliveryTiming(timing.events) : timing;
+    const delivery = input.delivery ?? deriveDeliveryTimingState(input.timing ?? { state: 'missing' });
     if (delivery.state === 'complete') {
       if (Date.parse(delivery.reviewReadyAt) >= cutoff) timingSamples.push(delivery);
     } else if (
@@ -245,23 +291,19 @@ export function buildProjectRunMetrics(
 
     if (taskTime < cutoff) continue;
 
-    // "Failed before any work" counts every error task in the period, even with recorded sessions.
-    // Those sessions' tokens count toward totals, not per-completed-task averages.
-    const failedTask = status === 'error';
-    if (metrics.state === 'missing' && (failedTask || isNeverStarted(status))) {
-      // Expected to have no metrics: not an exclusion.
-      if (failedTask) {
-        result.taskCount += 1;
-        result.failedBeforeWork.count += 1;
-        if (failed.length < FAILED_LIST_CAP) failed.push({ specId: input.specId, title: input.title });
-      }
-      continue;
-    }
+    if (metrics.state === 'missing' && isNeverStarted(status)) continue;
 
     result.taskCount += 1;
-    if (failedTask) {
-      result.failedBeforeWork.count += 1;
-      if (failed.length < FAILED_LIST_CAP) failed.push({ specId: input.specId, title: input.title });
+    // Count tasks currently in error status, with or without sessions. Their sessions
+    // contribute to both totals and phase/model tables, but not to completed-task averages or the trend.
+    const isErrorTask = status === 'error';
+    if (isErrorTask) {
+      result.errorTasks.count += 1;
+      if (errorTaskList.length < ERROR_TASK_LIST_CAP) {
+        errorTaskList.push({ specId: input.specId, title: input.title });
+      }
+      // Missing metrics on an error task are not an exclusion.
+      if (metrics.state === 'missing') continue;
     }
 
     if (metrics.state !== 'ok') {
@@ -270,26 +312,34 @@ export function buildProjectRunMetrics(
     }
 
     result.included += 1;
+    const taskRaw = emptyTokens();
     let taskTokens = 0;
     let taskDuration = 0;
     let qaSessions = 0;
     for (const entry of sessions) {
       const input_ = num(entry.tokens?.input);
       const output = num(entry.tokens?.output);
+      const cacheRead = num(entry.tokens?.cacheRead);
       const duration = num(entry.durationMs);
       result.totals.sessions += 1;
       result.totals.durationMs += duration;
       result.totals.tokens.input += input_;
       result.totals.tokens.output += output;
-      result.totals.tokens.cacheRead += num(entry.tokens?.cacheRead);
+      result.totals.tokens.cacheRead += cacheRead;
       result.totals.tokens.cacheCreation += num(entry.tokens?.cacheCreation);
       result.totals.totalTokens += input_ + output;
+      taskRaw.input += input_;
+      taskRaw.output += output;
+      taskRaw.cacheRead += cacheRead;
       taskTokens += input_ + output;
       taskDuration += duration;
       if (entry.agentType === 'qa_reviewer') qaSessions += 1;
       addToGroup(phases, phaseTasks, keyOf(entry.phase), input.specId, entry);
       addToGroup(models, modelTasks, keyOf(entry.model), input.specId, entry);
     }
+
+    const taskBudget = budgetTokens(taskRaw);
+    result.totals.budgetTokens += taskBudget;
 
     if (qaSessions > 0) {
       result.qa.tasksWithQa += 1;
@@ -299,6 +349,7 @@ export function buildProjectRunMetrics(
     if (isCompleted(status)) {
       result.completedTasks += 1;
       completedTokens += taskTokens;
+      completedBudget += taskBudget;
       completedDuration += taskDuration;
       const date = new Date(taskTime).toISOString().slice(0, 10);
       const point = trend.get(date) ?? { completedTasks: 0, totalTokens: 0 };
@@ -311,13 +362,14 @@ export function buildProjectRunMetrics(
   if (result.completedTasks > 0) {
     result.perCompletedTask = {
       totalTokens: completedTokens / result.completedTasks,
+      budgetTokens: completedBudget / result.completedTasks,
       durationMs: completedDuration / result.completedTasks,
     };
   }
   if (result.qa.tasksWithQa > 0) {
     result.qa.averageIterations = result.qa.totalIterations / result.qa.tasksWithQa;
   }
-  if (result.failedBeforeWork.count > 0) result.failedBeforeWork.tasks = failed;
+  if (result.errorTasks.count > 0) result.errorTasks.tasks = errorTaskList;
 
   result.byPhase = [...phases.values()].sort(byTotalTokens);
   result.byModel = [...models.values()].sort(byTotalTokens);

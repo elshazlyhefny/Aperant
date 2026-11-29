@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import type { DeliveryTimingEvent, SessionMetricsEntry } from '../../../../shared/types/run-metrics';
+import { budgetTokens } from '../../../../shared/utils/token-budget';
 import { DELIVERY_TIMING_FILE } from '../delivery-timing';
 import {
   buildProjectRunMetrics,
@@ -16,7 +17,7 @@ import {
   readRunMetricsState,
   type ProjectTaskRef,
 } from '../project-run-metrics';
-import { RUN_METRICS_FILE } from '../run-metrics';
+import { aggregateRunMetrics, RUN_METRICS_FILE } from '../run-metrics';
 
 const NOW = new Date('2026-06-30T12:00:00.000Z');
 const DAY = 24 * 60 * 60 * 1000;
@@ -116,8 +117,12 @@ describe('buildProjectRunMetrics', () => {
     expect(m.totals.tokens.input).toBe(600);
     expect(m.totals.tokens.cacheRead).toBe(240);
     expect(m.totals.totalTokens).toBe(660);
-    expect(m.perCompletedTask?.totalTokens).toBe((220 + 330) / 2);
-    expect(m.perCompletedTask?.durationMs).toBe((4000 + 1000) / 2);
+    expect(m.totals.budgetTokens).toBe(76 + 330 + 38);
+    expect(m.perCompletedTask).toEqual({
+      totalTokens: (220 + 330) / 2,
+      budgetTokens: (76 + 330) / 2,
+      durationMs: (4000 + 1000) / 2,
+    });
   });
 
   it('applies the period cutoff, and all time keeps everything', async () => {
@@ -153,11 +158,11 @@ describe('buildProjectRunMetrics', () => {
     expect(m.qa).toEqual({ tasksWithQa: 2, totalIterations: 3, averageIterations: 1.5 });
   });
 
-  it('counts failed-before-work tasks with or without metrics, not as excluded', async () => {
+  it('counts tasks in error status with or without metrics, not as excluded', async () => {
     writeMetrics('f1', [session()]);
     const m = await build([task('f1', 'error'), task('f2', 'error'), task('q', 'queue'), task('b', 'backlog')]);
-    expect(m.failedBeforeWork.count).toBe(2);
-    expect(m.failedBeforeWork.tasks?.map((t) => t.specId)).toEqual(['f1', 'f2']);
+    expect(m.errorTasks.count).toBe(2);
+    expect(m.errorTasks.tasks?.map((t) => t.specId)).toEqual(['f1', 'f2']);
     expect(m.excluded).toEqual({ missing: 0, corrupt: 0 });
     expect(m.included).toBe(1);
     expect(m.taskCount).toBe(2);
@@ -188,6 +193,7 @@ describe('buildProjectRunMetrics', () => {
     const m = await build([task('a', 'done')]);
     expect(m.totals.sessions).toBe(2);
     expect(m.totals.totalTokens).toBe(110);
+    expect(m.totals.budgetTokens).toBe(38);
   });
 
   it('reports null averages with no completed tasks', async () => {
@@ -196,7 +202,7 @@ describe('buildProjectRunMetrics', () => {
     expect(m.perCompletedTask).toBeNull();
     expect(m.qa.averageIterations).toBeNull();
     expect(m.trend).toEqual([]);
-    expect(m.failedBeforeWork).toEqual({ count: 0 });
+    expect(m.errorTasks).toEqual({ count: 0 });
   });
 
   it('buckets the trend by UTC day of the newest session, ascending', async () => {
@@ -207,6 +213,157 @@ describe('buildProjectRunMetrics', () => {
     expect(m.trend.map((p) => p.date)).toEqual(['2026-06-25', '2026-06-26']);
     expect(m.trend[0]).toMatchObject({ completedTasks: 2, totalTokens: 220, tokensPerCompletedTask: 110 });
     expect(m.trend[1]).toMatchObject({ completedTasks: 1, totalTokens: 220 });
+  });
+});
+
+describe('project token reconciliation', () => {
+  const legacyPlanning = session({
+    agentType: 'planner',
+    phase: 'planning',
+    durationMs: 60_000,
+    tokens: { input: 20_000, output: 2_000 } as SessionMetricsEntry['tokens'],
+  });
+  const failedPlanning = session({
+    agentType: 'planner',
+    phase: 'planning',
+    startedAt: daysAgo(10),
+    durationMs: 60_000,
+    outcome: 'error',
+    tokens: { input: 15_000, output: 1_000, cacheRead: 12_000, cacheCreation: 0 },
+  });
+  const failedTask = task('C', 'error');
+  const errorWithoutMetrics = task('D', 'error', daysAgo(3));
+  const workedExample = [
+    {
+      ref: task('A', 'done'),
+      sessions: [
+        session({
+          agentType: 'planner',
+          phase: 'planning',
+          durationMs: 120_000,
+          tokens: { input: 40_000, output: 5_000, cacheRead: 30_000, cacheCreation: 0 },
+        }),
+        session({
+          durationMs: 600_000,
+          tokens: { input: 120_000, output: 20_000, cacheRead: 100_000, cacheCreation: 0 },
+        }),
+        session({
+          agentType: 'qa_reviewer',
+          phase: 'qa',
+          durationMs: 180_000,
+          tokens: { input: 30_000, output: 3_000, cacheRead: 0, cacheCreation: 0 },
+        }),
+      ],
+      recorded: 218_000,
+      budget: 101_000,
+    },
+    {
+      ref: task('B', 'pr_created'),
+      sessions: [
+        legacyPlanning,
+        session({
+          durationMs: 360_000,
+          tokens: { input: 60_000, output: 10_000, cacheRead: 0, cacheCreation: 0 },
+        }),
+        session({
+          agentType: 'qa_reviewer',
+          phase: 'qa',
+          durationMs: 60_000,
+          tokens: { input: 10_000, output: 1_000, cacheRead: 0, cacheCreation: 0 },
+        }),
+      ],
+      recorded: 103_000,
+      budget: 103_000,
+    },
+    { ref: failedTask, sessions: [failedPlanning], recorded: 16_000, budget: 5_200 },
+  ];
+
+  function writeWorkedExample(): ProjectTaskRef[] {
+    for (const { ref, sessions } of workedExample) writeMetrics(ref.specId, sessions);
+    return [...workedExample.map(({ ref }) => ref), errorWithoutMetrics];
+  }
+
+  it('matches the 30-day worked example for recorded and budget tokens', async () => {
+    const m = await build(writeWorkedExample(), 30);
+    expect(m.taskCount).toBe(4);
+    expect(m.completedTasks).toBe(2);
+    expect(m.included).toBe(3);
+    expect(m.totals).toMatchObject({ totalTokens: 337_000, budgetTokens: 209_200, durationMs: 1_440_000 });
+    expect(m.perCompletedTask).toEqual({ totalTokens: 160_500, budgetTokens: 102_000, durationMs: 690_000 });
+    expect(m.errorTasks.count).toBe(2);
+    expect(m.errorTasks.tasks?.map(({ specId }) => specId)).toEqual(['C', 'D']);
+    expect(m.excluded).toEqual({ missing: 0, corrupt: 0 });
+    expect(m.qa.averageIterations).toBe(1);
+  });
+
+  it('omits the older failed session but keeps the error task without a file in the 7-day example', async () => {
+    const m = await build(writeWorkedExample(), 7);
+    expect(m.taskCount).toBe(3);
+    expect(m.totals).toMatchObject({ totalTokens: 321_000, budgetTokens: 204_000 });
+    expect(m.errorTasks).toEqual({ count: 1, tasks: [{ specId: 'D', title: 'D' }] });
+  });
+
+  it('matches the Usage tab for each task and sums those task budgets for the project', async () => {
+    const tasks = writeWorkedExample();
+    let sumOfTaskBudgets = 0;
+    for (const { ref, sessions, recorded, budget } of workedExample) {
+      const { totals } = await build([ref], null);
+      const { tokens } = aggregateRunMetrics(sessions);
+      expect(totals, ref.specId).toMatchObject({ totalTokens: recorded, budgetTokens: budget });
+      expect(totals.totalTokens, ref.specId).toBe(tokens.input + tokens.output);
+      expect(totals.budgetTokens, ref.specId).toBe(budgetTokens(tokens));
+      sumOfTaskBudgets += totals.budgetTokens;
+    }
+    expect((await build(tasks, 30)).totals.budgetTokens).toBe(sumOfTaskBudgets);
+  });
+
+  it('includes failed-session cache reads in totals but not in completed-task averages', async () => {
+    writeMetrics(failedTask.specId, [failedPlanning]);
+    const m = await build([failedTask]);
+    expect(m.totals).toMatchObject({ totalTokens: 16_000, budgetTokens: 5_200 });
+    expect(m.perCompletedTask).toBeNull();
+  });
+
+  it('counts legacy input at full weight and adds no tokens for a session without token data', async () => {
+    writeMetrics('legacy', [legacyPlanning, { ...session(), tokens: undefined }]);
+    const m = await build([task('legacy', 'done')]);
+    expect(m.totals).toMatchObject({ sessions: 2, totalTokens: 22_000, budgetTokens: 22_000 });
+  });
+
+  it('rounds the budget once per task, not per session or across the entire project', async () => {
+    const cached = session({ tokens: { input: 5, output: 0, cacheRead: 5, cacheCreation: 0 } });
+    const first = task('first', 'done');
+    writeMetrics(first.specId, [cached, cached]);
+    const { totals } = await build([first]);
+    expect(totals.budgetTokens).toBe(1);
+    expect(2 * budgetTokens(cached.tokens)).toBe(2);
+
+    writeMetrics('second', [cached]);
+    writeMetrics('third', [cached]);
+    const project = await build([first, task('second', 'done'), task('third', 'done')]);
+    expect(project.totals.budgetTokens).toBe(3);
+    expect(budgetTokens(project.totals.tokens)).toBe(2);
+  });
+
+  it('counts error-only tasks with no recorded sessions or exclusions', async () => {
+    const m = await build([task('error-1', 'error'), task('error-2', 'error')]);
+    expect(m.taskCount).toBe(2);
+    expect(m.errorTasks.count).toBe(2);
+    expect(m.included).toBe(0);
+    expect(m.totals).toMatchObject({ totalTokens: 0, budgetTokens: 0 });
+    expect(m.perCompletedTask).toBeNull();
+    expect(m.excluded).toEqual({ missing: 0, corrupt: 0 });
+  });
+
+  it('reports missing and corrupt metrics separately without adding usage', async () => {
+    writeMetrics('corrupt-done', '{"sessions": [', true);
+    writeMetrics('corrupt-error', '{"sessions": [', true);
+    const m = await build([task('corrupt-done', 'done'), task('corrupt-error', 'error'), task('missing-done', 'done')]);
+    expect(m.taskCount).toBe(3);
+    expect(m.excluded).toEqual({ missing: 1, corrupt: 2 });
+    expect(m.errorTasks).toEqual({ count: 1, tasks: [{ specId: 'corrupt-error', title: 'corrupt-error' }] });
+    expect(m.included).toBe(0);
+    expect(m.totals).toMatchObject({ totalTokens: 0, budgetTokens: 0 });
   });
 });
 

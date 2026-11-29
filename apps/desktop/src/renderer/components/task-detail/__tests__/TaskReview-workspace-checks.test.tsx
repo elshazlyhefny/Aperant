@@ -4,6 +4,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import type { ComponentProps } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Task } from '../../../../shared/types';
+import type { ReviewActions } from '../hooks/useReviewActions';
 import { TaskReview } from '../TaskReview';
 
 vi.mock('react-i18next', () => ({
@@ -35,44 +36,60 @@ const existingWorktree = { exists: true, worktreePath: '/worktree', branch: 'tas
 const successfulCheck = { state: 'success', error: null } as const;
 const statusFailure = { state: 'error', error: 'Status check failed' } as const;
 
+function reviewActions(overrides: Partial<ReviewActions> = {}) {
+  return {
+    feedback: {
+      text: '',
+      images: [],
+      isSubmitting: false,
+      error: null,
+      setText: vi.fn(),
+      setImages: vi.fn(),
+      submit: vi.fn().mockResolvedValue(undefined),
+    },
+    isMerging: false,
+    isDiscarding: false,
+    isCreatingPR: false,
+    error: null,
+    discardError: null,
+    stageOnly: false,
+    setStageOnly: vi.fn(),
+    stagedSuccess: null,
+    stagedProjectPath: undefined,
+    suggestedCommitMessage: undefined,
+    merge: vi.fn().mockResolvedValue(undefined),
+    discard: vi.fn().mockResolvedValue(undefined),
+    createPR: vi.fn().mockResolvedValue({ success: false, alreadyExists: false }),
+    clearOutcome: vi.fn(),
+    clearError: vi.fn(),
+    ...overrides,
+  } satisfies ReviewActions;
+}
+
 function reviewProps(overrides: Partial<ComponentProps<typeof TaskReview>> = {}) {
   return {
     task,
-    feedback: '',
-    isSubmitting: false,
+    actions: reviewActions(),
     worktreeStatus: null,
     worktreeDiff: null,
     worktreeStatusCheck: { state: 'idle', error: null },
     worktreeDiffCheck: { state: 'idle', error: null },
     isLoadingWorktree: false,
-    isMerging: false,
-    isDiscarding: false,
     showDiscardDialog: false,
     showDiffDialog: false,
     workspaceError: null,
-    stageOnly: false,
-    stagedSuccess: null,
-    stagedProjectPath: undefined,
-    suggestedCommitMessage: undefined,
     mergePreview: null,
     isLoadingPreview: false,
     showConflictDialog: false,
-    onFeedbackChange: vi.fn(),
-    onReject: vi.fn(),
-    onMerge: vi.fn(),
-    onDiscard: vi.fn(),
     onShowDiscardDialog: vi.fn(),
     onShowDiffDialog: vi.fn(),
-    onStageOnlyChange: vi.fn(),
     onShowConflictDialog: vi.fn(),
     onLoadMergePreview: vi.fn(),
     onRetryWorktreeStatus: vi.fn(),
     onRetryWorktreeDiff: vi.fn(),
     onReviewAgain: vi.fn(),
     showPRDialog: false,
-    isCreatingPR: false,
     onShowPRDialog: vi.fn(),
-    onCreatePR: vi.fn().mockResolvedValue(null),
     ...overrides,
   } satisfies ComponentProps<typeof TaskReview>;
 }
@@ -144,7 +161,7 @@ describe('TaskReview workspace checks', () => {
       files: [{ path: 'changed.ts', status: 'modified', additions: 1, deletions: 0 }],
       summary: '1 file changed',
     }} />);
-    expect(screen.getByRole('alertdialog', { name: 'Changed Files' })).toBeInTheDocument();
+    expect(screen.getByRole('alertdialog', { name: 'taskReview:diffView.title' })).toBeInTheDocument();
     expect(screen.getByText('changed.ts')).toBeInTheDocument();
   });
 
@@ -161,7 +178,7 @@ describe('TaskReview workspace checks', () => {
   ])('keeps $heading visible with a status error and no completion actions', ({ stagedSuccess, heading }) => {
     render(<TaskReview {...reviewProps({
       task: { ...task, stagedInMainProject: true },
-      stagedSuccess,
+      actions: reviewActions({ stagedSuccess }),
       worktreeStatusCheck: statusFailure,
     })} />);
 

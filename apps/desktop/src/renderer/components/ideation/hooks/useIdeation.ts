@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { toast } from '../../../hooks/use-toast';
 import {
   useIdeationStore,
+  captureIdeationOwner,
   loadIdeation,
   generateIdeation,
   refreshIdeation,
@@ -138,7 +139,7 @@ export function useIdeation(projectId: string, options: UseIdeationOptions = {})
   };
 
   // Converts a single idea. Does not reload tasks or toast: callers decide how to report.
-  const convertIdea = async (idea: Idea): Promise<ConvertIdeaOutcome> => {
+  const convertIdea = async (idea: Idea, batchOwner?: () => boolean): Promise<ConvertIdeaOutcome> => {
     // Guard: use ref for synchronous check to prevent race condition from stale state closure
     // React state is captured at render time, so rapid clicks would both see empty set
     if (convertingIdeaRef.current.has(idea.id)) {
@@ -150,10 +151,14 @@ export function useIdeation(projectId: string, options: UseIdeationOptions = {})
     setConvertingIdeas(new Set(convertingIdeaRef.current));
 
     try {
+      // zeenha fork: bulk conversions keep the activation that started the run,
+      // even if a later idea is converted after switching away and back.
+      const isOwner = batchOwner ?? captureIdeationOwner(projectId);
       const result = await window.electronAPI.convertIdeaToTask(projectId, idea.id);
       if (result.success && result.data) {
-        // Store the taskId on the idea so we can navigate to it later
-        useIdeationStore.getState().setIdeaTaskId(idea.id, result.data.id);
+        if (isOwner()) {
+          useIdeationStore.getState().setIdeaTaskId(idea.id, result.data.id);
+        }
         return { status: 'success' };
       }
       // Conversion failed (e.g., already converted, idea not found)
@@ -212,6 +217,8 @@ export function useIdeation(projectId: string, options: UseIdeationOptions = {})
       return;
     }
 
+    // zeenha fork: don't clear selection or update ideas in a newer activation.
+    const isOwner = captureIdeationOwner(projectId);
     convertingSelectedRef.current = true;
     setIsConvertingSelected(true);
     try {
@@ -219,7 +226,7 @@ export function useIdeation(projectId: string, options: UseIdeationOptions = {})
       let failed = 0;
       // Sequential on purpose: parallel conversions would contend on the spec number lock
       for (const idea of eligible) {
-        const outcome = await convertIdea(idea);
+        const outcome = await convertIdea(idea, isOwner);
         if (outcome.status === 'success') succeeded++;
         else if (outcome.status === 'failure') failed++;
       }
@@ -227,7 +234,9 @@ export function useIdeation(projectId: string, options: UseIdeationOptions = {})
       if (succeeded > 0) {
         loadTasks(projectId);
       }
-      useIdeationStore.getState().clearSelection();
+      if (isOwner()) {
+        useIdeationStore.getState().clearSelection();
+      }
 
       if (failed === 0) {
         toast({
@@ -267,8 +276,10 @@ export function useIdeation(projectId: string, options: UseIdeationOptions = {})
   );
 
   const handleDismiss = async (idea: Idea) => {
+    // zeenha fork: apply the dismissal only to the activation that requested it.
+    const isOwner = captureIdeationOwner(projectId);
     const result = await window.electronAPI.dismissIdea(projectId, idea.id);
-    if (result.success) {
+    if (result.success && isOwner()) {
       useIdeationStore.getState().dismissIdea(idea.id);
     }
   };

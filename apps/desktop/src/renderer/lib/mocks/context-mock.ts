@@ -19,12 +19,12 @@ export const contextMock = {
     error: 'Not available in browser mock'
   }),
 
-  getMemoryStatus: async () => ({
+  getMemoryStatus: async (_projectId: string, _options?: { detect?: boolean }) => ({
     success: true,
     data: {
       enabled: false,
       available: false,
-      reason: 'Browser mock environment'
+      retrievalMode: 'disabled' as const
     }
   }),
 

@@ -6,9 +6,11 @@ import type { ProviderAccount } from '../../shared/types/provider-account';
 import { readTaskMetadata, resolveTaskModelId, resolveTaskPhaseProvider } from '../ai/agent/task-session';
 import { NO_AUTH_PROVIDERS, PROVIDER_ENV_VARS } from '../ai/auth/types';
 import { resolveModelId } from '../ai/config/phase-config';
-import { MODEL_PROVIDER_MAP } from '../ai/config/types';
 import type { SupportedProvider } from '../ai/providers/types';
 import type { HeadlessConfig } from './config';
+import {
+  detectProviderFromModel, hasValue, inspectAccountLocally, type LocalCredential, orderQueue,
+} from './credential-inspection';
 import type { PreflightCheck } from './preflight';
 import { providerPhaseModels } from './shared';
 
@@ -29,13 +31,6 @@ interface CredentialOptions {
   fileExists?: (filePath: string) => boolean;
 }
 
-interface LocalCredential {
-  provider: string;
-  source: string;
-  status: 'valid' | 'unverified';
-  message: string;
-}
-
 function isFile(filePath: string): boolean {
   try {
     return statSync(filePath).isFile();
@@ -44,46 +39,13 @@ function isFile(filePath: string): boolean {
   }
 }
 
-// Use the same prefix map as factory.detectProviderFromModel without loading provider SDKs or OAuth.
-function detectProviderFromModel(model: string): SupportedProvider | undefined {
-  return Object.entries(MODEL_PROVIDER_MAP).find(([prefix]) => model.startsWith(prefix))?.[1];
-}
-
-function hasValue(value: unknown): value is string {
-  return typeof value === 'string' && value.trim().length > 0;
-}
-
-/** Match the runtime's priority order, then promote accounts of the preferred provider. */
-function orderQueue(accounts: ProviderAccount[], priorityOrder: string[], preferred: string | null): ProviderAccount[] {
-  const ordered = priorityOrder
-    .map((id) => accounts.find((account) => account.id === id))
-    .filter((account): account is ProviderAccount => account !== undefined);
-  ordered.push(...accounts.filter((account) => !priorityOrder.includes(account.id)));
-  return preferred
-    ? [...ordered.filter((account) => account.provider === preferred), ...ordered.filter((account) => account.provider !== preferred)]
-    : ordered;
-}
-
 function inspectAccount(
   account: ProviderAccount, config: HeadlessConfig, fileExists: (filePath: string) => boolean,
 ): LocalCredential | undefined {
-  const { provider } = account;
-  const source = typeof account.id === 'string' ? `account:${account.id}` : 'none';
-  if (NO_AUTH_PROVIDERS.has(provider)) {
-    return { provider, source, status: 'valid', message: `${provider} does not require credentials` };
-  }
-  if (account.authType === 'api-key' && hasValue(account.apiKey) && account.keyStatus !== 'rejected') {
-    return { provider, source, status: 'valid', message: `API key configured in a ${provider} account` };
-  }
-  if (account.authType === 'oauth') {
-    if (provider === 'openai' && hasValue(config.codexTokenFilePath) && fileExists(config.codexTokenFilePath)) {
-      return { provider, source, status: 'unverified', message: 'Codex token file exists; contents and expiry were not checked' };
-    }
-    if (provider === 'anthropic' && hasValue(account.claudeProfileId)) {
-      return { provider, source, status: 'unverified', message: 'Claude OAuth profile configured; the OS keychain was not checked' };
-    }
-  }
-  return undefined;
+  // Only stat the Codex token file for a Codex OAuth account, as before the extraction.
+  const codexTokenFileExists = account.authType === 'oauth' && account.provider === 'openai'
+    && hasValue(config.codexTokenFilePath) && fileExists(config.codexTokenFilePath);
+  return inspectAccountLocally(account, { codexTokenFileExists });
 }
 
 function fallbackEnvVars(provider: string | null, pinned: boolean): string[] {
