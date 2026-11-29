@@ -24,12 +24,24 @@ vi.mock('../../../ai/memory/db', async (importOriginal) => {
 });
 
 let serviceFails = false;
+let memoryEnabled = true;
+let settings: Record<string, unknown> = {};
+let diagnostics: { mode: string; reason?: string; provider?: string } | null = null;
+vi.mock('../../../settings-utils', () => ({
+  readSettingsFile: () => settings,
+}));
+// Mirrors the real factory: detection caches diagnostics, a failed start caches init_failed.
 vi.mock('../memory-service-factory', () => ({
+  isAgentMemoryEnabled: () => memoryEnabled,
+  getMemoryRetrievalDiagnostics: () => diagnostics,
   getMemoryService: async () => {
-    if (serviceFails) throw new Error('no db');
+    if (serviceFails) {
+      diagnostics = { mode: 'not_detected', reason: 'init_failed' };
+      throw new Error('no db');
+    }
+    diagnostics = { mode: 'local_embeddings', provider: 'ollama-0.6b' };
     return {};
   },
-  getEmbeddingProvider: () => 'ollama-0.6b',
 }));
 
 const ollama = {
@@ -57,6 +69,9 @@ async function addMemory(id: string, projectId: string, deprecated = 0): Promise
 describe('buildMemoryStatus', () => {
   beforeEach(async () => {
     serviceFails = false;
+    memoryEnabled = true;
+    settings = {};
+    diagnostics = null;
     db = await getInMemoryClient();
   });
 
@@ -66,10 +81,12 @@ describe('buildMemoryStatus', () => {
     await addMemory('c', 'project-1', 1);
     await addMemory('d', 'project-2');
 
-    const status = await buildMemoryStatus('project-1');
+    const status = await buildMemoryStatus('project-1', { detect: true });
 
     expect(status).toMatchObject({
+      enabled: true,
       available: true,
+      retrievalMode: 'local_embeddings',
       embeddingProvider: 'ollama-0.6b',
       dbPath: '/home/user/.config/aperant/memory.db',
       projectMemoryCount: 2,
@@ -77,36 +94,62 @@ describe('buildMemoryStatus', () => {
   });
 
   it('reports zero for a project with no memories, and no count without a project', async () => {
-    expect((await buildMemoryStatus('empty')).projectMemoryCount).toBe(0);
+    expect((await buildMemoryStatus('empty', { detect: true })).projectMemoryCount).toBe(0);
     expect(await buildMemoryStatus()).not.toHaveProperty('projectMemoryCount');
   });
 
   it('omits the count when it cannot be read, and stays available', async () => {
     db.close();
-    const status = await buildMemoryStatus('project-1');
+    const status = await buildMemoryStatus('project-1', { detect: true });
     expect(status.available).toBe(true);
     expect(status).not.toHaveProperty('projectMemoryCount');
   });
 
+  it('does not start memory unless asked to detect', async () => {
+    expect(await buildMemoryStatus('project-1')).toEqual({
+      enabled: true,
+      available: false,
+      retrievalMode: 'not_detected',
+    });
+    expect(diagnostics).toBeNull();
+  });
+
   it('is unavailable when the memory service cannot start', async () => {
     serviceFails = true;
-    expect(await buildMemoryStatus('project-1')).toEqual({
+    expect(await buildMemoryStatus('project-1', { detect: true })).toEqual({
+      enabled: true,
+      available: false,
+      retrievalMode: 'not_detected',
+      retrievalReason: 'init_failed',
+      reason: 'init_failed',
+    });
+  });
+
+  it('reports disabled, with the legacy selection, when memory is switched off', async () => {
+    memoryEnabled = false;
+    settings = { memoryEmbeddingProvider: 'openrouter' };
+    expect(await buildMemoryStatus('project-1', { detect: true })).toEqual({
       enabled: false,
       available: false,
-      reason: 'Memory service initialization failed',
+      retrievalMode: 'disabled',
+      legacyEmbeddingSelection: 'openrouter',
     });
+    expect(diagnostics).toBeNull();
   });
 });
 
 describe('CONTEXT_MEMORY_STATUS', () => {
-  const ask = (projectId: string) => {
+  const ask = (projectId: string, options?: { detect?: boolean }) => {
     const handler = handlers.get(IPC_CHANNELS.CONTEXT_MEMORY_STATUS);
     if (!handler) throw new Error('handler not registered');
-    return handler({}, projectId);
+    return handler({}, projectId, options);
   };
 
   beforeEach(async () => {
     serviceFails = false;
+    memoryEnabled = true;
+    settings = {};
+    diagnostics = null;
     db = await getInMemoryClient();
     handlers.clear();
     registerMemoryStatusHandlers(() => null);
@@ -114,7 +157,7 @@ describe('CONTEXT_MEMORY_STATUS', () => {
 
   it('counts the asked project\'s memories', async () => {
     await addMemory('a', 'project-1');
-    const result = await ask('project-1');
+    const result = await ask('project-1', { detect: true });
     expect(result).toMatchObject({ success: true, data: { projectMemoryCount: 1 } });
   });
 

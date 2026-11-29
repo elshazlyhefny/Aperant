@@ -102,11 +102,11 @@ export function registerProjectContextHandlers(
         // Load project index
         const projectIndex = loadProjectIndex(project.path);
 
-        // Build memory status (libSQL-based)
-        const memoryStatus = await buildMemoryStatus();
-
         // Load recent memories from memory service
         const recentMemories = await loadRecentMemories(projectId);
+
+        // zeenha fork: read passive status after loading memories initializes the service.
+        const memoryStatus = await buildMemoryStatus();
 
         return {
           success: true,
