@@ -81,6 +81,8 @@ export function TaskCreationWizard({
   const [error, setError] = useState<string | null>(null);
   const [taskDependencies, setTaskDependencies] = useState<string[]>([]);
   const allTasks = useTaskStore((state) => state.tasks);
+  // zeenha fork: Do not flag saved prerequisites while the task list is loading.
+  const isTasksLoading = useTaskStore((state) => state.isLoading);
   const projectTasks = useMemo(() => allTasks.filter((x) => x.projectId === projectId), [allTasks, projectId]);
   const [showClassification, setShowClassification] = useState(false);
   const [showFileExplorer, setShowFileExplorer] = useState(false);
@@ -89,6 +91,8 @@ export function TaskCreationWizard({
   // Git options state - using structured GitBranchDetail for type indicators
   const [branches, setBranches] = useState<GitBranchDetail[]>([]);
   const [isLoadingBranches, setIsLoadingBranches] = useState(false);
+  // zeenha fork: Track which project path the last successful branch list belongs to.
+  const [branchesLoadedForPath, setBranchesLoadedForPath] = useState<string | null>(null);
   const [baseBranch, setBaseBranch] = useState<string>(PROJECT_DEFAULT_BRANCH);
   const [projectDefaultBranch, setProjectDefaultBranch] = useState<string>('');
   // Worktree isolation - default to true for safety
@@ -168,6 +172,26 @@ export function TaskCreationWizard({
 
   // Draft state
   const [isDraftRestored, setIsDraftRestored] = useState(false);
+  // zeenha fork: Track restored choices separately so availability warnings can target them.
+  const [restoredBaseBranch, setRestoredBaseBranch] = useState<string | null>(null);
+  const [restoredDependencyIds, setRestoredDependencyIds] = useState<string[]>([]);
+
+  // zeenha fork: Warn about the saved base branch only after this project's branches load.
+  const showRestoredBranchWarning = restoredBaseBranch !== null
+    && baseBranch === restoredBaseBranch
+    && !isLoadingBranches
+    && !!projectPath
+    && branchesLoadedForPath === projectPath
+    && !branches.some((branch) => branch.name === baseBranch);
+
+  // zeenha fork: The store can still hold the previous project's tasks during a switch.
+  const unavailableDependencyIds = useMemo(() => {
+    const tasksReady = !isTasksLoading && allTasks.every((task) => task.projectId === projectId);
+    if (!tasksReady) return [];
+
+    return taskDependencies.filter((id) => restoredDependencyIds.includes(id)
+      && !projectTasks.some((task) => (task.id === id || task.specId === id) && !task.metadata?.archivedAt));
+  }, [isTasksLoading, allTasks, projectId, taskDependencies, restoredDependencyIds, projectTasks]);
 
   // @ autocomplete state
   const descriptionRef = useRef<HTMLTextAreaElement>(null);
@@ -209,12 +233,18 @@ export function TaskCreationWizard({
         setTokenBudgetText(draft.tokenBudget !== undefined ? String(draft.tokenBudget) : '');
         setPushNewBranches(draft.pushNewBranches ?? projectPushNewBranches);
         // zeenha fork: Restore execution choices, falling back to defaults for legacy drafts.
-        setBaseBranch(draft.baseBranch ?? PROJECT_DEFAULT_BRANCH);
+        const restoredBranch = draft.baseBranch ?? PROJECT_DEFAULT_BRANCH;
+        const restoredDeps = draft.taskDependencies ?? [];
+        setBaseBranch(restoredBranch);
         setUseWorktree(draft.useWorktree ?? true);
-        setTaskDependencies(draft.taskDependencies ?? []);
-        setShowGitOptions(Boolean(draft.baseBranch && draft.baseBranch !== PROJECT_DEFAULT_BRANCH));
+        setTaskDependencies(restoredDeps);
+        setRestoredBaseBranch(restoredBranch !== PROJECT_DEFAULT_BRANCH ? restoredBranch : null);
+        setRestoredDependencyIds(restoredDeps);
         setIsDraftRestored(true);
 
+        if (restoredBranch !== PROJECT_DEFAULT_BRANCH) {
+          setShowGitOptions(true);
+        }
         if (draft.category || draft.priority || draft.complexity || draft.impact) {
           setShowClassification(true);
         }
@@ -239,8 +269,10 @@ export function TaskCreationWizard({
         setFastMode(false);
         setTokenBudgetText('');
         setBaseBranch(PROJECT_DEFAULT_BRANCH);
-        setUseWorktree(true);
         setTaskDependencies([]);
+        setRestoredBaseBranch(null);
+        setRestoredDependencyIds([]);
+        setUseWorktree(true);
         setPushNewBranches(projectPushNewBranches);
         setIsDraftRestored(false);
         setShowClassification(false);
@@ -262,6 +294,8 @@ export function TaskCreationWizard({
         const result = await window.electronAPI.getGitBranchesWithInfo(projectPath);
         if (isMounted && result.success && result.data) {
           setBranches(result.data);
+          // zeenha fork: Only a successful listing can confirm a saved branch is missing.
+          setBranchesLoadedForPath(projectPath);
         }
       } catch (err) {
         console.error('Failed to fetch branches:', err);
@@ -294,6 +328,8 @@ export function TaskCreationWizard({
         const result = await window.electronAPI.getGitBranchesWithInfo(projectPath);
         if (isMounted && result.success && result.data) {
           setBranches(result.data);
+          // zeenha fork: Only a successful listing can confirm a saved branch is missing.
+          setBranchesLoadedForPath(projectPath);
         }
       } catch (err) {
         console.error('Failed to refresh branches:', err);
@@ -302,6 +338,8 @@ export function TaskCreationWizard({
 
     let unsubscribe: (() => void) | undefined;
     if (open && projectPath) {
+      // zeenha fork: Ignore old branch lists until this open's fetch succeeds.
+      setBranchesLoadedForPath(null);
       fetchBranches();
       fetchProjectDefaultBranch();
       unsubscribe = window.electronAPI.onGitBranchesUpdated((updatedPath) => {
@@ -570,6 +608,8 @@ export function TaskCreationWizard({
     setImages([]);
     setReferencedFiles([]);
     setTaskDependencies([]);
+    setRestoredBaseBranch(null);
+    setRestoredDependencyIds([]);
     setRequireReviewBeforeCoding(false);
     setFastMode(false);
     setBaseBranch(PROJECT_DEFAULT_BRANCH);
@@ -787,6 +827,7 @@ export function TaskCreationWizard({
           value={taskDependencies}
           onChange={setTaskDependencies}
           tasks={projectTasks}
+          unavailableIds={unavailableDependencyIds}
           disabled={isCreating}
           idPrefix="create"
         />
@@ -840,6 +881,12 @@ export function TaskCreationWizard({
                 disabled={isCreating || isLoadingBranches}
                 className="h-9"
               />
+              {/* zeenha fork: Keep the saved branch selected and explain why it isn't listed. */}
+              {showRestoredBranchWarning && (
+                <p role="alert" className="text-xs text-warning">
+                  {t('tasks:wizard.gitOptions.restoredBranchUnavailable', { branch: baseBranch })}
+                </p>
+              )}
               <p className="text-xs text-muted-foreground">
                 {t('tasks:wizard.gitOptions.helpText')}
               </p>

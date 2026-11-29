@@ -184,13 +184,12 @@ describe("IPC Handlers", { timeout: 30000 }, () => {
     killAll: ReturnType<typeof vi.fn>;
   };
 
-  // zeenha fork: the first import of ../ipc-handlers transforms its whole
-  // module graph, which counted against the first test's timeout (7s idle,
-  // over 30s on the loaded verify-gate host). Warm the transform cache once
-  // here; each test still re-imports a fresh copy after vi.resetModules().
+  // zeenha fork: the first test's cold import of the full handler graph took ~15s on its
+  // own and exceeded the 30s test timeout on a loaded full-suite run. Warm the transform
+  // cache once here, under a hook timeout; each test still re-imports after resetModules.
   beforeAll(async () => {
     await import("../ipc-handlers");
-  }, 120000);
+  }, 120_000);
 
   beforeEach(async () => {
     cleanupTestDirs();

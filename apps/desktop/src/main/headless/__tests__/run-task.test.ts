@@ -31,10 +31,18 @@ vi.mock('../../ai/memory/create-memory-service', () => ({
   }),
 }));
 
+import type { TaskVerificationEvidenceView } from '../../../shared/types/verification-evidence';
 import { readDeliveryReceipts } from '../../delivery-receipts';
+import {
+  computeVerificationConfigFingerprint,
+  startedEvidence,
+  writeVerificationEvidence,
+} from '../../ai/orchestration/verification-evidence';
+import * as repoConfig from '../../ai/worktree/project-repo-config';
+import { classifyRun } from '../outcome';
 import { runHeadlessTask, runHeadlessTaskDetailed } from '../run-task';
 import { readHeadlessRateLimits } from '../rate-limit-state';
-import type { HeadlessBridge } from '../run-task';
+import type { HeadlessBridge, HeadlessRunOptions } from '../run-task';
 import type { WorkerBridgeCoreOptions } from '../../ai/agent/worker-bridge-core';
 
 const SECRET = 'sk-ant-super-secret-key';
@@ -56,8 +64,8 @@ function makeSpec(id = '001-demo'): string {
   return dir;
 }
 
-function run(overrides: Partial<Parameters<typeof runHeadlessTask>[0]> = {}) {
-  return runHeadlessTask({
+function runOptions(overrides: Partial<HeadlessRunOptions> = {}): HeadlessRunOptions {
+  return {
     projectPath: projectDir,
     spec: '001-demo',
     workerPath: '/fake/worker.js',
@@ -65,7 +73,11 @@ function run(overrides: Partial<Parameters<typeof runHeadlessTask>[0]> = {}) {
     out: (t) => void out.push(t),
     err: (t) => void err.push(t),
     ...overrides,
-  });
+  };
+}
+
+function run(overrides: Partial<HeadlessRunOptions> = {}) {
+  return runHeadlessTask(runOptions(overrides));
 }
 
 /** Make spawn() drive the bridge with the given events, then exit. */
@@ -326,6 +338,98 @@ describe('runHeadlessTask', () => {
     script([{ type: 'QA_PASSED' }]);
     expect(await run({ configPath: '/does/not/exist.json', config: { project: { mainBranch: 'dev' } } })).toBe(0);
     expect(mockCreateWorktree.mock.calls[0][2]).toBe('dev');
+  });
+});
+
+// zeenha fork: verification evidence is an annotation, not a run verdict.
+describe('runHeadlessTask verification evidence', () => {
+  it('prefers the worktree copy on a tie and reports it using the effective base branch', async () => {
+    const mainSpecDir = makeSpec();
+    const worktreeSpecDir = path.join(projectDir, '.auto-claude', 'worktrees', 'tasks', '001-demo', '.auto-claude', 'specs', '001-demo');
+    mkdirSync(worktreeSpecDir, { recursive: true });
+    const baseBranch = 'release';
+    const record = startedEvidence({
+      runId: '00000000-0000-4000-8000-000000000001',
+      startedAt: '2026-06-10T09:00:00.000Z',
+      configFingerprint: computeVerificationConfigFingerprint({ baseBranch, commands: [] }),
+      commandCount: 0,
+      taskHead: null,
+    });
+    await writeVerificationEvidence([mainSpecDir], record);
+    await writeVerificationEvidence([worktreeSpecDir], {
+      ...record, state: 'skipped', finishedAt: '2026-06-10T09:00:01.000Z',
+    });
+    script([{ type: 'QA_PASSED' }]);
+
+    const result = await runHeadlessTaskDetailed(runOptions({ baseBranch, json: true }));
+
+    expect(result.verification).toMatchObject({ state: 'skipped', reason: null, runState: 'skipped' });
+    expect(JSON.parse(out.at(-1) ?? '')).toMatchObject({
+      type: 'result', kind: 'success', exitCode: 0, verification: { state: 'skipped', reason: null },
+    });
+  });
+
+  it('returns unavailable/unknown on an internal resolver failure without changing the verdict', async () => {
+    makeSpec();
+    const events = [{ type: 'QA_MAX_ITERATIONS' }];
+    script(events);
+    // The explicit base flag bypasses the config read during setup.
+    const readConfig = vi.spyOn(repoConfig, 'readProjectRepoConfig').mockImplementationOnce(() => {
+      throw new Error('verification config read failed');
+    });
+    try {
+      const result = await runHeadlessTaskDetailed(runOptions({ baseBranch: 'main' }));
+      const expected = classifyRun({ events, exit: { code: 0 } });
+      expect(readConfig).toHaveBeenCalledWith(projectDir);
+      expect(result.outcome).toEqual(expected);
+      expect(result.exitCode).toBe(expected.exitCode);
+      expect(result.verification).toEqual({ state: 'unavailable', reason: 'unknown' });
+    } finally {
+      readConfig.mockRestore();
+    }
+  });
+
+  it('keeps a classified run when the resolver itself throws', async () => {
+    makeSpec();
+    const events = [{ type: 'QA_PASSED' }];
+    script(events);
+    const resolveVerification = vi.fn(() => {
+      throw new Error('unexpected resolver failure');
+    });
+    const result = await runHeadlessTaskDetailed(runOptions({ resolveVerification }));
+    const expected = classifyRun({ events, exit: { code: 0 } });
+    expect(resolveVerification).toHaveBeenCalledOnce();
+    expect(result.outcome).toEqual(expected);
+    expect(result.exitCode).toBe(expected.exitCode);
+    expect(result.verification).toEqual({ state: 'unavailable', reason: 'unknown' });
+    expect(out.at(-1)).toContain('verification=unavailable verification_reason=unknown');
+  });
+
+  it.each<{ verification: TaskVerificationEvidenceView; eventType: string }>([
+    { verification: { state: 'verified_fresh', reason: null }, eventType: 'QA_MAX_ITERATIONS' },
+    { verification: { state: 'fallback', reason: 'fetch_failed' }, eventType: 'QA_PASSED' },
+    { verification: { state: 'failed', reason: 'command_failed' }, eventType: 'QA_PASSED' },
+    { verification: { state: 'skipped', reason: null }, eventType: 'CODING_FAILED' },
+    { verification: { state: 'unavailable', reason: 'missing' }, eventType: 'QA_PASSED' },
+  ])('preserves the run verdict with verification=$verification.state', async ({ verification, eventType }) => {
+    makeSpec();
+    const events = [{ type: eventType }];
+    script(events);
+    const result = await runHeadlessTaskDetailed(runOptions({ resolveVerification: async () => verification }));
+    const expected = classifyRun({ events, exit: { code: 0 } });
+    expect(result.outcome).toEqual(expected);
+    expect(result.exitCode).toBe(expected.exitCode);
+    expect(result.verification).toEqual(verification);
+  });
+
+  it('leaves verification undefined on a setup error', async () => {
+    const resolveVerification = vi.fn();
+    const result = await runHeadlessTaskDetailed(runOptions({ json: true, resolveVerification }));
+    expect(result.outcome?.kind).toBe('error');
+    expect(result.exitCode).toBe(1);
+    expect(result.verification).toBeUndefined();
+    expect(resolveVerification).not.toHaveBeenCalled();
+    expect(JSON.parse(out.at(-1) ?? '')).not.toHaveProperty('verification');
   });
 });
 
@@ -727,10 +831,14 @@ describe('runHeadlessTask outcome webhook', () => {
 
 describe('runHeadlessTask source write-back', () => {
   const ON = { writeback: { github: true } };
-  let reportOutcome: ReturnType<typeof vi.fn>;
+  const LINEAR_TRANSITION = {
+    writeback: { linear: { enabled: true, transitionOnReview: true, transitionStateName: 'In Review' } },
+  };
+  type ReportOutcome = NonNullable<Parameters<typeof runHeadlessTask>[0]['reportOutcome']>;
+  let reportOutcome: ReturnType<typeof vi.fn<ReportOutcome>>;
 
   beforeEach(() => {
-    reportOutcome = vi.fn().mockResolvedValue(undefined);
+    reportOutcome = vi.fn<ReportOutcome>().mockResolvedValue(undefined);
     vi.stubEnv('APERANT_WEBHOOK_URL', '');
   });
 
@@ -739,7 +847,7 @@ describe('runHeadlessTask source write-back', () => {
   });
 
   const runWb = (overrides: Partial<Parameters<typeof runHeadlessTask>[0]> = {}) =>
-    run({ config: ON, reportOutcome: reportOutcome as never, ...overrides });
+    run({ config: ON, reportOutcome, ...overrides });
 
   it.each([
     ['success', [{ type: 'QA_PASSED', prUrl: 'https://github.com/o/r/pull/1' }], 0, 'review_ready'],
@@ -761,11 +869,53 @@ describe('runHeadlessTask source write-back', () => {
     if (_name === 'success') expect(input.prUrl).toBe('https://github.com/o/r/pull/1');
   });
 
-  it('does not write back an account pause (not even as failed)', async () => {
+  // zeenha fork: keep the opt-in Linear settings separate from the run outcome's event.
+  it.each([
+    { outcome: 'success', taskEvent: { type: 'QA_PASSED' }, code: 0, event: 'review_ready' },
+    { outcome: 'qa_failed', taskEvent: { type: 'QA_MAX_ITERATIONS' }, code: 2, event: 'blocked' },
+    { outcome: 'error', taskEvent: { type: 'PLANNING_FAILED', error: 'no plan' }, code: 1, event: 'failed' },
+  ])('reports Linear write-back for $outcome as $event', async ({ taskEvent, code, event }) => {
+    makeSpec();
+    script([taskEvent]);
+    expect(await runWb({ config: LINEAR_TRANSITION })).toBe(code);
+    expect(reportOutcome).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      event,
+      settings: expect.objectContaining({
+        issue: expect.objectContaining({
+          linear: true,
+          linearTransitionOnReview: true,
+          linearTransitionStateName: 'In Review',
+        }),
+      }),
+    }));
+  });
+
+  it.each([
+    { provider: 'GitHub', config: ON },
+    { provider: 'Linear with a review transition', config: LINEAR_TRANSITION },
+  ])('does not write back an account pause to $provider (not even as failed)', async ({ config }) => {
     makeSpec();
     script([{ type: 'PHASE_ACCOUNT_UNAVAILABLE', error: 'no account for openai' }]);
-    expect(await runWb()).toBe(1);
+    expect(await runWb({ config })).toBe(1);
     expect(reportOutcome).not.toHaveBeenCalled();
+  });
+
+  it('rejects a blank Linear transition name before auth, worktree creation or bridge startup', async () => {
+    makeSpec();
+    const configPath = path.join(projectDir, 'headless-config.json');
+    writeFileSync(configPath, JSON.stringify({
+      writeback: { linear: { ...LINEAR_TRANSITION.writeback.linear, transitionStateName: '  ' } },
+    }));
+    const createBridge = vi.fn(() => bridge);
+
+    expect(await run({ configPath, createBridge, reportOutcome })).toBe(1);
+    expect(err.join('')).toContain('writeback.linear.transitionStateName');
+    expect(mockResolveAuth).not.toHaveBeenCalled();
+    expect(mockCreateWorktree).not.toHaveBeenCalled();
+    expect(createBridge).not.toHaveBeenCalled();
+    expect(bridge.spawn).not.toHaveBeenCalled();
+    expect(reportOutcome).not.toHaveBeenCalled();
+    expect(existsSync(path.join(projectDir, '.auto-claude', 'delivery-receipts.json'))).toBe(false);
   });
 
   it('reports a setup failure with only the main spec dir', async () => {

@@ -23,11 +23,15 @@ import type {
 } from '../../../shared/types/run-metrics';
 import { budgetTokens } from '../../../shared/utils/token-budget';
 import {
-  deriveDeliveryTiming,
   type DeliveryTimingState,
+  DELIVERY_TIMING_FILE,
+  type DerivedDeliveryTiming,
+  deriveDeliveryTimingState,
+  parseTimingState,
   percentileNearestRank,
   readDeliveryTimingState,
 } from './delivery-timing';
+import type { CachedRead, MetricsInputCache } from './metrics-input-cache';
 import { emptyTokens, num, RUN_METRICS_FILE } from './run-metrics';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -48,6 +52,10 @@ export async function readRunMetricsState(specDir: string): Promise<RunMetricsSt
     if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { state: 'missing' };
     return { state: 'corrupt' };
   }
+  return parseRunMetricsState(raw);
+}
+
+export function parseRunMetricsState(raw: string): RunMetricsState {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -73,41 +81,75 @@ export interface ProjectTaskRef {
 
 export interface ProjectRunMetricInput extends ProjectTaskRef {
   metrics: RunMetricsState;
+  /** Raw timeline, for hand-built inputs. The loader passes `delivery` instead. */
   timing?: DeliveryTimingState;
+  /** Timeline already derived by the loader; takes precedence over `timing`. */
+  delivery?: DerivedDeliveryTiming;
 }
 
 const tick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
-/** Reads every task's metrics, `concurrency` at a time, yielding between batches. */
+const fromCache = <T>(read: CachedRead<T>): T | { state: 'missing' } | { state: 'corrupt' } =>
+  read.kind === 'value' ? read.value : { state: read.kind === 'missing' ? 'missing' : 'corrupt' };
+
+const parseDerivedTiming = (raw: string): DerivedDeliveryTiming => deriveDeliveryTimingState(parseTimingState(raw));
+
+/**
+ * Reads every task's metrics, `concurrency` at a time, yielding between batches.
+ * zeenha fork: with a `cache`, unchanged files are only stat-ed, and their parsed
+ * usage and derived timing are reused. Task status and titles always come from
+ * `tasks`, so the aggregate stays fresh.
+ */
 export async function loadProjectRunMetricInputs(
   tasks: ProjectTaskRef[],
   specsDir: string,
-  { concurrency = DEFAULT_CONCURRENCY }: { concurrency?: number } = {}
+  { concurrency = DEFAULT_CONCURRENCY, cache }: { concurrency?: number; cache?: MetricsInputCache } = {}
 ): Promise<ProjectRunMetricInput[]> {
   const size = Math.max(1, Math.floor(concurrency) || DEFAULT_CONCURRENCY);
+  const scope = cache?.project(specsDir);
+  const kept = new Set<string>();
   const inputs: ProjectRunMetricInput[] = [];
   for (let i = 0; i < tasks.length; i += size) {
     const batch = tasks.slice(i, i + size);
     const results = await Promise.all(
-      batch.map(async (task) => {
+      batch.map(async (task): Promise<ProjectRunMetricInput> => {
+        const specDir = join(specsDir, task.specId);
         let metrics: RunMetricsState;
+        let delivery: DerivedDeliveryTiming;
+        if (scope) {
+          const metricsPath = join(specDir, RUN_METRICS_FILE);
+          const timingPath = join(specDir, DELIVERY_TIMING_FILE);
+          kept.add(metricsPath);
+          kept.add(timingPath);
+          try {
+            metrics = fromCache(await scope.read(metricsPath, parseRunMetricsState));
+          } catch {
+            metrics = { state: 'corrupt' };
+          }
+          try {
+            delivery = fromCache(await scope.read(timingPath, parseDerivedTiming));
+          } catch {
+            delivery = { state: 'corrupt' };
+          }
+          return { ...task, metrics, delivery };
+        }
         try {
-          metrics = await readRunMetricsState(join(specsDir, task.specId));
+          metrics = await readRunMetricsState(specDir);
         } catch {
           metrics = { state: 'corrupt' };
         }
-        let timing: DeliveryTimingState;
         try {
-          timing = await readDeliveryTimingState(join(specsDir, task.specId));
+          delivery = deriveDeliveryTimingState(await readDeliveryTimingState(specDir));
         } catch {
-          timing = { state: 'corrupt' };
+          delivery = { state: 'corrupt' };
         }
-        return { ...task, metrics, timing };
+        return { ...task, metrics, delivery };
       })
     );
     inputs.push(...results);
     await tick();
   }
+  scope?.retainOnly(kept);
   return inputs;
 }
 
@@ -236,8 +278,7 @@ export function buildProjectRunMetrics(
     const taskTime = newest > 0 ? newest : toMs(input.updatedAt);
 
     // A known review-ready date takes precedence over the legacy taskTime cutoff.
-    const timing = input.timing ?? { state: 'missing' };
-    const delivery = timing.state === 'ok' ? deriveDeliveryTiming(timing.events) : timing;
+    const delivery = input.delivery ?? deriveDeliveryTimingState(input.timing ?? { state: 'missing' });
     if (delivery.state === 'complete') {
       if (Date.parse(delivery.reviewReadyAt) >= cutoff) timingSamples.push(delivery);
     } else if (

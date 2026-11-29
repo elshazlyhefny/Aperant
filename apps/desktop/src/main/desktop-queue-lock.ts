@@ -17,6 +17,11 @@ export type EnsureQueueLockResult = { ok: true } | { ok: false; holder: QueueLoc
 const held = new Map<string, ProjectQueueLock>();
 const warned = new Set<string>();
 
+/** zeenha fork: identify our lock for diagnostics without acquiring it. */
+export function getHeldQueueLockToken(projectPath: string): string | undefined {
+  return held.get(projectPath)?.holder.token;
+}
+
 /** Acquires (once) the queue lock for a project. Safe to call repeatedly. */
 export function ensureQueueLock(project: { path: string }): EnsureQueueLockResult {
   if (held.has(project.path)) return { ok: true };

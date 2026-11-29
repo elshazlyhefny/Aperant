@@ -4,7 +4,7 @@ The Delivery view shows two token measures for your project: **recorded tokens**
 
 ## Opening the view
 
-Select a project, then choose **Delivery** in the sidebar (shortcut: `E`) to open **Delivery and token usage**. The **Period** selector offers **7 days**, **30 days** (the default), **90 days**, and **All time**. Click **Refresh** to reload the numbers for that period.
+Select a project, then choose **Delivery** in the sidebar (shortcut: `E`) to open **Delivery and token usage**. The **Period** selector offers **7 days**, **30 days** (the default), **90 days**, and **All time**. Click **Refresh** to reload the numbers for that period. Changing the period or clicking **Refresh** checks every task's metrics files again, but only re-reads files that changed since the last check, so a new, repaired or replaced file always shows up.
 
 ## What each card means
 

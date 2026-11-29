@@ -35,7 +35,7 @@ function isTimingEvent(event: unknown): event is DeliveryTimingEvent {
   return typeof at === 'string' && typeof status === 'string';
 }
 
-function parseTimingState(raw: string): DeliveryTimingState {
+export function parseTimingState(raw: string): DeliveryTimingState {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -166,6 +166,13 @@ export function deriveDeliveryTiming(events: readonly DeliveryTimingEvent[]): De
     totalMs: timeline[end].ms - timeline[start].ms,
     segments,
   };
+}
+
+/** A timeline's derived result, or why it could not be read. Compact enough to cache instead of the events. */
+export type DerivedDeliveryTiming = DeliveryTimingResult | { state: 'missing' } | { state: 'corrupt' };
+
+export function deriveDeliveryTimingState(timing: DeliveryTimingState): DerivedDeliveryTiming {
+  return timing.state === 'ok' ? deriveDeliveryTiming(timing.events) : timing;
 }
 
 /** Nearest rank on ascending values, where p is a fraction in [0, 1]. */
