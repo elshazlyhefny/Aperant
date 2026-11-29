@@ -1,10 +1,12 @@
 import { AUTO_BUILD_PATHS, VALID_THINKING_LEVELS, sanitizeThinkingLevel } from '../../../shared/constants';
-import type { IPCResult, Task, TaskMetadata } from '../../../shared/types';
+import type { ImplementationPlan, IPCResult, Task, TaskMetadata } from '../../../shared/types';
 import path from 'path';
-import { writeFileSync, mkdirSync } from 'fs';
+import { writeFileSync, mkdirSync, readFileSync } from 'fs';
 import { applyDefaultTaskAgent } from '../../utils/default-task-agent';
 import { readSettingsFile } from '../../settings-utils';
 import { projectStore } from '../../project-store';
+import { buildQueuedPlan, createScheduledOccurrenceSpec, type OccurrenceKey, type ScheduleTrigger } from '../../schedule-occurrence';
+import { mapPersistedTaskFields, parseSpecMarkdown } from '../../task-record-fields';
 import { titleGenerator } from '../../title-generator';
 import { safeBreadcrumb } from '../../sentry';
 import { allocateSpecDir } from '../../utils/spec-number-lock';
@@ -112,6 +114,67 @@ function truncateToTitle(description: string): string {
   return title;
 }
 
+function buildTaskMetadata(metadata: TaskMetadata | undefined, validatedDeps: string[] | undefined): TaskMetadata {
+  const taskMetadata = applyDefaultTaskAgent({ sourceType: 'manual', ...metadata }, readSettingsFile());
+  if (validatedDeps !== undefined) taskMetadata.taskDependencies = validatedDeps;
+  return taskMetadata;
+}
+
+function buildRequirements(description: string, metadata: TaskMetadata): Record<string, unknown> {
+  const requirements: Record<string, unknown> = {
+    task_description: description,
+    workflow_type: metadata.category || 'feature'
+  };
+
+  // Add attached images to requirements if present
+  if (metadata.attachedImages && metadata.attachedImages.length > 0) {
+    requirements.attached_images = metadata.attachedImages.map(img => ({
+      filename: img.filename,
+      path: img.path,
+      description: '' // User can add descriptions later
+    }));
+  }
+  return requirements;
+}
+
+// zeenha fork: ProjectStore scans can persist stale-status corrections.
+// Read only the matching spec so reusing an occurrence never writes files.
+function readReusedTask(task: Task, specDir: string): Task {
+  function readJson<T>(file: string): T | null | undefined {
+    try {
+      return JSON.parse(readFileSync(path.join(specDir, file), 'utf-8')) as T;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'ENOENT' ? undefined : null;
+    }
+  }
+
+  const metadata = readJson<TaskMetadata>('task_metadata.json') ?? undefined;
+  const plan = readJson<ImplementationPlan>(AUTO_BUILD_PATHS.IMPLEMENTATION_PLAN);
+  try {
+    return {
+      ...task,
+      metadata,
+      ...mapPersistedTaskFields({
+        specId: task.specId,
+        plan: plan ?? null,
+        planUnreadable: plan === null,
+        requirements: readJson(AUTO_BUILD_PATHS.REQUIREMENTS),
+        getSpecMarkdown: () => {
+          try {
+            return parseSpecMarkdown(readFileSync(path.join(specDir, AUTO_BUILD_PATHS.SPEC_FILE), 'utf-8'));
+          } catch {
+            return undefined;
+          }
+        },
+        now: task.createdAt
+      })
+    };
+  } catch {
+    // A progressed spec may be reused even with malformed plan fields.
+    return { ...task, metadata, status: 'human_review', reviewReason: 'errors' };
+  }
+}
+
 /**
  * Create a new task spec on disk. Shared by the TASK_CREATE IPC handler and the scheduler.
  */
@@ -119,8 +182,9 @@ export async function createTaskSpec(
   projectId: string,
   title: string,
   description: string,
-  metadata?: TaskMetadata
-): Promise<IPCResult<Task>> {
+  metadata?: TaskMetadata,
+  options?: { scheduleOccurrence?: OccurrenceKey & { trigger: ScheduleTrigger } }
+): Promise<IPCResult<Task> & { outcome?: 'created' | 'reused' | 'repaired' }> {
   const project = projectStore.getProject(projectId);
   if (!project) {
     return { success: false, error: 'Project not found' };
@@ -149,17 +213,48 @@ export async function createTaskSpec(
     finalTitle = await generateTitleWithFallback(description, 'TASK_CREATE');
   }
 
+  // zeenha fork: commit scheduled tasks in queue under the shared occurrence lock.
+  if (options?.scheduleOccurrence) {
+    const { scheduleId, scheduledFor, trigger } = options.scheduleOccurrence;
+    const taskMetadata = buildTaskMetadata({
+      ...metadata,
+      sourceType: 'schedule',
+      scheduleId,
+      scheduledFor,
+      scheduleTrigger: trigger
+    }, validatedDeps);
+    sanitizeThinkingLevels(taskMetadata);
+    applyTokenBudget(taskMetadata);
+
+    const now = new Date();
+    const { specId, specDir, outcome } = await createScheduledOccurrenceSpec(project, finalTitle, () => ({
+      metadata: { ...taskMetadata },
+      requirements: buildRequirements(description, taskMetadata),
+      plan: buildQueuedPlan(finalTitle, description, now.toISOString())
+    }), { occurrence: trigger === 'auto' ? { scheduleId, scheduledFor } : undefined });
+
+    const task: Task = {
+      id: specId,
+      specId,
+      projectId,
+      title: finalTitle,
+      description,
+      status: 'queue',
+      subtasks: [],
+      logs: [],
+      metadata: taskMetadata,
+      specsPath: specDir,
+      createdAt: now,
+      updatedAt: now
+    };
+    return { success: true, data: outcome === 'reused' ? readReusedTask(task, specDir) : task, outcome };
+  }
+
   // Allocate the spec number and directory under the cross-process lock
   const { specId, specDir } = await allocateSpecDir(project, finalTitle);
 
   // Build metadata with source type
-  const taskMetadata: TaskMetadata = applyDefaultTaskAgent(
-    { sourceType: 'manual', ...metadata },
-    readSettingsFile()
-  );
-  if (validatedDeps !== undefined) {
-    taskMetadata.taskDependencies = validatedDeps;
-  }
+  const taskMetadata = buildTaskMetadata(metadata, validatedDeps);
 
   // Process and save attached images
   if (taskMetadata.attachedImages && taskMetadata.attachedImages.length > 0) {
@@ -243,20 +338,7 @@ export async function createTaskSpec(
   }
 
   // Create requirements.json with attached images
-  const requirements: Record<string, unknown> = {
-    task_description: description,
-    workflow_type: taskMetadata.category || 'feature'
-  };
-
-  // Add attached images to requirements if present
-  if (taskMetadata.attachedImages && taskMetadata.attachedImages.length > 0) {
-    requirements.attached_images = taskMetadata.attachedImages.map(img => ({
-      filename: img.filename,
-      path: img.path,
-      description: '' // User can add descriptions later
-    }));
-  }
-
+  const requirements = buildRequirements(description, taskMetadata);
   const requirementsPath = path.join(specDir, AUTO_BUILD_PATHS.REQUIREMENTS);
   writeFileSync(requirementsPath, JSON.stringify(requirements, null, 2), 'utf-8');
 

@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const runHeadlessTask = vi.hoisted(() => vi.fn());
 vi.mock('../run-task', () => ({ runHeadlessTask }));
@@ -12,10 +12,12 @@ const runServe = vi.hoisted(() => vi.fn());
 const createHeadlessSpec = vi.hoisted(() => vi.fn());
 vi.mock('../new-spec', () => ({ createHeadlessSpec }));
 
+import { getSpecsDir } from '../../../shared/constants';
 import { createDeliveryReceiptRecorder } from '../../delivery-receipts';
 import { acquireProjectQueueLock } from '../../utils/project-queue-lock';
-import { runCli } from '../cli';
+import { runCli, USAGE } from '../cli';
 import type { PreflightReport } from '../preflight';
+import { AUTO_BUILD_PATH } from '../shared';
 
 function harness() {
   const out: string[] = [];
@@ -297,6 +299,121 @@ describe('headless cli', () => {
     // resolvePromptsDir tries join(__dirname, '..', '..', 'prompts'); out/main/../../prompts = apps/desktop/prompts
     const outMain = path.resolve(__dirname, '../../../../out/main');
     expect(existsSync(path.join(outMain, '..', '..', 'prompts', 'planner.md'))).toBe(true);
+  });
+
+  // zeenha fork: exercise the real importer and task store without contacting GitHub.
+  describe('import github', () => {
+    const specId = '001-fix-the-widget';
+    const issue = { number: 7, html_url: 'https://github.com/o/r/issues/7', title: 'Fix the widget' };
+    const mockFetch = vi.fn<typeof fetch>();
+    let root: string;
+    let specsDir: string;
+
+    beforeEach(() => {
+      root = mkdtempSync(path.join(tmpdir(), 'cli-github-import-'));
+      execFileSync('git', ['init', '-q'], { cwd: root });
+      specsDir = path.join(root, getSpecsDir(AUTO_BUILD_PATH));
+      mkdirSync(specsDir, { recursive: true });
+      writeFileSync(path.join(root, AUTO_BUILD_PATH, '.env'), 'GITHUB_REPO=o/r\nGITHUB_TOKEN=fake-test-token\n');
+      mockFetch.mockReset().mockImplementation(async () => new Response(JSON.stringify(issue)));
+    });
+
+    afterEach(() => {
+      rmSync(root, { recursive: true, force: true });
+      expect(runHeadlessTask).not.toHaveBeenCalled();
+      expect(createHeadlessSpec).not.toHaveBeenCalled();
+      expect(runServe).not.toHaveBeenCalled();
+    });
+
+    async function invoke(argv: string[], env: NodeJS.ProcessEnv = {}, project = root) {
+      const h = harness();
+      const code = await runCli([...argv, '--project', project], { ...h.deps, env, fetch: mockFetch, runServe });
+      return { code, stdout: h.out.join(''), stderr: h.err.join('') };
+    }
+
+    it('documents import github and the repository assertion', async () => {
+      const h = harness();
+      expect(await runCli(['help'], h.deps)).toBe(0);
+      expect(h.out.join('')).toContain('import github <n>');
+      expect(h.out.join('')).toContain('--repo <owner/repo>');
+    });
+
+    it('rejects invalid arguments and execution flags without fetching or creating a spec', async () => {
+      for (const [args, message] of [
+        [[], 'Missing <forge> argument'],
+        [['gitlab', '1'], 'Unsupported forge: gitlab'],
+        [['github'], 'Missing <issue> argument'],
+        [['github', '1', '2'], 'Too many arguments'],
+        [['github', '1', '--run'], '--run only applies to the new command'],
+        [['github', '1', '--queue'], '--queue only applies to the new command'],
+        [['github', '1', '--requeue'], '--requeue only applies to the stop command'],
+        [['github', '1', '--daemon'], '--daemon only applies to the check command'],
+        ...['0', '012', '1.5', 'abc', '12abc', '9007199254740993', '1e3', '##7'].map(
+          (number) => [['github', number], `Invalid issue number: ${number}`] as const,
+        ),
+      ] as const) {
+        expect(await invoke(['import', ...args])).toEqual({ code: 1, stdout: '', stderr: `${message}\n\n${USAGE}` });
+      }
+      expect(mockFetch).not.toHaveBeenCalled();
+      expect(readdirSync(specsDir)).toEqual([]);
+    });
+
+    it('prints the exact created and already-imported text for the same spec', async () => {
+      const next = `Next: cli.js queue ${specId} (with serve running) or cli.js run ${specId}\n`;
+      expect(await invoke(['import', 'github', '#7', '--repo', 'O/R', '--base-branch', 'release'])).toEqual({
+        code: 0, stdout: `Created ${specId} from GitHub issue o/r#7\n${next}`, stderr: '',
+      });
+      const metadata = JSON.parse(readFileSync(path.join(specsDir, specId, 'task_metadata.json'), 'utf-8'));
+      expect(metadata.baseBranch).toBe('release');
+      expect(await invoke(['import', 'github', '7'])).toEqual({
+        code: 0, stdout: `Already imported o/r#7 as ${specId}\n${next}`, stderr: '',
+      });
+      expect(readdirSync(specsDir)).toEqual([specId]);
+    });
+
+    it('emits one JSON line and reports the current status without rewriting task files', async () => {
+      const argv = ['import', 'github', '7', '--json'];
+      const expected = { specId, result: 'created', forge: 'github', repo: 'o/r', issueNumber: 7, status: 'backlog' };
+      const created = await invoke(argv);
+      expect(created).toMatchObject({ code: 0, stderr: '' });
+      expect(created.stdout.split('\n')).toEqual([expect.any(String), '']);
+      expect(JSON.parse(created.stdout)).toEqual(expected);
+
+      const specDir = path.join(specsDir, specId);
+      expect(readdirSync(specDir).sort()).toEqual(['implementation_plan.json', 'requirements.json', 'task_metadata.json']);
+      expect(await invoke(['queue', specId])).toMatchObject({ code: 0, stderr: '' });
+      const readTaskFiles = () => Object.fromEntries(
+        readdirSync(specDir).map((file) => [file, readFileSync(path.join(specDir, file))]),
+      );
+      const before = readTaskFiles();
+      const repeated = await invoke(argv);
+      expect(repeated).toMatchObject({ code: 0, stderr: '' });
+      expect(repeated.stdout.split('\n')).toEqual([expect.any(String), '']);
+      expect(JSON.parse(repeated.stdout)).toEqual({ ...expected, result: 'already_imported', status: 'queue' });
+      expect(readdirSync(specsDir)).toEqual([specId]);
+      expect(readTaskFiles()).toEqual(before);
+    });
+
+    it('forwards an injected environment when the project has no token', async () => {
+      writeFileSync(path.join(root, AUTO_BUILD_PATH, '.env'), 'GITHUB_REPO=o/r\n');
+      expect(await invoke(['import', 'github', '7'], { GH_TOKEN: 'fake-env-token' })).toMatchObject({ code: 0, stderr: '' });
+      const [, init] = mockFetch.mock.calls[0];
+      expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer fake-env-token');
+    });
+
+    it.each([false, true])('reports fetch failures only on stderr (json=%s)', async (json) => {
+      mockFetch.mockImplementation(async () => new Response('private response', { status: 404 }));
+      const flags = json ? ['--json'] : [];
+      expect(await invoke(['import', 'github', '7', ...flags])).toEqual({ code: 1, stdout: '', stderr: 'Issue o/r#7 not found\n' });
+      expect(readdirSync(specsDir)).toEqual([]);
+    });
+
+    it('reports project setup errors without fetching', async () => {
+      const result = await invoke(['import', 'github', '7'], {}, path.join(root, 'missing'));
+      expect(result).toMatchObject({ code: 1, stdout: '', stderr: expect.stringContaining('git repository') });
+      expect(mockFetch).not.toHaveBeenCalled();
+      expect(readdirSync(specsDir)).toEqual([]);
+    });
   });
 
   describe('list and queue', () => {
