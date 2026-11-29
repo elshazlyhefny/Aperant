@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SECRET_ENVELOPE_PREFIX, isSecretEnvelope, unwrapEnvelope, wrapEnvelope } from '../../../shared/utils/secret-envelope';
 import {
+  LEGACY_SAFE_STORAGE_PREFIX,
   SecureStorageUnavailableError,
   clearSecretCacheForTests,
+  decryptLegacySafeStorageValue,
   decryptSecret,
   encryptSecret,
   getSecureStorageStatus,
+  isLegacySafeStorageValue,
   isSecureStorageAvailable
 } from '../secret-storage';
 
@@ -135,5 +138,71 @@ describe('secret storage', () => {
     } finally {
       vi.doUnmock('electron');
     }
+  });
+
+  describe('decryptLegacySafeStorageValue and isLegacySafeStorageValue', () => {
+    let stored: string;
+
+    beforeEach(() => {
+      isLinux.mockReturnValue(false);
+      stored = `enc:${storage.encryptString(SECRET).toString('base64')}`;
+    });
+
+    it.each([SECRET, wrapEnvelope('YQ=='), 'not-enc:YQ=='])('rejects values without the legacy prefix', (input) => {
+      expect(isLegacySafeStorageValue(input)).toBe(false);
+      expect(decryptLegacySafeStorageValue(input)).toBeNull();
+      expect(storage.isEncryptionAvailable).not.toHaveBeenCalled();
+      expect(storage.decryptString).not.toHaveBeenCalled();
+    });
+
+    it('refuses legacy values on Linux even with a keyring backend', () => {
+      isLinux.mockReturnValue(true);
+      storage.getSelectedStorageBackend.mockReturnValue('gnome_libsecret');
+
+      expect(decryptLegacySafeStorageValue(stored)).toBeNull();
+      expect(storage.decryptString).not.toHaveBeenCalled();
+      expect(console.warn).toHaveBeenCalledExactlyOnceWith('[SecretStorage] Cannot verify legacy secret storage on Linux');
+    });
+
+    it('recognizes the legacy prefix and decrypts on non-Linux platforms without caching', () => {
+      expect(LEGACY_SAFE_STORAGE_PREFIX).toBe('enc:');
+      expect(isLegacySafeStorageValue(stored)).toBe(true);
+      expect(decryptLegacySafeStorageValue(stored)).toBe(SECRET);
+      expect(decryptLegacySafeStorageValue(stored)).toBe(SECRET);
+      expect(storage.decryptString).toHaveBeenCalledTimes(2);
+      expect(console.warn).not.toHaveBeenCalled();
+    });
+
+    it('returns null when encryption is unavailable', () => {
+      storage.isEncryptionAvailable.mockReturnValue(false);
+
+      expect(decryptLegacySafeStorageValue(stored)).toBeNull();
+      expect(storage.decryptString).not.toHaveBeenCalled();
+      expect(console.warn).toHaveBeenCalledExactlyOnceWith('[SecretStorage] Cannot decrypt: secure storage is unavailable');
+    });
+
+    it('returns null when safeStorage is undefined', () => {
+      mockStorage.current = undefined;
+
+      expect(decryptLegacySafeStorageValue(stored)).toBeNull();
+      expect(storage.decryptString).not.toHaveBeenCalled();
+      expect(console.warn).toHaveBeenCalledExactlyOnceWith('[SecretStorage] Cannot decrypt: secure storage is unavailable');
+    });
+
+    it.each(['', 'bad!', 'a==a', 'YQ', 'YQ==\n', 'YR=='])('recognizes but does not decrypt a malformed legacy value', (payload) => {
+      const input = LEGACY_SAFE_STORAGE_PREFIX + payload;
+
+      expect(isLegacySafeStorageValue(input)).toBe(true);
+      expect(decryptLegacySafeStorageValue(input)).toBeNull();
+      expect(storage.decryptString).not.toHaveBeenCalled();
+      expect(console.warn).toHaveBeenCalledExactlyOnceWith('[SecretStorage] Invalid legacy secret payload');
+    });
+
+    it('returns null on decryption failure without logging plaintext, ciphertext, or the error', () => {
+      storage.decryptString.mockImplementation(() => { throw new Error(`${SECRET} ${stored}`); });
+
+      expect(decryptLegacySafeStorageValue(stored)).toBeNull();
+      expect(console.warn).toHaveBeenCalledExactlyOnceWith('[SecretStorage] Failed to decrypt legacy secret');
+    });
   });
 });

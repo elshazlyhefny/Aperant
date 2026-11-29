@@ -11,6 +11,10 @@ import type { AppSettings, Task, WorktreeStatus } from '../../../../shared/types
 import { submitReview } from '../../../stores/task-store';
 import { TaskDetailModal } from '../TaskDetailModal';
 
+// zeenha fork: these tests do heavy setup (module imports, full renders); give them headroom
+// so they do not hit the 5s default when parallel task verify runs share the CPU.
+vi.setConfig({ testTimeout: 30000 });
+
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
 }));

@@ -1,11 +1,12 @@
 /**
  * Integration tests for Claude Profile IPC handlers
- * Tests CLAUDE_PROFILE_SAVE and CLAUDE_PROFILE_INITIALIZE IPC handlers
+ * Tests CLAUDE_PROFILE_SAVE and CLAUDE_PROFILE_SET_TOKEN IPC handlers
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdirSync, rmSync, existsSync, mkdtempSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
+import { IPC_CHANNELS } from '../../shared/constants';
 import type { ClaudeProfile, IPCResult, } from '../../shared/types';
 
 // Test directories - use secure temp directory with random suffix
@@ -243,6 +244,54 @@ describe('Claude Profile IPC Integration', () => {
 
       expect(result.success).toBe(false);
       expect(result.error).toContain('Database error');
+    });
+  });
+
+  describe('CLAUDE_PROFILE_SET_TOKEN', () => {
+    const profileId = 'test-profile-id';
+    const token = 'fake-oauth-token';
+
+    it('should set the token for an existing profile', async () => {
+      const handleSetToken = handlers.get(IPC_CHANNELS.CLAUDE_PROFILE_SET_TOKEN);
+      const email = 'test@example.com';
+
+      const result = await handleSetToken?.(null, profileId, token, email);
+
+      expect(result).toEqual({ success: true });
+      expect(mockProfileManager.setProfileToken).toHaveBeenCalledWith(profileId, token, email);
+    });
+
+    it('should report when the profile is not found', async () => {
+      const handleSetToken = handlers.get(IPC_CHANNELS.CLAUDE_PROFILE_SET_TOKEN);
+      mockProfileManager.setProfileToken.mockReturnValueOnce(false);
+
+      const result = await handleSetToken?.(null, profileId, token);
+
+      expect(result).toEqual({ success: false, error: 'Profile not found' });
+    });
+
+    it('should return the secure storage error code when storage is unavailable', async () => {
+      const { SecureStorageUnavailableError } = await import('../../main/secure-storage/secret-storage');
+      const handleSetToken = handlers.get(IPC_CHANNELS.CLAUDE_PROFILE_SET_TOKEN);
+      mockProfileManager.setProfileToken.mockImplementationOnce(() => {
+        throw new SecureStorageUnavailableError();
+      });
+
+      const result = await handleSetToken?.(null, profileId, token);
+
+      expect(result).toEqual({ success: false, error: 'SECURE_STORAGE_UNAVAILABLE' });
+    });
+
+    it('should not expose a token from an unexpected error', async () => {
+      const handleSetToken = handlers.get(IPC_CHANNELS.CLAUDE_PROFILE_SET_TOKEN);
+      mockProfileManager.setProfileToken.mockImplementationOnce(() => {
+        throw new Error(`Could not store token: ${token}`);
+      });
+
+      const result = await handleSetToken?.(null, profileId, token);
+
+      expect(result).toEqual({ success: false, error: 'Failed to set OAuth token' });
+      expect(JSON.stringify(result)).not.toContain(token);
     });
   });
 
