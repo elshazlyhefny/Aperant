@@ -23,6 +23,15 @@ vi.mock('electron', () => ({
   }
 }));
 
+// zeenha fork: addProject() calls getToolPath('git'). Real detection spawns
+// `npm config get prefix` (up to 3s each), and vi.resetModules() in beforeEach
+// drops its cache, so every test paid that cost and hit the 5s timeout on a
+// loaded machine. Resolve tools to their bare names, as other main tests do.
+vi.mock('../cli-tool-manager', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../cli-tool-manager')>()),
+  getToolPath: (tool: string) => tool,
+}));
+
 // Setup test directories with unique secure temp dir
 function setupTestDirs(): void {
   // Create a unique, secure temporary directory
