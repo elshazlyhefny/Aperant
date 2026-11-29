@@ -35,7 +35,7 @@
     "aiReview": "unsupported",
     "issueImport": "desktop",
     "outcomeComments": { "desktop": "comment", "headless": "comment" },
-    "transition": { "type": "state", "event": "review_ready", "surfaces": ["desktop"] },
+    "transition": { "type": "state", "event": "review_ready", "surfaces": ["desktop", "headless"] },
     "setupLinks": [
       { "label": "Project setup", "href": "project-configuration.md#linear" },
       { "label": "Write-back", "href": "issue-writeback.md#turn-it-on" }
