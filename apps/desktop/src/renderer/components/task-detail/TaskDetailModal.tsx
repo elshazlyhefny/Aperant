@@ -34,10 +34,11 @@ import {
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { calculateProgress } from '../../lib/utils';
-import { stopTask, submitReview, recoverStuckTask, deleteTask, useTaskStore, startTaskOrQueue } from '../../stores/task-store';
+import { stopTask, recoverStuckTask, deleteTask, startTaskOrQueue } from '../../stores/task-store';
 import { useProjectStore } from '../../stores/project-store';
 import { TASK_STATUS_LABELS } from '../../../shared/constants';
 import { TaskEditDialog } from '../TaskEditDialog';
+import { useReviewActions } from './hooks/useReviewActions';
 import { useTaskDetail } from './hooks/useTaskDetail';
 import { TaskMetadata } from './TaskMetadata';
 import { TaskFileOverlap } from './TaskFileOverlap';
@@ -51,7 +52,7 @@ import { TaskDeliveryReceipts } from './TaskDeliveryReceipts';
 import { TokenBudgetBanner } from './TokenBudgetBanner';
 import { TaskReview } from './TaskReview';
 import { FailedTaskPanel } from './FailedTaskPanel';
-import type { Task, WorktreeCreatePROptions } from '../../../shared/types';
+import type { Task } from '../../../shared/types';
 
 interface TaskDetailModalProps {
   open: boolean;
@@ -97,6 +98,11 @@ function TaskDetailModalContent({ open, task, onOpenChange, onSwitchToTerminals,
   const { t } = useTranslation(['tasks', 'common']);
   const { toast } = useToast();
   const state = useTaskDetail({ task });
+  const actions = useReviewActions({
+    task,
+    onClose: () => onOpenChange(false),
+    onDiscarded: () => state.setShowDiscardDialog(false),
+  });
   // zeenha fork: a daemon-run task has no local agent. Stop it over IPC and never
   // call it stuck because the local agent is missing.
   const daemonStop = useDaemonStop(task);
@@ -160,18 +166,6 @@ function TaskDetailModalContent({ open, task, onOpenChange, onSwitchToTerminals,
     state.setIsRecovering(false);
   };
 
-  const handleReject = async () => {
-    // Allow submission if there's text feedback OR images attached
-    if (!state.feedback.trim() && state.feedbackImages.length === 0) {
-      return;
-    }
-    state.setIsSubmitting(true);
-    await submitReview(task.id, false, state.feedback, state.feedbackImages);
-    state.setIsSubmitting(false);
-    state.setFeedback('');
-    state.setFeedbackImages([]);
-  };
-
   const handleDelete = async () => {
     state.setIsDeleting(true);
     state.setDeleteError(null);
@@ -183,68 +177,6 @@ function TaskDetailModalContent({ open, task, onOpenChange, onSwitchToTerminals,
       state.setDeleteError(result.error || 'Failed to delete task');
     }
     state.setIsDeleting(false);
-  };
-
-  const handleMerge = async () => {
-    state.setIsMerging(true);
-    state.setWorkspaceError(null);
-    try {
-      const result = await window.electronAPI.mergeWorktree(task.id, { noCommit: state.stageOnly });
-      if (result.success && result.data?.success) {
-        if (state.stageOnly && result.data.staged) {
-          state.setWorkspaceError(null);
-          state.setStagedSuccess(result.data.message || 'Changes staged in main project');
-          state.setStagedProjectPath(result.data.projectPath);
-          state.setSuggestedCommitMessage(result.data.suggestedCommitMessage);
-        } else {
-          onOpenChange(false);
-        }
-      } else {
-        state.setWorkspaceError(result.data?.message || result.error || 'Failed to merge changes');
-      }
-    } catch (error) {
-      state.setWorkspaceError(error instanceof Error ? error.message : 'Unknown error during merge');
-    } finally {
-      state.setIsMerging(false);
-    }
-  };
-
-  const handleDiscard = async () => {
-    state.setIsDiscarding(true);
-    state.setWorkspaceError(null);
-    const result = await window.electronAPI.discardWorktree(task.id);
-    if (result.success && result.data?.success) {
-      state.setShowDiscardDialog(false);
-      onOpenChange(false);
-    } else {
-      state.setWorkspaceError(result.data?.message || result.error || 'Failed to discard changes');
-    }
-    state.setIsDiscarding(false);
-  };
-
-  const handleCreatePR = async (options: WorktreeCreatePROptions) => {
-    state.setIsCreatingPR(true);
-    try {
-      const result = await window.electronAPI.createWorktreePR(task.id, options);
-      if (result.success && result.data) {
-        // Update single task in store with new status and prUrl (more efficient than reloading all tasks)
-        if (result.data.success && result.data.prUrl) {
-          useTaskStore.getState().updateTask(task.id, {
-            status: 'done',
-            metadata: { ...task.metadata, prUrl: result.data.prUrl }
-          });
-        }
-        return result.data;
-      }
-      // Propagate IPC error; let CreatePRDialog use its i18n fallback.
-      // zeenha fork: keep the failure's errorCode and conflictFiles when present.
-      return { prUrl: undefined, alreadyExists: false, ...result.data, success: false, error: result.error ?? result.data?.error };
-    } catch (error) {
-      // Propagate actual error message; let CreatePRDialog handle i18n fallback for undefined
-      return { success: false, error: error instanceof Error ? error.message : undefined, prUrl: undefined, alreadyExists: false };
-    } finally {
-      state.setIsCreatingPR(false);
-    }
   };
 
   const handleClose = () => {
@@ -617,46 +549,36 @@ function TaskDetailModalContent({ open, task, onOpenChange, onSwitchToTerminals,
                           <Separator />
                           <TaskReview
                             task={task}
-                            feedback={state.feedback}
-                            isSubmitting={state.isSubmitting}
+                            actions={actions}
                             worktreeStatus={state.worktreeStatus}
                             worktreeDiff={state.worktreeDiff}
                             worktreeStatusCheck={state.worktreeStatusCheck}
                             worktreeDiffCheck={state.worktreeDiffCheck}
                             isLoadingWorktree={state.isLoadingWorktree}
-                            isMerging={state.isMerging}
-                            isDiscarding={state.isDiscarding}
                             showDiscardDialog={state.showDiscardDialog}
                             showDiffDialog={state.showDiffDialog}
                             workspaceError={state.workspaceError}
-                            stageOnly={state.stageOnly}
-                            stagedSuccess={state.stagedSuccess}
-                            stagedProjectPath={state.stagedProjectPath}
-                            suggestedCommitMessage={state.suggestedCommitMessage}
                             mergePreview={state.mergePreview}
                             isLoadingPreview={state.isLoadingPreview}
                             showConflictDialog={state.showConflictDialog}
-                            onFeedbackChange={state.setFeedback}
-                            onReject={handleReject}
-                            images={state.feedbackImages}
-                            onImagesChange={state.setFeedbackImages}
-                            onMerge={handleMerge}
-                            onDiscard={handleDiscard}
                             onShowDiscardDialog={state.setShowDiscardDialog}
                             onShowDiffDialog={state.setShowDiffDialog}
-                            onStageOnlyChange={state.setStageOnly}
                             onShowConflictDialog={state.setShowConflictDialog}
-                            onLoadMergePreview={state.loadMergePreview}
+                            onLoadMergePreview={() => {
+                              actions.clearError();
+                              void state.loadMergePreview();
+                            }}
                             onRetryWorktreeStatus={state.retryWorktreeStatus}
                             onRetryWorktreeDiff={state.retryWorktreeDiff}
                             onClose={handleClose}
                             onSwitchToTerminals={onSwitchToTerminals}
                             onOpenInbuiltTerminal={onOpenInbuiltTerminal}
-                            onReviewAgain={state.handleReviewAgain}
+                            onReviewAgain={() => {
+                              actions.clearOutcome();
+                              void state.handleReviewAgain();
+                            }}
                             showPRDialog={state.showPRDialog}
-                            isCreatingPR={state.isCreatingPR}
                             onShowPRDialog={state.setShowPRDialog}
-                            onCreatePR={handleCreatePR}
                           />
                         </>
                       )}
