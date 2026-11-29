@@ -106,7 +106,10 @@ describe('refreshing the task branch onto the latest base (real git)', () => {
 
   it('does not merge when the branch already has the latest base', async () => {
     const before = git(worktree, 'rev-parse', 'HEAD');
-    expect(await refreshBranchOntoBase(worktree, 'git', 'main')).toEqual({ status: 'up-to-date' });
+    expect(await refreshBranchOntoBase(worktree, 'git', 'main')).toEqual({
+      status: 'up-to-date',
+      baseCommit: git(collaborator, 'rev-parse', 'HEAD'),
+    });
     expect(git(worktree, 'rev-parse', 'HEAD')).toBe(before);
   });
 
@@ -140,7 +143,10 @@ describe('refreshing the task branch onto the latest base (real git)', () => {
 
   it('does not scan or count the merged-in base commits as task changes', async () => {
     landOnMain('other.txt', 'landed\n');
-    expect(await refreshBranchOntoBase(worktree, 'git', 'main')).toEqual({ status: 'merged' });
+    expect(await refreshBranchOntoBase(worktree, 'git', 'main')).toEqual({
+      status: 'merged',
+      baseCommit: git(collaborator, 'rev-parse', 'HEAD'),
+    });
     expect(git(worktree, 'diff', '--name-only', 'origin/main...HEAD')).toBe('task.txt');
   });
 });

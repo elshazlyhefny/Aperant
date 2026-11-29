@@ -98,6 +98,34 @@
       "creating": "Création en cours...",
       "create": "Créer la Pull Request"
     },
+    "verification": {
+      "title": "Vérification requise",
+      "nothingPushed": "Rien n’a été poussé.",
+      "reasons": {
+        "record_missing": "Il n’existe aucun rapport de vérification pour cette branche.",
+        "record_unreadable": "Le rapport de vérification n’a pas pu être lu.",
+        "record_not_passed": "La dernière vérification n’a pas réussi.",
+        "record_fallback": "Les derniers contrôles n’ont pas vérifié un instantané propre par rapport à la branche cible fraîchement récupérée.",
+        "base_unavailable": "Impossible de récupérer ou de fusionner la branche cible, ou de lire la branche de la tâche.",
+        "base_changed": "La branche cible a changé depuis la dernière vérification, ou une autre branche cible a été sélectionnée.",
+        "tree_changed": "La branche de la tâche contient des modifications non couvertes par la dernière vérification.",
+        "config_changed": "Les commandes de vérification ou la branche cible ont changé depuis la dernière vérification."
+      },
+      "howToFix": "Relancez les contrôles dans un environnement isolé, puis réessayez de créer la pull request.",
+      "refresh": "Relancer la vérification",
+      "refreshing": "Vérification en cours dans un environnement isolé…",
+      "refreshResult": {
+        "verified_fresh": "La vérification a réussi. Vous pouvez réessayer de créer la pull request.",
+        "fallback": "Les contrôles ont réussi, mais n’ont pas pu vérifier un instantané propre par rapport à la branche cible fraîchement récupérée.",
+        "failed": "La vérification a échoué. Corrigez le problème et relancez la vérification.",
+        "skipped": "La vérification n’a pas été exécutée.",
+        "not_configured": "Aucun contrôle automatisé n’est configuré pour ce projet.",
+        "busy": "La tâche est active ou une vérification est déjà en cours. Attendez qu’elle se termine, puis réessayez.",
+        "error": "Impossible de relancer la vérification. Réessayez."
+      },
+      "retry": "Réessayer de créer la PR",
+      "notConfigured": "Aucun contrôle automatisé n’est configuré. Cette pull request repose uniquement sur une approbation humaine."
+    },
     "labels": {
       "sourceBranch": "Branche source",
       "targetBranch": "Branche cible",
@@ -178,7 +206,10 @@
     "skipped": "ignorées",
     "alreadyExisted": "existait déjà",
     "noWorktree": "Aucun worktree trouvé pour cette tâche",
+    "automatedChecksNotConfigured": "Aucun contrôle automatisé n’est configuré. Ces pull requests reposent uniquement sur une approbation humaine.",
     "errors": {
+      "verificationMismatch": "Rien n’a été poussé : la vérification ne correspond pas à cette branche. Ouvrez la boîte de dialogue de création de PR de la tâche pour relancer la vérification, puis réessayez.",
+      "verificationUnavailable": "Rien n’a été poussé : la branche cible ou la branche de la tâche n’a pas pu être vérifiée. Ouvrez la boîte de dialogue de création de PR de la tâche pour relancer la vérification, puis réessayez.",
       "taskNotFound": "Tâche introuvable",
       "specDirNotFound": "Dossier de spécification de la tâche introuvable",
       "invalidTargetBranch": "Nom de branche cible invalide",
