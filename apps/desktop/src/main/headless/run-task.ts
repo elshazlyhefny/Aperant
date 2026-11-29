@@ -347,6 +347,13 @@ export async function runHeadlessTaskDetailed(options: HeadlessRunOptions): Prom
           warn: (message) => rawErr(redact(`warning: ${message}\n`)),
         })
       : undefined;
+    if (!memory) {
+      try {
+        reporter.log('memory: disabled');
+      } catch {
+        // Memory diagnostics are best-effort.
+      }
+    }
     const bridgeOptions: WorkerBridgeCoreOptions = {
       resolveWorkerPath: () => {
         if (!workerPath) throw new Error('No worker path was supplied');
