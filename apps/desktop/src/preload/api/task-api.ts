@@ -19,6 +19,7 @@ import type {
   ImageAttachment
 } from '../../shared/types';
 import type { DeliveryReceipt } from '../../shared/types/delivery-receipt';
+import type { TaskVerificationEvidenceView } from '../../shared/types/verification-evidence';
 import type { TaskRunMetrics, ProjectRunMetrics } from '../../shared/types/run-metrics';
 import type { TaskQueueState, DaemonStopResultEvent, QueueWaitDiagnosticsResult } from '../../shared/types/task-queue';
 
@@ -106,6 +107,7 @@ export interface TaskAPI {
   getTaskLogs: (projectId: string, specId: string) => Promise<IPCResult<TaskLogs | null>>;
   getTaskRunMetrics: (projectId: string, specId: string) => Promise<IPCResult<TaskRunMetrics | null>>;
   getTaskDeliveryReceipts: (projectId: string, specId: string) => Promise<IPCResult<DeliveryReceipt[]>>;
+  getTaskVerificationEvidence: (projectId: string, specId: string) => Promise<IPCResult<TaskVerificationEvidenceView>>;
   // zeenha fork: project-wide delivery and token metrics
   getProjectRunMetrics: (projectId: string, periodDays: number | null) => Promise<IPCResult<ProjectRunMetrics | null>>;
   watchTaskLogs: (projectId: string, specId: string) => Promise<IPCResult>;
@@ -371,6 +373,10 @@ export const createTaskAPI = (): TaskAPI => ({
   // zeenha fork: history is scoped by the displayed task's project and spec.
   getTaskDeliveryReceipts: (projectId, specId) =>
     ipcRenderer.invoke(IPC_CHANNELS.TASK_DELIVERY_RECEIPTS_GET, projectId, specId),
+
+  // zeenha fork: expose the read-only QA evidence view for the displayed task.
+  getTaskVerificationEvidence: (projectId, specId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.TASK_VERIFICATION_EVIDENCE_GET, projectId, specId),
 
   // zeenha fork: project-wide delivery and token metrics
   getProjectRunMetrics: (projectId: string, periodDays: number | null): Promise<IPCResult<ProjectRunMetrics | null>> =>

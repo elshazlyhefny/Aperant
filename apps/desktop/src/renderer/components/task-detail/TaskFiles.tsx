@@ -51,15 +51,22 @@ export function TaskFiles({ task }: TaskFilesProps) {
   // Ref for keyboard navigation
   const fileListRef = useRef<HTMLDivElement>(null);
 
+  // zeenha fork: Track the latest requests so late results never land under the wrong file or task.
+  const contentRequestRef = useRef(0);
+  const filesRequestRef = useRef(0);
+
   // Load files from spec directory
   const loadFiles = useCallback(async () => {
     if (!task.specsPath) return;
 
+    const requestId = ++filesRequestRef.current;
+    const dirPath = task.specsPath;
     setIsLoadingFiles(true);
     setFilesError(null);
 
     try {
-      const result = await window.electronAPI.listDirectory(task.specsPath);
+      const result = await window.electronAPI.listDirectory(dirPath);
+      if (requestId !== filesRequestRef.current) return;
       if (!result.success || !result.data) {
         throw new Error(result.error || 'Failed to load directory');
       }
@@ -78,14 +85,16 @@ export function TaskFiles({ task }: TaskFilesProps) {
 
       setFiles(filteredFiles);
     } catch (err) {
+      if (requestId !== filesRequestRef.current) return;
       setFilesError(err instanceof Error ? err.message : 'Unknown error');
     } finally {
-      setIsLoadingFiles(false);
+      if (requestId === filesRequestRef.current) setIsLoadingFiles(false);
     }
   }, [task.specsPath]);
 
   // Load file content
   const loadFileContent = useCallback(async (filePath: string) => {
+    const requestId = ++contentRequestRef.current;
     setSelectedFile(filePath);
     setIsLoadingContent(true);
     setContentError(null);
@@ -93,28 +102,33 @@ export function TaskFiles({ task }: TaskFilesProps) {
 
     try {
       const result = await window.electronAPI.readFile(filePath);
+      if (requestId !== contentRequestRef.current) return;
       if (!result.success || result.data === undefined) {
         throw new Error(result.error || 'Failed to read file');
       }
       setFileContent(result.data);
     } catch (err) {
+      if (requestId !== contentRequestRef.current) return;
       setContentError(err instanceof Error ? err.message : 'Unknown error');
     } finally {
-      setIsLoadingContent(false);
+      if (requestId === contentRequestRef.current) setIsLoadingContent(false);
     }
   }, []);
 
-  // Reset state when task.specsPath changes
+  // zeenha fork: TaskFiles is reused across tasks (no key in TaskDetailModal), so reset
+  // list and preview and invalidate in-flight reads whenever the spec directory changes.
   useEffect(() => {
+    contentRequestRef.current++;
+    filesRequestRef.current++;
+    setFiles([]);
+    setFilesError(null);
+    setIsLoadingFiles(false);
     setSelectedFile(null);
     setFileContent(null);
     setContentError(null);
-  }, []);
-
-  // Load files on mount and when specsPath changes
-  useEffect(() => {
+    setIsLoadingContent(false);
     loadFiles();
-  }, [loadFiles]);
+  }, [loadFiles]); // loadFiles identity changes only when task.specsPath changes
 
   // Auto-select first file (spec.md) when files are loaded
   useEffect(() => {

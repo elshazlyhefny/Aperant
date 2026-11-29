@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   Database,
   Eye,
@@ -19,7 +20,21 @@ import {
 } from '../ui/select';
 import { Separator } from '../ui/separator';
 import { OllamaModelSelector } from '../onboarding/OllamaModelSelector';
-import type { ProjectEnvConfig, ProjectSettings as ProjectSettingsType, MemoryEmbeddingProvider } from '../../../shared/types';
+import {
+  isLegacyMemoryEmbeddingProvider,
+  SELECTABLE_MEMORY_EMBEDDING_PROVIDERS,
+  type MemoryEmbeddingProvider,
+  type ProjectEnvConfig,
+  type ProjectSettings as ProjectSettingsType,
+} from '../../../shared/types/project';
+
+const EMBEDDING_PROVIDER_LABELS = {
+  ollama: 'Ollama (Local - Free)',
+  openai: 'OpenAI',
+  voyage: 'Voyage AI',
+  google: 'Google AI',
+  azure_openai: 'Azure OpenAI',
+};
 
 interface SecuritySettingsProps {
   envConfig: ProjectEnvConfig | null;
@@ -46,6 +61,7 @@ export function SecuritySettings({
   expanded,
   onToggle
 }: SecuritySettingsProps) {
+  const { t } = useTranslation('settings');
   // Password visibility for multiple providers
   const [showApiKey, setShowApiKey] = useState<Record<string, boolean>>({
     openai: showOpenAIKey,
@@ -60,6 +76,8 @@ export function SecuritySettings({
   }, [showOpenAIKey]);
 
   const embeddingProvider = envConfig?.memoryProviderConfig?.embeddingProvider || 'ollama';
+  // zeenha fork: display the saved .env value without migrating it on open or save.
+  const legacyProvider = isLegacyMemoryEmbeddingProvider(embeddingProvider);
 
   // Toggle API key visibility
   const toggleShowApiKey = (key: string) => {
@@ -405,13 +423,23 @@ export function SecuritySettings({
                     <SelectValue placeholder="Select embedding provider" />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="ollama">Ollama (Local - Free)</SelectItem>
-                    <SelectItem value="openai">OpenAI</SelectItem>
-                    <SelectItem value="voyage">Voyage AI</SelectItem>
-                    <SelectItem value="google">Google AI</SelectItem>
-                    <SelectItem value="azure_openai">Azure OpenAI</SelectItem>
+                    {SELECTABLE_MEMORY_EMBEDDING_PROVIDERS.map((provider) => (
+                      <SelectItem key={provider} value={provider}>
+                        {EMBEDDING_PROVIDER_LABELS[provider]}
+                      </SelectItem>
+                    ))}
+                    {legacyProvider && (
+                      <SelectItem value="openrouter" disabled>
+                        {t('settings:projectSections.memory.legacyOpenRouterOption')}
+                      </SelectItem>
+                    )}
                   </SelectContent>
                 </Select>
+                {legacyProvider && (
+                  <p className="text-sm text-muted-foreground">
+                    {t('settings:projectSections.memory.legacyOpenRouterNotice')}
+                  </p>
+                )}
               </div>
 
               {/* Provider-specific fields */}

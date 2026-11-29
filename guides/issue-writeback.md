@@ -81,7 +81,7 @@ Moves are opt-in and do not run for `failed` or `blocked`. On desktop, the **Lin
 | Linear | **Move issue when ready for review** | **Target workflow state name**: `In Review` |
 | Azure Boards | **Move work item when ready for review** | **Target state name**: `Resolved` |
 
-Linear move rules (desktop only):
+Linear move rules on desktop (for `run` and `serve`, see [headless configuration](#headless-run-and-serve)):
 
 - The move controls take effect only while **Linear issues** is on. The target name can be edited only while the move switch is on.
 - The move happens only on `review_ready` and requires a non-empty target state name. If the saved value is missing, is not text, or is empty after cleanup, Aperant uses `In Review`.
@@ -89,7 +89,6 @@ Linear move rules (desktop only):
 - If no state on the team has that name, Aperant skips the move without logging a warning. The comment is not affected.
 - Aperant always attempts the comment first. If the move is enabled and the event is `review_ready`, it attempts the move even if the comment failed. Unlike Jira, there is no switch to move without commenting.
 - If the state lookup or update fails, or Linear rejects the update, the app logs `[IssueWriteback] linear transition failed event=review_ready issue=<id> reason=...`. A failed comment is logged as `[IssueWriteback] linear comment failed ...`. Neither failure undoes the other action or affects the task.
-- Moving Linear issues is available only in the desktop app. See [headless write-back](notifications-and-webhooks.md#reporting-back-to-the-issue-tracker-write-back).
 
 Azure Boards move rules:
 
@@ -114,7 +113,7 @@ Other desktop settings details:
 
 Headless write-back is also off by default. It uses existing import metadata and does not import issues. Use the `writeback` key in the `--config` file; see [headless write-back configuration](notifications-and-webhooks.md#reporting-back-to-the-issue-tracker-write-back).
 
-Jira and Azure Boards also support their optional `review_ready` status and state moves in headless runs. Jira's comment can be switched off independently of its move. Headless Linear has a comment toggle only; it cannot move the issue's state.
+Linear, Jira and Azure Boards support optional `review_ready` moves in headless runs. Jira's comment can be switched off independently of its move. For Linear, `linear: true` posts comments only. To enable the move, use the object form of `writeback.linear` with `enabled: true`, `transitionOnReview: true` and a valid `transitionStateName` from the issue's team. Headless commands do not read the desktop move setting. See the [CLI configuration rules](CLI-USAGE.md#credentials).
 
 ## What the comment says
 
@@ -209,7 +208,7 @@ The [delivery history guide](notifications-and-webhooks.md#delivery-history) exp
 | Azure Boards comment appears but the work item does not move | The target state is unknown or not allowed for the work item type. A `transition failed` line is in the app log. | Use a state the work item can reach, and check the spelling. |
 | Linear comment appears but the issue does not move | **Move issue when ready for review** is off, the event was not `review_ready`, or the issue's team has no workflow state with the target name. Nothing is logged for a missing match. | Turn on the move setting, confirm the task was ready for review, and check the spelling of the state name against the issue's team workflow. |
 | Linear issue does not move, and a `linear transition failed` line is in the app log | The state lookup or update failed, or the API key cannot update the issue. | Read the `reason=` and check the key's permissions. |
-| Linear issue does not move in a `cli.js run` or `serve` run | Headless write-back posts Linear comments only. The workflow-state option is desktop-only. | Move the issue manually or use the desktop app. |
+| Linear issue does not move in a `cli.js run` or `serve` run | `linear: true` enables comments only, `transitionOnReview` is off, the outcome is not `review_ready`, or the `issue_transition` receipt gives the reason. | Use the [object form](#headless-run-and-serve) and check the `issue_transition` reason with `cli.js receipts <spec> --project <dir>` (see [Delivery receipts](CLI-USAGE.md#delivery-receipts)). For `state_unavailable`, no state in the issue's team has that name. For `rejected` or `lookup_failed`, check the API key's permissions. |
 | No comment when the PR is opened | `pr_opened` is webhook-only. | Expect the comment when the task is ready for review. The link is in that comment. |
 
 What to check first: the toggle, then the task's metadata, then the credentials, then the app log.

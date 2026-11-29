@@ -15,6 +15,8 @@ export default defineConfig({
     // per-file budget TaskEditDialog-dismissal.test.tsx already uses; a real
     // hang still fails.
     testTimeout: 20_000,
+    // zeenha fork: setup/teardown hooks hit the same cold-import slowdown.
+    hookTimeout: 20_000,
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json', 'html', 'json-summary'],

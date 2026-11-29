@@ -177,14 +177,18 @@ The command never reads the desktop app's settings. Credentials come from the en
   "writeback": {
     "github": true,
     "gitlab": false,
-    "linear": false,
+    "linear": { "enabled": true, "transitionOnReview": true, "transitionStateName": "In Review" },
     "jira": { "enabled": false, "comment": true, "transitionOnReview": false, "transitionStatusName": "In Review" },
     "azureBoards": { "enabled": false, "transitionOnReview": false, "transitionStateName": "Resolved" }
   }
 }
 ```
 
-Setting `linear` to `true` enables comments only; moving a Linear issue to another workflow state is desktop-only.
+- Omit `linear` or set it to `false` to turn off Linear write-back. Set it to `true` to post comments only, as before.
+- In the object form, `enabled: true` enables comments. With `transitionOnReview: true` as well, the issue moves only on a `review_ready` outcome. Failed, blocked, paused and stopped runs never move the issue.
+- Whenever `transitionOnReview` is `true`, `transitionStateName` is required. It must be non-blank, at most 100 characters and free of control characters. The name is checked when the config loads: an invalid name makes `run` exit with code 1 and prevents `serve` from starting.
+- The name is matched only against workflow states in the issue's own team, ignoring case and surrounding spaces. `LINEAR_API_KEY` must have permission to update issues.
+- The move has its own [`issue_transition` delivery receipt](#delivery-receipts), separate from the comment receipt. Reasons can include `state_unavailable`, `rejected` or `lookup_failed`. The move result never changes the task status or exit code.
 
 See [notifications-and-webhooks.md](notifications-and-webhooks.md#reporting-back-to-the-issue-tracker-write-back) for the credentials, CI fallbacks and rules.
 
@@ -236,9 +240,23 @@ These match the app:
 
 Differences from the app:
 
-- Memory is on, as in the app, but it lives in a separate file per project, `.auto-claude/memory.db` in the main checkout, not in the app's data folder. Memories recorded by the CLI are not shown in the app, and the CLI does not see the app's memories. Embeddings use a local Ollama model when one is running and an offline fallback otherwise; the app's hosted embedding settings are not read. Set `"memory": { "enabled": false }` in the `--config` file to turn memory off.
+- Memory is on, as in the app, but it lives in a separate file per project, `.auto-claude/memory.db` in the main checkout, not in the app's data folder. Memories recorded by the CLI are not shown in the app, and the CLI does not see the app's memories. Retrieval uses a local Ollama embedding model when one is available, or keyword search otherwise. Headless runs do not read the app's hosted embedding settings or use hosted embeddings. Set `"memory": { "enabled": false }` in the `--config` file to turn memory off.
 - No desktop notifications.
 - The task's status is not shown in the Kanban board.
+
+To see the memory mode in the run log, use `--verbose` for text output or look
+for `type: "log"` events in `--json` output. When memory first initializes, the
+log shows `memory: retrieval mode <mode>` with ` (reason: <code>)` appended if
+there is a fallback reason. For example:
+
+```text
+memory: retrieval mode local_embeddings
+memory: retrieval mode keyword (reason: ollama_unreachable)
+```
+
+The mode is logged once per database per process, so `serve` does not repeat
+it when later tasks reuse the same database. When memory is off, each run logs
+`memory: disabled` instead.
 
 ### GitHub Actions example
 
@@ -371,6 +389,7 @@ Pass a spec id or a path to a spec directory inside the selected checkout's `.au
 | `config.values` | Project settings such as `bashSandbox` and `webFetchProvider` are recognized. |
 | `config.webhook` | The webhook is checked locally, without sending anything. Invalid URLs warn for `run` and can block `serve`. |
 | `sandbox.tools` | The configured Bash sandbox mode is off or supported with its required tool available. |
+| `memory.retrieval` | Non-blocking, based on config only. Enabled memory reports `valid` with `details: { "mode": "not_detected", "hostedEmbeddings": false }`. Disabled memory reports `not_applicable` with `details: { "mode": "disabled" }`. The check does not open or create `memory.db` or probe Ollama. |
 | `queue.owner` | In daemon mode, checks whether another process holds the project queue lock. |
 | `spec.found` | The requested spec has a `spec.md` file. |
 | `spec.metadata` | `task_metadata.json` is readable and parses as JSON, or defaults are used. |

@@ -57,6 +57,59 @@
       "ambiguous_response": "The response did not confirm delivery."
     }
   },
+  "verificationEvidence": {
+    "title": "Automated checks",
+    "loading": "Loading check evidence…",
+    "loadError": "Could not read the check evidence.",
+    "refresh": "Refresh",
+    "states": {
+      "verified_fresh": "Verified against a fresh base",
+      "fallback": "Checked with a fallback",
+      "failed": "Checks failed",
+      "skipped": "Checks skipped",
+      "unavailable": "No current evidence"
+    },
+    "reasons": {
+      "fetch_failed": "The base could not be fetched, so the local copy of the base was used.",
+      "fetched_ref_mismatch": "The checks used a local base branch, not the fetched remote base.",
+      "base_missing": "The base branch was not found, so the task was checked without merging it.",
+      "merge_failed": "The task could not be merged with the base, so it was checked without merging.",
+      "temp_worktree_failed": "A temporary checkout could not be created, so the checks ran in the task worktree.",
+      "missing": "No check evidence has been recorded for this task.",
+      "legacy": "QA approved this task before check evidence was recorded.",
+      "interrupted": "The last check run did not finish.",
+      "corrupt": "The check evidence could not be read.",
+      "unknown": "The current state of the task or base could not be determined.",
+      "task_changed": "The task changed since this check.",
+      "base_changed": "The base moved since this check.",
+      "config_changed": "The verify commands or base branch changed since this check.",
+      "command_failed": "A verify command failed.",
+      "base_conflict": "The task conflicts with the base.",
+      "timed_out": "A verify command timed out."
+    },
+    "baseModes": {
+      "fresh_merged": "Merged with the fetched base",
+      "fresh_contained": "Already contains the fetched base",
+      "local_merged": "Merged with the local base",
+      "local_contained": "Already contains the local base",
+      "unmerged": "Not merged with the base"
+    },
+    "fields": {
+      "taskHead": "Task commit",
+      "testedTree": "Tested tree",
+      "baseCommit": "Base commit",
+      "baseRef": "Base branch",
+      "baseFetched": "Base",
+      "configFingerprint": "Check configuration",
+      "checkedAt": "Checked at",
+      "failedCommand": "Command {{index}} of {{count}}"
+    },
+    "values": {
+      "fetched": "Fetched",
+      "notFetched": "Not fetched"
+    },
+    "dirtyAtRunNote": "Uncommitted changes in the task worktree at check time were not tested."
+  },
   "dependencies": {
     "title": "Depends on",
     "add": "Add dependency: {{title}}",
@@ -66,6 +119,7 @@
     "cycleError": "This would create a dependency cycle: {{path}}",
     "selfError": "A task cannot depend on itself.",
     "unknownError": "One of the selected dependencies no longer exists.",
+    "restoredUnavailable": "Some saved prerequisites are no longer available: {{titles}}. Remove them or pick other tasks.",
     "searchPlaceholder": "Search tasks...",
     "waitingFor": "Waiting for {{title}}",
     "waitingForMore": " +{{count}} more",
@@ -416,6 +470,7 @@
       "useProjectDefaultWithBranch": "Use project default ({{branch}})",
       "searchBranches": "Search branches...",
       "noBranchesFound": "No branches found",
+      "restoredBranchUnavailable": "The saved base branch \"{{branch}}\" is no longer available. Pick another branch or use the project default.",
       "helpText": "Override the branch this task's worktree will be created from. Leave empty to use the project's configured default branch.",
       "pushNewBranchesLabel": "Automatically push new branch",
       "pushNewBranchesDescription": "Publish this task branch to GitHub and set upstream tracking automatically. Disable to keep it local-only.",
@@ -433,7 +488,8 @@
     "maxImagesError": "Maximum of {{count}} images allowed",
     "invalidTypeError": "Invalid image type. Allowed: {{types}}",
     "removeImage": "Remove image",
-    "processingError": "Failed to process image"
+    "processingError": "Failed to process image",
+    "submitFailed": "Couldn't send your feedback. Your text and images were kept, so you can try again."
   },
   "review": {
     "mergeTooltip": "Merges changes from the task's worktree branch back to your base branch. AI will resolve any conflicts. You can then choose whether to keep or remove the worktree."
