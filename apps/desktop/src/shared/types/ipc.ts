@@ -510,7 +510,7 @@ export interface ElectronAPI extends ScheduleAPI {
   // Context operations
   getProjectContext: (projectId: string) => Promise<IPCResult<ProjectContextData>>;
   refreshProjectIndex: (projectId: string) => Promise<IPCResult<ProjectIndex>>;
-  getMemoryStatus: (projectId: string) => Promise<IPCResult<MemorySystemStatus>>;
+  getMemoryStatus: (projectId: string, options?: { detect?: boolean }) => Promise<IPCResult<MemorySystemStatus>>;
   getOllamaContainerStatus: () => Promise<IPCResult<OllamaContainerStatus>>;
   startOllamaContainer: () => Promise<IPCResult<OllamaContainerStatus>>;
   searchMemories: (projectId: string, query: string) => Promise<IPCResult<ContextSearchResult[]>>;

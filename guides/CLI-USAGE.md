@@ -240,9 +240,23 @@ These match the app:
 
 Differences from the app:
 
-- Memory is on, as in the app, but it lives in a separate file per project, `.auto-claude/memory.db` in the main checkout, not in the app's data folder. Memories recorded by the CLI are not shown in the app, and the CLI does not see the app's memories. Embeddings use a local Ollama model when one is running and an offline fallback otherwise; the app's hosted embedding settings are not read. Set `"memory": { "enabled": false }` in the `--config` file to turn memory off.
+- Memory is on, as in the app, but it lives in a separate file per project, `.auto-claude/memory.db` in the main checkout, not in the app's data folder. Memories recorded by the CLI are not shown in the app, and the CLI does not see the app's memories. Retrieval uses a local Ollama embedding model when one is available, or keyword search otherwise. Headless runs do not read the app's hosted embedding settings or use hosted embeddings. Set `"memory": { "enabled": false }` in the `--config` file to turn memory off.
 - No desktop notifications.
 - The task's status is not shown in the Kanban board.
+
+To see the memory mode in the run log, use `--verbose` for text output or look
+for `type: "log"` events in `--json` output. When memory first initializes, the
+log shows `memory: retrieval mode <mode>` with ` (reason: <code>)` appended if
+there is a fallback reason. For example:
+
+```text
+memory: retrieval mode local_embeddings
+memory: retrieval mode keyword (reason: ollama_unreachable)
+```
+
+The mode is logged once per database per process, so `serve` does not repeat
+it when later tasks reuse the same database. When memory is off, each run logs
+`memory: disabled` instead.
 
 ### GitHub Actions example
 
@@ -375,6 +389,7 @@ Pass a spec id or a path to a spec directory inside the selected checkout's `.au
 | `config.values` | Project settings such as `bashSandbox` and `webFetchProvider` are recognized. |
 | `config.webhook` | The webhook is checked locally, without sending anything. Invalid URLs warn for `run` and can block `serve`. |
 | `sandbox.tools` | The configured Bash sandbox mode is off or supported with its required tool available. |
+| `memory.retrieval` | Non-blocking, based on config only. Enabled memory reports `valid` with `details: { "mode": "not_detected", "hostedEmbeddings": false }`. Disabled memory reports `not_applicable` with `details: { "mode": "disabled" }`. The check does not open or create `memory.db` or probe Ollama. |
 | `queue.owner` | In daemon mode, checks whether another process holds the project queue lock. |
 | `spec.found` | The requested spec has a `spec.md` file. |
 | `spec.metadata` | `task_metadata.json` is readable and parses as JSON, or defaults are used. |

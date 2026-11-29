@@ -114,8 +114,10 @@
       "openai": "OpenAI",
       "voyage": "Voyage AI",
       "google": "Google AI",
-      "azure": "Azure OpenAI"
+      "azure": "Azure OpenAI",
+      "openrouterLegacy": "OpenRouter (no longer supported)"
     },
+    "legacyOpenRouterNotice": "OpenRouter embeddings are not supported. Memory uses Ollama or keyword search instead. Stored memories are unchanged.",
     "ollamaConfig": "Ollama Configuration",
     "checking": "Checking...",
     "connected": "Connected",
