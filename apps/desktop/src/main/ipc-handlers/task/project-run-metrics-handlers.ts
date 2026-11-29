@@ -6,11 +6,15 @@ import path from 'path';
 import { IPC_CHANNELS, getSpecsDir } from '../../../shared/constants';
 import type { IPCResult } from '../../../shared/types';
 import type { ProjectRunMetrics, ProjectRunMetricsRequest } from '../../../shared/types/run-metrics';
+import { MetricsInputCache } from '../../ai/logging/metrics-input-cache';
 import { buildProjectRunMetrics, loadProjectRunMetricInputs } from '../../ai/logging/project-run-metrics';
 import { projectStore } from '../../project-store';
 import { ensureAbsolutePath } from '../../utils/path-helpers';
 
 const MAX_PERIOD_DAYS = 3650;
+
+// zeenha fork: a period switch or Refresh re-checks every file but re-reads only changed ones.
+const metricsInputCache = new MetricsInputCache();
 
 function isValidPeriod(value: unknown): value is number | null {
   return (
@@ -54,7 +58,7 @@ export function registerProjectRunMetricsHandlers(): void {
           }));
 
         const specsDir = path.join(ensureAbsolutePath(project.path), getSpecsDir(project.autoBuildPath));
-        const inputs = await loadProjectRunMetricInputs(tasks, specsDir);
+        const inputs = await loadProjectRunMetricInputs(tasks, specsDir, { cache: metricsInputCache });
         return { success: true, data: buildProjectRunMetrics(inputs, { periodDays }) };
       } catch (error) {
         console.error('[PROJECT_RUN_METRICS_GET] Failed to build project run metrics:', error);

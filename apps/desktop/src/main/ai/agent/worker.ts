@@ -41,6 +41,12 @@ import type { Tool as AITool } from 'ai';
 import type { SessionConfig, StreamEvent, SessionResult } from '../session/types';
 import { BuildOrchestrator } from '../orchestration/build-orchestrator';
 import { QALoop } from '../orchestration/qa-loop';
+import {
+  computeVerificationConfigFingerprint,
+  createEvidenceRecordingGate,
+  filterVerifyCommands,
+} from '../orchestration/verification-evidence';
+import { readTaskHead } from '../orchestration/verification-facts';
 import { runVerifyGate, type VerifyGateResult } from '../orchestration/verify-gate';
 import { readProjectRepoConfig } from '../worktree/project-repo-config';
 import { SpecOrchestrator } from '../orchestration/spec-orchestrator';
@@ -410,18 +416,28 @@ function createVerifyGate(
 ): (signal?: AbortSignal) => Promise<VerifyGateResult> {
   return (signal) => {
     const projectPath = session.mainProjectDir ?? session.projectDir;
-    const repoConfig = readProjectRepoConfig(projectPath);
-    if (repoConfig.verifyCommands) {
-      postLog(`Running the QA verify gate: ${repoConfig.verifyCommands.join(' ; ')}`);
+    const { baseBranch: configuredBase, verifyCommands: commands } = readProjectRepoConfig(projectPath);
+    const baseBranch = session.baseBranch ?? configuredBase ?? 'main';
+    if (commands) {
+      postLog(`Running the QA verify gate: ${commands.join(' ; ')}`);
     }
-    return runVerifyGate({
+    const inner = (gateSignal?: AbortSignal) => runVerifyGate({
       worktreePath: session.projectDir,
       projectPath,
-      baseBranch: session.baseBranch ?? repoConfig.baseBranch ?? 'main',
-      commands: repoConfig.verifyCommands,
-      signal,
+      baseBranch,
+      commands,
+      signal: gateSignal,
       env: buildChildEnv(process.env, { passthrough: securityProfile.envPassthrough }),
     });
+    return createEvidenceRecordingGate(inner, {
+      // zeenha fork: desktop QA-only has no sourceSpecDir, so it writes only
+      // the worktree copy. Readers look in both spec dirs.
+      specDirs: [session.specDir, session.sourceSpecDir],
+      configFingerprint: computeVerificationConfigFingerprint({ commands, baseBranch }),
+      commandCount: filterVerifyCommands(commands).length,
+      readTaskHead: () => readTaskHead(session.projectDir),
+      log: postLog,
+    })(signal);
   };
 }
 
