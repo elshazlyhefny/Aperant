@@ -115,11 +115,15 @@ export interface ProjectRunMetrics {
   generatedAt: string;
   /** Tasks scanned in the period. */
   taskCount: number;
-  /** Tasks with valid metrics. */
+  /** Tasks with readable metrics. */
   included: number;
   excluded: { missing: number; corrupt: number };
   completedTasks: number;
-  failedBeforeWork: {
+  /**
+   * In-period tasks whose current status is 'error', with or without sessions,
+   * including missing or corrupt metrics files. This does not imply no work ran.
+   */
+  errorTasks: {
     count: number;
     /** Capped at 50 entries. */
     tasks?: Array<{ specId: string; title?: string }>;
@@ -128,10 +132,13 @@ export interface ProjectRunMetrics {
     sessions: number;
     durationMs: number;
     tokens: RunMetricsTokens;
+    /** Recorded input + output; cache reads are already included in input. */
     totalTokens: number;
+    /** Shared budgetTokens() applied to each task's summed tokens (matching Usage), then summed across tasks. */
+    budgetTokens: number;
   };
   /** Null when there are no completed tasks. */
-  perCompletedTask: { totalTokens: number; durationMs: number } | null;
+  perCompletedTask: { totalTokens: number; budgetTokens: number; durationMs: number } | null;
   qa: {
     tasksWithQa: number;
     totalIterations: number;
