@@ -162,7 +162,11 @@ function cleanupTestDirs(): void {
 const TRUSTED_EVENT = { senderFrame: { url: "http://localhost:5173" } };
 process.env.ELECTRON_RENDERER_URL = "http://localhost:5173";
 
-describe("IPC Handlers", { timeout: 30000 }, () => {
+// zeenha fork: the first test cold-imports the whole ipc-handlers module graph.
+// With other task worktrees' suites sharing the CPU (load ~29 on 8 cores) that
+// took 27.8s even with this file run alone, and timed out at 30s in the full
+// suite. 60s gives headroom; a real hang still fails.
+describe("IPC Handlers", { timeout: 60000 }, () => {
   let ipcMain: EventEmitter & {
     handlers: Map<string, Function>;
     invokeHandler: (channel: string, event: unknown, ...args: unknown[]) => Promise<unknown>;

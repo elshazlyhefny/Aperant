@@ -537,10 +537,35 @@ export const WORKTREE_CREATE_PR_ERROR_CODES = [
   'GH_FAILED',
   'MR_FAILED',
   'RETRIES_EXHAUSTED',
+  'VERIFICATION_MISMATCH',
+  'VERIFICATION_UNAVAILABLE',
   'UNKNOWN'
 ] as const;
 
 export type WorktreeCreatePRErrorCode = typeof WORKTREE_CREATE_PR_ERROR_CODES[number];
+
+/** zeenha fork: the ordered reasons verification can refuse to publish a task branch. */
+export const CREATE_PR_VERIFICATION_REASONS = [
+  'record_missing',
+  'record_unreadable',
+  'record_not_passed',
+  'record_fallback',
+  'base_unavailable',
+  'base_changed',
+  'tree_changed',
+  'config_changed',
+] as const;
+
+export type CreatePRVerificationReason = typeof CREATE_PR_VERIFICATION_REASONS[number];
+
+export interface CreatePRVerificationDetails {
+  reason: CreatePRVerificationReason;
+  recordTree?: string;
+  candidateTree?: string;
+  recordBase?: string;
+  freshBase?: string;
+  candidateCommit?: string;
+}
 
 /**
  * Result of creating a PR from a worktree
@@ -554,6 +579,19 @@ export interface WorktreeCreatePRResult {
   alreadyExists?: boolean;
   /** zeenha fork: files that conflict with the latest base (errorCode BASE_CONFLICT). */
   conflictFiles?: string[];
+  /** zeenha fork: explain why automated verification did not authorize publication. */
+  verification?: CreatePRVerificationDetails;
+  automatedChecksConfigured?: boolean;
+}
+
+/** zeenha fork: run automated checks again for a PR target, without publishing. */
+export interface WorktreeRefreshVerificationOptions {
+  targetBranch?: string;
+}
+
+export interface WorktreeRefreshVerificationResult {
+  state: 'verified_fresh' | 'fallback' | 'failed' | 'skipped' | 'not_configured' | 'busy' | 'error';
+  description?: string;
 }
 
 /**

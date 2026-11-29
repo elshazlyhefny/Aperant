@@ -7,6 +7,7 @@ import { IPC_CHANNELS } from '../../shared/constants';
 import { registerEnvHandlers } from '../ipc-handlers/env-handlers';
 import { hashWebhookUrl } from '../project-webhook-approval';
 import { generateProjectWebhookSecret, type ProjectWebhookSigningRecord } from '../project-webhook-signing';
+import { SecureStorageUnavailableError } from '../secure-storage/secret-storage';
 import { verifyWebhookSignature, WEBHOOK_SIGNATURE_HEADER, WEBHOOK_TIMESTAMP_HEADER } from '../task-webhook-core';
 
 vi.mock('@electron-toolkit/utils', () => ({ is: { dev: true } }));
@@ -104,6 +105,24 @@ describe('project webhook signing IPC', () => {
     expect(rotated).toEqual({ success: true, data: { secret: mocks.record?.secret, createdAt: CREATED_AT } });
     expect(rotated).not.toEqual(initial);
     expect(mocks.createProjectWebhookSecret.mock.calls).toEqual([[root, HASH], [root, HASH]]);
+  });
+
+  it('reports secure storage unavailability when webhook secret generation fails', async () => {
+    mocks.createProjectWebhookSecret.mockImplementationOnce(() => {
+      throw new SecureStorageUnavailableError();
+    });
+
+    expect(await invoke(GENERATE, HASH)).toEqual({ success: false, error: 'SECURE_STORAGE_UNAVAILABLE' });
+  });
+
+  it('sanitizes unexpected webhook secret generation failures', async () => {
+    mocks.createProjectWebhookSecret.mockImplementationOnce(() => {
+      throw new Error(`Failed to persist ${PROJECT_SECRET}`);
+    });
+
+    const result = await invoke(GENERATE, HASH);
+    expect(result).toEqual({ success: false, error: 'secret_unavailable' });
+    expect(JSON.stringify(result)).not.toContain(PROJECT_SECRET);
   });
 
   it.each([

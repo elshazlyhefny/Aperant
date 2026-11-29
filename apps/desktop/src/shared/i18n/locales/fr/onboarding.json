@@ -73,6 +73,7 @@
       "tokenSaved": "Jeton enregistré",
       "tokenSavedDescription": "Votre jeton a été enregistré avec succès.",
       "tokenSaveFailed": "Échec de l'enregistrement du jeton",
+      "secureStorageUnavailable": "Le stockage sécurisé des identifiants est indisponible sur ce système. Le jeton n'a pas été enregistré. Connectez-vous via la CLI Claude ou depuis le terminal, ou activez le trousseau de votre système (libsecret ou KWallet sous Linux) et réessayez.",
       "tryAgain": "Veuillez réessayer."
     },
     "alerts": {
