@@ -23,9 +23,9 @@ vi.mock('../../../worktree-paths', () => ({ findTaskWorktree: worktree.find }));
 const settings = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
 vi.mock('../../../settings-utils', () => ({ readSettingsFile: () => settings.value }));
 
-// zeenha fork: the base-branch fallback probes git, and the first getToolPath
-// call ran cold git detection (PATH probing plus `git --version`), which pushed
-// a loaded full-suite run past the 5s timeout. Detection is not under test.
+// The 'main' fallback probes git for a trunk branch. The first real
+// getToolPath('git') runs CLI tool detection, which took over 5s on a loaded
+// machine and timed this test out. Git itself still runs; only the lookup is stubbed.
 vi.mock('../../../cli-tool-manager', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../cli-tool-manager')>()),
   getToolPath: (tool: string) => tool,

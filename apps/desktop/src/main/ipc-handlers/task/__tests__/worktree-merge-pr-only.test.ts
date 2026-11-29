@@ -24,9 +24,9 @@ vi.mock('electron', () => ({
   app: { getPath: () => os.tmpdir(), isPackaged: false, on: vi.fn() },
 }));
 
-// zeenha fork: past the guard the handler calls git, and the first getToolPath
-// call ran cold git detection (PATH probing plus `git --version`), which pushed
-// a loaded full-suite run past the 5s timeout. Detection is not under test.
+// Resolve git by name. Real detection spawns `git --version` and
+// `npm config get prefix` on first use, which made the past-the-guard test
+// take about 1s and time out under a loaded full-suite run.
 vi.mock('../../../cli-tool-manager', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../cli-tool-manager')>()),
   getToolPath: (tool: string) => tool,
