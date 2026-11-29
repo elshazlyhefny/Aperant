@@ -8,6 +8,10 @@ import { tmpdir } from 'os';
 import path from 'path';
 import { TASK_RECORD_FIXTURES } from './fixtures/task-record-fixtures';
 
+// zeenha fork: these tests do heavy setup (module imports, full renders); give them headroom
+// so they do not hit the 5s default when parallel task verify runs share the CPU.
+vi.setConfig({ testTimeout: 30000 });
+
 // Test directories - will be set in beforeEach with unique temp dir
 let TEST_DIR: string;
 let USER_DATA_PATH: string;

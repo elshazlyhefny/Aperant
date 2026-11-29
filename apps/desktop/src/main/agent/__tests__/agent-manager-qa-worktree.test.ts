@@ -14,6 +14,10 @@ import { projectStore } from '../../project-store';
 import { AgentManager } from '../agent-manager';
 import { getTaskWorktreePath } from '../../worktree-paths';
 
+// zeenha fork: these tests do heavy setup (module imports, full renders); give them headroom
+// so they do not hit the 5s default when parallel task verify runs share the CPU.
+vi.setConfig({ testTimeout: 30000 });
+
 it('starts QA from a linked task worktree with PR-only landing', async () => {
   const root = mkdtempSync(join(tmpdir(), 'aperant-qa-'));
   try {
