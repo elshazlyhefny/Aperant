@@ -1,6 +1,6 @@
 /** @vitest-environment jsdom */
 import '@testing-library/jest-dom/vitest';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -63,7 +63,10 @@ describe('TaskDeliveryReceipts', () => {
     getTaskDeliveryReceipts.mockResolvedValue({ success: true, data: [skipped, comment, transition, webhook] });
     await renderHistory();
     expect(screen.getByRole('region', { name: 'Delivery history' })).toBeInTheDocument();
-    const [first, second, third, fourth] = await screen.findAllByRole('listitem');
+    const summary = await screen.findByRole('list', { name: 'Latest results' });
+    const rows = within(summary).getAllByRole('listitem');
+    expect(rows).toHaveLength(4);
+    const [first, second, third, fourth] = rows;
     expect(first).toHaveTextContent('Issue state change');
     expect(first).toHaveTextContent('Jira');
     expect(first).toHaveTextContent('Ready for review');
@@ -79,8 +82,108 @@ describe('TaskDeliveryReceipts', () => {
     expect(fourth).toHaveTextContent('Skipped');
     expect(fourth).toHaveTextContent('No linked issue was found.');
     expect(screen.getByText(/may still be underway or may have been interrupted/)).toBeInTheDocument();
-    expect(screen.getAllByRole('button')).toEqual([screen.getByRole('button', { name: 'Refresh' })]);
+    expect(screen.getAllByRole('button')).toEqual([
+      screen.getByRole('button', { name: 'Refresh' }),
+      screen.getByRole('button', { name: 'View full history (4)' }),
+    ]);
     expect(screen.queryByRole('link')).not.toBeInTheDocument();
+  });
+
+  it('summarizes an older failure followed by a success', async () => {
+    const older: DeliveryReceipt = {
+      id: 'old',
+      operation: 'webhook',
+      provider: 'slack',
+      event: 'pr_opened',
+      createdAt: '2026-11-27T10:00:00.000Z',
+      status: 'failed',
+      reason: 'rate_limited',
+    };
+    const newer: DeliveryReceipt = {
+      id: 'new',
+      operation: 'webhook',
+      provider: 'slack',
+      event: 'pr_opened',
+      createdAt: '2026-11-27T12:00:00.000Z',
+      status: 'delivered',
+    };
+    getTaskDeliveryReceipts.mockResolvedValue({ success: true, data: [older, newer] });
+    await renderHistory();
+
+    const summary = await screen.findByRole('list', { name: 'Latest results' });
+    const latest = within(summary).getByRole('listitem');
+    expect(latest).toHaveTextContent('Delivered');
+    expect(latest).not.toHaveTextContent('Failed');
+
+    fireEvent.click(screen.getByRole('button', { name: 'View full history (2)' }));
+    const history = screen.getByRole('list', { name: 'Full delivery history' });
+    const rows = within(history).getAllByRole('listitem');
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent('Delivered');
+    expect(rows[1]).toHaveTextContent('Failed');
+    expect(rows[1]).toHaveTextContent('The destination rate-limited the request.');
+  });
+
+  it('keeps a comment success separate from a state-change failure', async () => {
+    const rejected: DeliveryReceipt = {
+      ...transition,
+      createdAt: '2026-11-27T12:00:00.500Z',
+      status: 'failed',
+      reason: 'rejected',
+    };
+    getTaskDeliveryReceipts.mockResolvedValue({ success: true, data: [comment, rejected] });
+    await renderHistory();
+
+    const summary = await screen.findByRole('list', { name: 'Latest results' });
+    const rows = within(summary).getAllByRole('listitem');
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent('Issue state change');
+    expect(rows[0]).toHaveTextContent('Failed');
+    expect(rows[0]).toHaveTextContent('The destination rejected the request.');
+    expect(rows[1]).toHaveTextContent('Issue comment');
+    expect(rows[1]).toHaveTextContent('Delivered');
+  });
+
+  it('exposes an accessible, count-labelled disclosure', async () => {
+    getTaskDeliveryReceipts.mockResolvedValue({ success: true, data: [skipped, comment, transition, webhook] });
+    await renderHistory();
+
+    const showHistory = await screen.findByRole('button', { name: 'View full history (4)' });
+    expect(showHistory).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('list', { name: 'Full delivery history' })).not.toBeInTheDocument();
+
+    fireEvent.click(showHistory);
+    const hideHistory = screen.getByRole('button', { name: 'Hide full history' });
+    const history = screen.getByRole('list', { name: 'Full delivery history' });
+    expect(hideHistory).toHaveAttribute('aria-expanded', 'true');
+    expect(history.id).not.toBe('');
+    expect(hideHistory).toHaveAttribute('aria-controls', history.id);
+    const timestamps = within(history).getAllByRole('listitem').map((row) => row.querySelector('time')?.dateTime);
+    expect(timestamps).toEqual([
+      transition.createdAt,
+      webhook.createdAt,
+      comment.createdAt,
+      skipped.createdAt,
+    ]);
+
+    fireEvent.click(hideHistory);
+    expect(screen.getByRole('button', { name: 'View full history (4)' })).toHaveAttribute('aria-expanded', 'false');
+    expect(history).not.toBeInTheDocument();
+  });
+
+  it('gives a receipt without a provider its own row and invents no destination', async () => {
+    const linked: DeliveryReceipt = { ...comment, id: 'linked', event: 'blocked' };
+    getTaskDeliveryReceipts.mockResolvedValue({ success: true, data: [skipped, linked] });
+    await renderHistory();
+
+    const summary = await screen.findByRole('list', { name: 'Latest results' });
+    const rows = within(summary).getAllByRole('listitem');
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent('Jira');
+    expect(rows[1]).toHaveTextContent('Skipped');
+    for (const provider of Object.values(en.deliveryHistory.providers)) {
+      expect(rows[1]).not.toHaveTextContent(provider);
+    }
   });
 
   it('loads on opening and refreshes a late completion using the same task scope', async () => {
