@@ -364,3 +364,69 @@ describe('TaskQueueManager ai_review capacity', () => {
     expect(promotedOrder(promote)).toEqual(['q1']);
   });
 });
+
+// zeenha fork: an in_progress task left over from a previous app run, with no agent,
+// does not hold a parallel slot
+describe('TaskQueueManager idle in_progress capacity', () => {
+  beforeEach(() => { seq = 0; });
+
+  function setupWithSession(max: number, tasks: Task[], running: Set<string>, ranThisSession: Set<string>) {
+    const promote = vi.fn(async (taskId: string) => {
+      const t = tasks.find((x) => x.id === taskId);
+      if (t) t.status = 'in_progress' as Task['status'];
+      return { success: true };
+    });
+    const mgr = new TaskQueueManager({
+      getProjects: () => [makeProject('p1', max)],
+      getTasks: () => tasks,
+      promote,
+      isRunning: (id) => running.has(id),
+      hasRunThisSession: (id) => ranThisSession.has(id),
+    });
+    return { mgr, promote };
+  }
+
+  it('does not count an in_progress task that has not run since the app started', async () => {
+    const tasks = [makeTask('left', 'in_progress'), makeTask('q1', 'queue')];
+    const { mgr, promote } = setupWithSession(1, tasks, new Set(), new Set());
+    expect(mgr.getState('p1').idleInProgressTaskIds).toEqual(['left']);
+    await mgr.requestProcess('p1');
+    expect(promotedOrder(promote)).toEqual(['q1']);
+  });
+
+  it('counts an in_progress task whose agent is running', async () => {
+    const tasks = [makeTask('code', 'in_progress'), makeTask('q1', 'queue')];
+    const { mgr, promote } = setupWithSession(1, tasks, new Set(['code']), new Set(['code']));
+    await mgr.requestProcess('p1');
+    expect(promote).not.toHaveBeenCalled();
+    expect(mgr.getState('p1').idleInProgressTaskIds).toEqual([]);
+  });
+
+  it('counts an in_progress task between agents if it ran this session', async () => {
+    const tasks = [makeTask('handoff', 'in_progress'), makeTask('q1', 'queue')];
+    const { mgr, promote } = setupWithSession(1, tasks, new Set(), new Set(['handoff']));
+    await mgr.requestProcess('p1');
+    expect(promote).not.toHaveBeenCalled();
+  });
+
+  it('counts a task it just promoted before its agent starts', async () => {
+    const tasks = [makeTask('q1', 'queue'), makeTask('q2', 'queue')];
+    const { mgr, promote } = setupWithSession(1, tasks, new Set(), new Set());
+    await mgr.requestProcess('p1');
+    expect(promotedOrder(promote)).toEqual(['q1']);
+    expect(mgr.getState('p1').inProgressCount).toBe(1);
+  });
+
+  it('counts every in_progress task when no hasRunThisSession dependency is given', async () => {
+    const tasks = [makeTask('left', 'in_progress'), makeTask('q1', 'queue')];
+    const promote = vi.fn(async () => ({ success: true }));
+    const mgr = new TaskQueueManager({
+      getProjects: () => [makeProject('p1', 1)],
+      getTasks: () => tasks,
+      promote,
+      isRunning: () => false,
+    });
+    await mgr.requestProcess('p1');
+    expect(promote).not.toHaveBeenCalled();
+  });
+});
