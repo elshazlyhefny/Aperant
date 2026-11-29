@@ -7,6 +7,14 @@ export default defineConfig({
     environment: 'node',
     include: ['src/**/*.test.ts', 'src/**/*.test.tsx', 'src/**/*.spec.ts', 'src/**/*.spec.tsx'],
     exclude: ['node_modules', 'dist', 'out'],
+    // zeenha fork: the 5s default is too tight on a machine shared with other
+    // task worktrees running their own suites. Tests that cold-import a large
+    // module graph inside the test (e.g. project-store after vi.resetModules)
+    // or render a heavy component timed out in different files on each loaded
+    // run, so the verify gate failed with no code fault. 20s matches the
+    // per-file budget TaskEditDialog-dismissal.test.tsx already uses; a real
+    // hang still fails.
+    testTimeout: 20_000,
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json', 'html', 'json-summary'],

@@ -9,7 +9,8 @@ import type {
   ProjectEnvConfig,
   GitStatus,
   KanbanPreferences,
-  GitBranchDetail
+  GitBranchDetail,
+  ProjectReadinessReport
 } from '../../shared/types';
 
 // Tab state interface (persisted in main process)
@@ -94,6 +95,7 @@ export interface ProjectAPI {
   checkGitStatus: (projectPath: string) => Promise<IPCResult<GitStatus>>;
   initializeGit: (projectPath: string) => Promise<IPCResult<InitializationResult>>;
   getSandboxAvailability: () => Promise<IPCResult<import('../../shared/types/project').SandboxAvailability>>;
+  checkProjectReadiness: (projectId: string) => Promise<IPCResult<ProjectReadinessReport>>;
 
   // Ollama Model Detection
   checkOllamaStatus: (baseUrl?: string) => Promise<IPCResult<{
@@ -283,6 +285,10 @@ export const createProjectAPI = (): ProjectAPI => ({
 
   getSandboxAvailability: (): Promise<IPCResult<import('../../shared/types/project').SandboxAvailability>> =>
     ipcRenderer.invoke(IPC_CHANNELS.SANDBOX_GET_AVAILABILITY),
+
+  // zeenha fork: read-only project readiness check
+  checkProjectReadiness: (projectId: string): Promise<IPCResult<ProjectReadinessReport>> =>
+    ipcRenderer.invoke(IPC_CHANNELS.PROJECT_READINESS_CHECK, projectId),
 
   listOllamaEmbeddingModels: (baseUrl?: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.OLLAMA_LIST_EMBEDDING_MODELS, baseUrl),
