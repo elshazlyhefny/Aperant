@@ -24,6 +24,14 @@ vi.mock('electron', () => ({
   app: { getPath: () => os.tmpdir(), isPackaged: false, on: vi.fn() },
 }));
 
+// Past the guard, the merge path runs git. The first real getToolPath('git')
+// runs CLI tool detection, which took over 5s on a loaded machine and timed the
+// positive control out. Git itself still runs; only the lookup is stubbed.
+vi.mock('../../../cli-tool-manager', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../cli-tool-manager')>()),
+  getToolPath: (tool: string) => tool,
+}));
+
 const ref = vi.hoisted(() => ({ settings: {} as Record<string, unknown>, path: '' }));
 vi.mock('../shared', () => ({
   findTaskAndProject: () => ({
