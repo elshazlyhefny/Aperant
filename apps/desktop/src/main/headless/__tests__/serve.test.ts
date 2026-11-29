@@ -291,13 +291,20 @@ describe('runServe queue', () => {
     expect(await p).toBe(0);
     const records = out.join('').trim().split('\n').map((line) => JSON.parse(line));
     expect(records).toEqual(expect.arrayContaining([
-      expect.objectContaining({ type: 'daemon-log', taskId: '001-a' }),
-      expect.objectContaining({ type: 'result', taskId: '001-a', exitCode: 0 }),
+      // zeenha fork: verification is visible without changing the completion status.
+      expect.objectContaining({
+        type: 'daemon-log', taskId: '001-a',
+        message: '001-a finished: human_review (completed) verification=unavailable/missing',
+      }),
+      expect.objectContaining({
+        type: 'result', taskId: '001-a', kind: 'success', exitCode: 0,
+        verification: { state: 'unavailable', reason: 'missing' },
+      }),
     ]));
     expect(records.filter((record) => record.type === 'delivery-receipts')).toMatchObject([
       { taskId: '001-a', spec: '001-a', receipts: [{ operation: 'webhook', status: 'delivered' }] },
     ]);
-    expect(plan('001-a').status).toBe('human_review');
+    expect(plan('001-a')).toMatchObject({ status: 'human_review', reviewReason: 'completed' });
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
