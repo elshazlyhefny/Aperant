@@ -6,6 +6,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import type {
+  Idea,
   IdeationConfig,
   IdeationGenerationStatus,
   IdeationType
@@ -26,6 +27,9 @@ const mockLoadTasks = vi.hoisted(() => vi.fn());
 const mockSetIdeaTaskId = vi.hoisted(() => vi.fn());
 const mockClearSelection = vi.hoisted(() => vi.fn());
 const mockConvertIdeaToTask = vi.hoisted(() => vi.fn());
+const mockCaptureOwner = vi.hoisted(() => vi.fn<(projectId: string) => () => boolean>(() => () => true));
+const mockDismissIdea = vi.hoisted(() => vi.fn());
+const mockElectronDismissIdea = vi.hoisted(() => vi.fn());
 const mockStoreState = vi.hoisted(() => ({
   session: null as { ideas: Array<{ id: string; status: string }> } | null,
   selectedIds: new Set<string>()
@@ -66,13 +70,15 @@ vi.mock('../../../../stores/ideation-store', () => {
         session: mockStoreState.session,
         selectedIds: mockStoreState.selectedIds,
         setIdeaTaskId: mockSetIdeaTaskId,
-        clearSelection: mockClearSelection
+        clearSelection: mockClearSelection,
+        dismissIdea: mockDismissIdea
       })
     }
   );
 
   return {
     useIdeationStore,
+    captureIdeationOwner: mockCaptureOwner,
     loadIdeation: mockLoadIdeation,
     generateIdeation: mockGenerateIdeation,
     refreshIdeation: mockRefreshIdeation,
@@ -88,13 +94,29 @@ vi.mock('../../../../stores/ideation-store', () => {
   };
 });
 
+const draftIdea: Idea = {
+  id: 'draft',
+  type: 'code_improvements',
+  title: 'Improve code',
+  description: 'Simplify the implementation',
+  rationale: 'Make maintenance easier',
+  status: 'draft',
+  createdAt: new Date(),
+  buildsUpon: [],
+  estimatedEffort: 'small',
+  affectedFiles: [],
+  existingPatterns: []
+};
+
 describe('useIdeation', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockCaptureOwner.mockImplementation(() => () => true);
     mockStoreState.session = null;
     mockStoreState.selectedIds = new Set<string>();
     (window as unknown as { electronAPI: unknown }).electronAPI = {
-      convertIdeaToTask: mockConvertIdeaToTask
+      convertIdeaToTask: mockConvertIdeaToTask,
+      dismissIdea: mockElectronDismissIdea
     } as never;
   });
 
@@ -220,6 +242,38 @@ describe('useIdeation', () => {
     expect('setShowEnvConfigModal' in result.current).toBe(false);
   });
 
+  it('skips writing the task ID for a superseded owner but still reloads tasks', async () => {
+    mockCaptureOwner.mockReturnValueOnce(() => false);
+    mockConvertIdeaToTask.mockResolvedValueOnce({ success: true, data: { id: 'task-draft' } });
+    const { result } = renderHook(() => useIdeation('project-1'));
+
+    await act(async () => {
+      await result.current.handleConvertToTask(draftIdea);
+    });
+
+    expect(mockConvertIdeaToTask).toHaveBeenCalledWith('project-1', draftIdea.id);
+    expect(mockSetIdeaTaskId).not.toHaveBeenCalled();
+    expect(mockLoadTasks).toHaveBeenCalledExactlyOnceWith('project-1');
+    expect(mockToast).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('applies dismissal only for the current owner (current: %s)', async (isCurrent) => {
+    mockCaptureOwner.mockReturnValueOnce(() => isCurrent);
+    mockElectronDismissIdea.mockResolvedValueOnce({ success: true });
+    const { result } = renderHook(() => useIdeation('project-1'));
+
+    await act(async () => {
+      await result.current.handleDismiss(draftIdea);
+    });
+
+    expect(mockElectronDismissIdea).toHaveBeenCalledExactlyOnceWith('project-1', draftIdea.id);
+    if (isCurrent) {
+      expect(mockDismissIdea).toHaveBeenCalledExactlyOnceWith(draftIdea.id);
+    } else {
+      expect(mockDismissIdea).not.toHaveBeenCalled();
+    }
+  });
+
   describe('handleConvertSelected', () => {
     const setIdeas = (statuses: Record<string, string>, selected: string[]) => {
       mockStoreState.session = {
@@ -280,6 +334,36 @@ describe('useIdeation', () => {
       expect(mockClearSelection).toHaveBeenCalledTimes(1);
       expect(mockToast).toHaveBeenCalledTimes(1);
       expect(mockToast.mock.calls[0][0].variant).not.toBe('destructive');
+    });
+
+    it('skips store writes after switching away and back but still reports bulk success', async () => {
+      setIdeas({ a: 'draft', b: 'draft' }, ['a', 'b']);
+      let isOriginalOwner = true;
+      // The original activation becomes stale while the first conversion is pending.
+      // A fresh capture would see the project as current again in its new activation.
+      mockCaptureOwner.mockReturnValueOnce(() => isOriginalOwner);
+      mockConvertIdeaToTask
+        .mockImplementationOnce(async () => {
+          isOriginalOwner = false;
+          return ok('a');
+        })
+        .mockResolvedValueOnce(ok('b'));
+      const { result } = renderHook(() => useIdeation('project-1'));
+
+      await act(async () => {
+        await result.current.handleConvertSelected();
+      });
+
+      expect(mockConvertIdeaToTask).toHaveBeenCalledTimes(2);
+      expect(mockConvertIdeaToTask).toHaveBeenNthCalledWith(1, 'project-1', 'a');
+      expect(mockConvertIdeaToTask).toHaveBeenNthCalledWith(2, 'project-1', 'b');
+      expect(mockSetIdeaTaskId).not.toHaveBeenCalled();
+      expect(mockClearSelection).not.toHaveBeenCalled();
+      expect(mockLoadTasks).toHaveBeenCalledExactlyOnceWith('project-1');
+      expect(mockToast).toHaveBeenCalledExactlyOnceWith({
+        title: 'ideation.bulkConvertTitle',
+        description: 'ideation.bulkConvertSuccess'
+      });
     });
 
     it('reports a partial failure with a destructive toast', async () => {

@@ -57,6 +57,59 @@
       "ambiguous_response": "La réponse n’a pas confirmé l’envoi."
     }
   },
+  "verificationEvidence": {
+    "title": "Vérifications automatiques",
+    "loading": "Chargement des preuves de vérification…",
+    "loadError": "Impossible de lire les preuves de vérification.",
+    "refresh": "Actualiser",
+    "states": {
+      "verified_fresh": "Vérifié sur une base à jour",
+      "fallback": "Vérifié avec une solution de repli",
+      "failed": "Échec des vérifications",
+      "skipped": "Vérifications ignorées",
+      "unavailable": "Aucune preuve actuelle"
+    },
+    "reasons": {
+      "fetch_failed": "La base n’a pas pu être récupérée, la copie locale de la base a donc été utilisée.",
+      "fetched_ref_mismatch": "Les vérifications ont utilisé une branche de base locale, et non la base distante récupérée.",
+      "base_missing": "La branche de base est introuvable, la tâche a donc été vérifiée sans fusion.",
+      "merge_failed": "La tâche n’a pas pu être fusionnée avec la base, elle a donc été vérifiée sans fusion.",
+      "temp_worktree_failed": "Une copie de travail temporaire n’a pas pu être créée, les vérifications ont donc été lancées dans le worktree de la tâche.",
+      "missing": "Aucune preuve de vérification n’a été enregistrée pour cette tâche.",
+      "legacy": "La QA a approuvé cette tâche avant l’enregistrement des preuves de vérification.",
+      "interrupted": "La dernière vérification ne s’est pas terminée.",
+      "corrupt": "Les preuves de vérification n’ont pas pu être lues.",
+      "unknown": "L’état actuel de la tâche ou de la base n’a pas pu être déterminé.",
+      "task_changed": "La tâche a changé depuis cette vérification.",
+      "base_changed": "La base a évolué depuis cette vérification.",
+      "config_changed": "Les commandes de vérification ou la branche de base ont changé depuis cette vérification.",
+      "command_failed": "Une commande de vérification a échoué.",
+      "base_conflict": "La tâche est en conflit avec la base.",
+      "timed_out": "Le délai d’une commande de vérification a expiré."
+    },
+    "baseModes": {
+      "fresh_merged": "Fusionné avec la base récupérée",
+      "fresh_contained": "Contient déjà la base récupérée",
+      "local_merged": "Fusionné avec la base locale",
+      "local_contained": "Contient déjà la base locale",
+      "unmerged": "Non fusionné avec la base"
+    },
+    "fields": {
+      "taskHead": "Commit de la tâche",
+      "testedTree": "Arbre vérifié",
+      "baseCommit": "Commit de base",
+      "baseRef": "Branche de base",
+      "baseFetched": "Base",
+      "configFingerprint": "Configuration des vérifications",
+      "checkedAt": "Vérifié le",
+      "failedCommand": "Commande {{index}} sur {{count}}"
+    },
+    "values": {
+      "fetched": "Récupérée",
+      "notFetched": "Non récupérée"
+    },
+    "dirtyAtRunNote": "Les modifications non validées du worktree de la tâche au moment de la vérification n’ont pas été testées."
+  },
   "dependencies": {
     "title": "Dépend de",
     "add": "Ajouter la dépendance : {{title}}",
