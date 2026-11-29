@@ -40,6 +40,7 @@ import { TaskQueueManager, capacityStopFor } from '../task-queue-manager';
 import { writeFileAtomicSync } from '../utils/atomic-file';
 import { acquireProjectQueueLock, formatLockHolder } from '../utils/project-queue-lock';
 import type { QueueLockOptions } from '../utils/project-queue-lock';
+import { removeQueueDiagnosticsSnapshot, writeQueueDiagnosticsSnapshot } from '../utils/queue-diagnostics-file';
 import { getServeRunningPath, readServeRunningTaskIds } from '../utils/serve-running-file';
 import { findAllSpecPaths } from '../utils/spec-path-helpers';
 import { dispatchTaskOutcomeWebhookWith, mapOutcomeToWebhookEvent } from '../webhook-core';
@@ -172,6 +173,8 @@ export async function runServe(options: ServeOptions): Promise<number> {
     return EXIT_LOCKED;
   }
   const lock = acquired.lock;
+  // zeenha fork: discard the previous owner's diagnostics before the first pass.
+  removeQueueDiagnosticsSnapshot(projectPath);
   lock.startHeartbeat();
 
   // zeenha fork: queue and schedule passes share one cache, but still rediscover
@@ -182,6 +185,7 @@ export async function runServe(options: ServeOptions): Promise<number> {
   const runs = new Map<string, ActiveRun>();
   const deliveries = new Set<Promise<void>>();
   let stopping = false;
+  let diagnosticsWriteWarningLogged = false;
 
   const writeRunningFile = () => {
     try {
@@ -431,6 +435,23 @@ export async function runServe(options: ServeOptions): Promise<number> {
     },
     // zeenha fork: a task in QA (ai_review) still holds its parallel slot
     isRunning: (taskId) => runs.has(taskId),
+    // zeenha fork: publish the owner's decisions after each queue pass without affecting scheduling.
+    emitState: () => {
+      if (stopping) return;
+      try {
+        const snapshot = queue.getQueueDiagnostics(projectId, {
+          kind: 'daemon',
+          token: lock.holder.token,
+          label: formatLockHolder(lock.holder),
+        }, now());
+        writeQueueDiagnosticsSnapshot(projectPath, { ...snapshot, projectPath: realProjectPath });
+      } catch {
+        if (!diagnosticsWriteWarningLogged) {
+          diagnosticsWriteWarningLogged = true;
+          log('Could not publish queue diagnostics');
+        }
+      }
+    },
   });
 
   const scheduleStore = createScheduleFileStore(
@@ -553,6 +574,8 @@ export async function runServe(options: ServeOptions): Promise<number> {
       if (finished) return;
       finished = true;
       uninstall();
+      // zeenha fork: remove our snapshot before another owner can acquire the lock.
+      removeQueueDiagnosticsSnapshot(projectPath);
       lock.release();
       rmSync(runningFile, { force: true });
       resolve(code);

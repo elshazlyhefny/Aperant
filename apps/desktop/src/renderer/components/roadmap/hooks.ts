@@ -39,6 +39,7 @@ export function useRoadmapData(projectId: string) {
 export function useFeatureActions() {
   const updateFeatureLinkedSpec = useRoadmapStore((state) => state.updateFeatureLinkedSpec);
   const addTask = useTaskStore((state) => state.addTask);
+  const updateTask = useTaskStore((state) => state.updateTask);
 
   const convertFeatureToSpec = async (
     projectId: string,
@@ -48,16 +49,26 @@ export function useFeatureActions() {
   ) => {
     const result = await window.electronAPI.convertFeatureToSpec(projectId, feature.id);
     if (result.success && result.data) {
-      // Add the created task to the task store so it appears in the kanban immediately
-      addTask(result.data);
+      const task = result.data;
+      // zeenha fork: a replay returns the existing task, so upsert instead of appending.
+      const existing = useTaskStore.getState().tasks.find(
+        (t) => t.id === task.id || t.specId === task.specId || t.id === task.specId
+      );
+      if (existing) {
+        updateTask(existing.id, task);
+      } else {
+        addTask(task);
+      }
 
       // Update the roadmap feature with the linked spec
-      updateFeatureLinkedSpec(feature.id, result.data.specId);
+      updateFeatureLinkedSpec(feature.id, task.specId);
       if (selectedFeature?.id === feature.id) {
+        // zeenha fork: use the store's post-link status so a replay doesn't reopen a done feature.
+        const stored = useRoadmapStore.getState().roadmap?.features.find((f) => f.id === feature.id);
         setSelectedFeature({
           ...feature,
-          linkedSpecId: result.data.specId,
-          status: 'in_progress',
+          linkedSpecId: stored?.linkedSpecId ?? task.specId,
+          status: stored?.status ?? 'in_progress',
         });
       }
     }

@@ -518,6 +518,57 @@ describe('headless cli', () => {
       expect(existsSync(path.join(root, '.auto-claude', 'specs', '007-new', 'implementation_plan.json'))).toBe(false);
     });
 
+    // zeenha fork: exercise why's built-in dispatch and one-shot output on a real project.
+    describe('why', () => {
+      it('reports an unavailable daemon in JSON without starting any execution', async () => {
+        const root = makeProject({ '001-a': 'queue' });
+        const h = harness();
+        expect(await runCli(['why', '001', '--project', root, '--json'], { ...h.deps, runServe })).toBe(0);
+        expect(h.err).toEqual([]);
+        expect(h.out).toHaveLength(1);
+        expect(JSON.parse(h.out[0])).toMatchObject({
+          version: 1, state: 'owner_unavailable', detail: 'no_daemon', specId: '001-a', status: 'queue', tasks: [],
+        });
+        expect(planStatus(root, '001-a')).toBe('queue');
+        expect(existsSync(path.join(root, '.auto-claude', '.locks'))).toBe(false);
+        expect(runServe).not.toHaveBeenCalled();
+        expect(runHeadlessTask).not.toHaveBeenCalled();
+      });
+
+      it('exits 1 for an unknown spec and does not print a report', async () => {
+        const h = harness();
+        expect(await runCli(['why', '999', '--project', makeProject(), '--json'], h.deps)).toBe(1);
+        expect(h.out).toEqual([]);
+        expect(h.err).toEqual(['Task not found: 999\n']);
+      });
+
+      it('reports malformed task metadata without echoing the file contents', async () => {
+        const root = makeProject({ '001-a': 'queue' });
+        writeFileSync(path.join(root, '.auto-claude', 'specs', '001-a', 'implementation_plan.json'),
+          JSON.stringify({ status: 'queue', phases: 'invalid phases' }));
+        const h = harness();
+        expect(await runCli(['why', '001', '--project', root, '--json'], h.deps)).toBe(1);
+        expect(h.out).toEqual([]);
+        expect(h.err).toEqual(['Could not read queue diagnostics\n']);
+      });
+
+      it('rejects extra arguments and --run, and lists why in help', async () => {
+        for (const [argv, message] of [
+          [['why', 'a', 'b'], 'Too many arguments'],
+          [['why', '--run'], '--run only applies'],
+        ] as const) {
+          const h = harness();
+          expect(await runCli([...argv], h.deps)).toBe(1);
+          expect(h.err[0]).toContain(message);
+          expect(h.err[0]).toContain('Usage:');
+        }
+        const h = harness();
+        expect(await runCli(['help'], h.deps)).toBe(0);
+        expect(h.out[0]).toContain('why [<spec>]');
+        expect(h.out[0]).toContain('Exit codes for why:');
+      });
+    });
+
     describe('receipts', () => {
       it('reads only the resolved task and never sends, loads config or starts a worker', async () => {
         const root = makeProject({ '001-a': 'human_review', '002-b': 'backlog' });

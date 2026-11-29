@@ -28,11 +28,13 @@ vi.mock('../../ai/memory/create-memory-service', () => ({
   createMemoryService: async () => ({
     service: { store: mockMemoryStore, search: vi.fn().mockResolvedValue([]) },
     embeddingProvider: 'none',
+    retrieval: { mode: 'keyword', provider: 'none', reason: 'ollama_unreachable' },
   }),
 }));
 
 import type { TaskVerificationEvidenceView } from '../../../shared/types/verification-evidence';
 import { readDeliveryReceipts } from '../../delivery-receipts';
+import { closeHeadlessMemoryDatabases } from '../memory';
 import {
   computeVerificationConfigFingerprint,
   startedEvidence,
@@ -109,7 +111,8 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await closeHeadlessMemoryDatabases();
   rmSync(projectDir, { recursive: true, force: true });
 });
 
@@ -958,7 +961,7 @@ describe('runHeadlessTask agent memory', () => {
   beforeEach(() => {
     started = undefined;
     bridgeOptions = undefined;
-    mockOpenMemoryClient.mockReset().mockResolvedValue({});
+    mockOpenMemoryClient.mockReset().mockResolvedValue({ close: vi.fn() });
     mockMemoryStore.mockReset().mockResolvedValue('mem-1');
   });
 
@@ -974,6 +977,7 @@ describe('runHeadlessTask agent memory', () => {
     });
     return run({
       config,
+      verbose: true,
       createBridge: (options) => {
         bridgeOptions = options;
         return bridge;
@@ -1006,6 +1010,20 @@ describe('runHeadlessTask agent memory', () => {
     );
   });
 
+  it('logs the retrieval mode and reason once across runs using the same database', async () => {
+    makeSpec();
+    expect(await runWithMemory({})).toBe(0);
+    // Exact match keeps paths, URLs, credentials and memory text out of the diagnostic.
+    expect(out.join('').split('\n').filter((line) => line.startsWith('memory:'))).toEqual([
+      'memory: retrieval mode keyword (reason: ollama_unreachable)',
+    ]);
+
+    out.length = 0;
+    expect(await runWithMemory({})).toBe(0);
+    expect(out.join('')).not.toContain('memory: retrieval mode');
+    expect(mockOpenMemoryClient).toHaveBeenCalledOnce();
+  });
+
   it('attaches no memory port when memory.enabled is false', async () => {
     makeSpec();
     expect(await runWithMemory({ memory: { enabled: false } })).toBe(0);
@@ -1013,6 +1031,8 @@ describe('runHeadlessTask agent memory', () => {
     expect(bridgeOptions?.startMemory).toBeUndefined();
     expect(started).toBeNull();
     expect(mockOpenMemoryClient).not.toHaveBeenCalled();
+    expect(existsSync(path.join(projectDir, '.auto-claude', 'memory.db'))).toBe(false);
+    expect(out.join('').split('\n').filter((line) => line.startsWith('memory:'))).toEqual(['memory: disabled']);
   });
 });
 
