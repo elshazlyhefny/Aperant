@@ -13,6 +13,17 @@
     "actionsUnavailable": "Workspace actions are unavailable until the workspace check succeeds.",
     "loadingChangedFiles": "Loading changed files..."
   },
+  "diffView": {
+    "title": "Changed Files",
+    "noChanges": "No changes found",
+    "noChangedFiles": "No changed files found",
+    "filterLabel": "Filter by path",
+    "filterPlaceholder": "Type part of a file path...",
+    "matchCount": "{{count}} of {{total}} file",
+    "matchCount_other": "{{count}} of {{total}} files",
+    "noMatches": "No files match this filter.",
+    "clearFilter": "Clear filter"
+  },
   "merge": {
     "branchHasNewCommits": "{{branch}} branch has {{count}} new commit.",
     "branchHasNewCommits_other": "{{branch}} branch has {{count}} new commits.",

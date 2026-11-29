@@ -28,9 +28,9 @@ const sample = {
   included: 6,
   excluded: { missing: 2, corrupt: 1 },
   completedTasks: 4,
-  failedBeforeWork: { count: 3 },
-  totals: { sessions: 5, durationMs: 184000, tokens, totalTokens: 98765 },
-  perCompletedTask: { totalTokens: 24691, durationMs: 46000 },
+  errorTasks: { count: 3 },
+  totals: { sessions: 5, durationMs: 184000, tokens, totalTokens: 98765, budgetTokens: 61234 },
+  perCompletedTask: { totalTokens: 24691, budgetTokens: 15308.6, durationMs: 46000 },
   qa: { tasksWithQa: 0, totalIterations: 0, averageIterations: null },
   byPhase: [{ key: 'coding', tasks: 2, sessions: 3, durationMs: 60000, tokens, totalTokens: 1297 }],
   byModel: [{ key: 'model-x', tasks: 2, sessions: 3, durationMs: 60000, tokens, totalTokens: 1297 }],
@@ -75,8 +75,8 @@ describe('DeliveryMetrics', () => {
     getProjectRunMetrics.mockResolvedValue({ success: true, data: sample });
     render(<DeliveryMetrics projectId="p1" />);
     await screen.findByTestId('delivery-cards');
-    expect(screen.getByTestId('delivery-card-total-tokens')).toHaveTextContent('98,765');
-    expect(screen.getByTestId('delivery-card-avg-tokens')).toHaveTextContent('24,691');
+    expect(screen.getByTestId('delivery-card-recorded-tokens')).toHaveTextContent('98,765');
+    expect(screen.getByTestId('delivery-card-avg-recorded-tokens')).toHaveTextContent('24,691');
     expect(screen.getByTestId('delivery-card-total-duration')).toHaveTextContent('3m 4s');
     expect(screen.getByTestId('delivery-card-avg-qa')).toHaveTextContent('—');
     expect(screen.getByTestId('delivery-by-phase')).toHaveTextContent('coding');
@@ -85,6 +85,39 @@ describe('DeliveryMetrics', () => {
     expect(screen.getByTestId('delivery-trend')).toHaveTextContent(formatted);
     expect(screen.getByTestId('delivery-note')).toBeInTheDocument();
     expect(screen.queryByTestId('delivery-timing')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('delivery-no-usage')).not.toBeInTheDocument();
+  });
+
+  it('shows recorded and budget token cards and their averages with distinct values', async () => {
+    getProjectRunMetrics.mockResolvedValue({ success: true, data: sample });
+    render(<DeliveryMetrics projectId="p1" />);
+    await screen.findByTestId('delivery-cards');
+    const value = (id: string) => screen.getByTestId(`delivery-card-${id}`).lastElementChild?.textContent;
+    expect(value('recorded-tokens')).toBe('98,765');
+    expect(value('budget-tokens')).toBe('61,234');
+    expect(value('avg-recorded-tokens')).toBe('24,691');
+    expect(value('avg-budget-tokens')).toBe('15,309');
+    expect(screen.getByTestId('delivery-card-recorded-tokens')).toHaveTextContent('tasks:delivery.cards.recordedTokens');
+    expect(screen.getByTestId('delivery-card-budget-tokens')).toHaveTextContent('tasks:delivery.cards.budgetTokens');
+    expect(screen.getByTestId('delivery-card-avg-recorded-tokens')).toHaveTextContent(
+      'tasks:delivery.cards.avgRecordedTokens'
+    );
+    expect(screen.getByTestId('delivery-card-avg-budget-tokens')).toHaveTextContent(
+      'tasks:delivery.cards.avgBudgetTokens'
+    );
+    const ids = Array.from(screen.getByTestId('delivery-cards').children).map((c) => c.getAttribute('data-testid'));
+    expect(ids).toEqual([
+      'delivery-card-tasks-scanned',
+      'delivery-card-completed',
+      'delivery-card-recorded-tokens',
+      'delivery-card-budget-tokens',
+      'delivery-card-total-duration',
+      'delivery-card-avg-recorded-tokens',
+      'delivery-card-avg-budget-tokens',
+      'delivery-card-avg-duration',
+      'delivery-card-error-tasks',
+      'delivery-card-avg-qa'
+    ]);
   });
 
   it('renders timing percentiles, sample counts and coverage, even without run metrics', async () => {
@@ -148,49 +181,51 @@ describe('DeliveryMetrics', () => {
     }
   });
 
-  it('lists failed tasks, falling back to specId, and opens one on click', async () => {
+  it('lists error tasks, falling back to specId, and opens one on click', async () => {
     const onOpenTask = vi.fn();
     getProjectRunMetrics.mockResolvedValue({
       success: true,
       data: {
         ...sample,
-        failedBeforeWork: { count: 2, tasks: [{ specId: '001-a', title: 'Alpha' }, { specId: '002-b' }] }
+        errorTasks: { count: 2, tasks: [{ specId: '001-a', title: 'Alpha' }, { specId: '002-b' }] }
       }
     });
     render(<DeliveryMetrics projectId="p1" onOpenTask={onOpenTask} />);
-    const section = await screen.findByTestId('delivery-failed');
+    const section = await screen.findByTestId('delivery-error-tasks');
+    expect(section).toHaveTextContent('tasks:delivery.errorTasks');
     expect(section).toHaveTextContent('Alpha');
     expect(section).toHaveTextContent('002-b');
-    const rows = screen.getAllByTestId('delivery-failed-task');
+    const rows = screen.getAllByTestId('delivery-error-task');
     expect(rows).toHaveLength(2);
     fireEvent.click(rows[0]);
     expect(onOpenTask).toHaveBeenCalledWith('001-a');
-    expect(screen.queryByTestId('delivery-failed-truncated')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('delivery-error-tasks-truncated')).not.toBeInTheDocument();
   });
 
-  it('renders no failed list when tasks is missing or empty', async () => {
+  it('renders no error list when tasks is missing or empty', async () => {
     getProjectRunMetrics.mockResolvedValue({ success: true, data: sample });
     const { unmount } = render(<DeliveryMetrics projectId="p1" />);
     await screen.findByTestId('delivery-cards');
-    expect(screen.queryByTestId('delivery-failed')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('delivery-error-tasks')).not.toBeInTheDocument();
     unmount();
 
     getProjectRunMetrics.mockResolvedValue({
       success: true,
-      data: { ...sample, failedBeforeWork: { count: 3, tasks: [] } }
+      data: { ...sample, errorTasks: { count: 3, tasks: [] } }
     });
     render(<DeliveryMetrics projectId="p1" />);
     await screen.findByTestId('delivery-cards');
-    expect(screen.queryByTestId('delivery-failed')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('delivery-error-tasks')).not.toBeInTheDocument();
   });
 
   it('shows the truncation note only when count exceeds the listed tasks', async () => {
     getProjectRunMetrics.mockResolvedValue({
       success: true,
-      data: { ...sample, failedBeforeWork: { count: 60, tasks: [{ specId: '001-a' }] } }
+      data: { ...sample, errorTasks: { count: 60, tasks: [{ specId: '001-a' }] } }
     });
     render(<DeliveryMetrics projectId="p1" />);
-    const note = await screen.findByTestId('delivery-failed-truncated');
+    const note = await screen.findByTestId('delivery-error-tasks-truncated');
+    expect(note).toHaveTextContent('tasks:delivery.errorTasksTruncated');
     expect(note).toHaveTextContent('shown=1');
     expect(note).toHaveTextContent('count=60');
   });
@@ -228,18 +263,110 @@ describe('DeliveryMetrics', () => {
     expect(screen.queryByTestId('delivery-excluded')).not.toBeInTheDocument();
   });
 
-  it('shows the failed-before-work count highlighted', async () => {
+  it('shows the error-task count highlighted with the new label', async () => {
     getProjectRunMetrics.mockResolvedValue({ success: true, data: sample });
     render(<DeliveryMetrics projectId="p1" />);
-    const card = await screen.findByTestId('delivery-card-failed-before-work');
-    expect(card).toHaveTextContent('3');
+    const card = await screen.findByTestId('delivery-card-error-tasks');
+    expect(card).toHaveTextContent('tasks:delivery.cards.errorTasks');
+    expect(card.lastElementChild?.textContent).toBe('3');
     expect(card.querySelector('.text-destructive')).not.toBeNull();
   });
 
-  it('shows the empty state', async () => {
+  it('does not highlight the error-task card when there are none', async () => {
+    getProjectRunMetrics.mockResolvedValue({ success: true, data: { ...sample, errorTasks: { count: 0 } } });
+    render(<DeliveryMetrics projectId="p1" />);
+    const card = await screen.findByTestId('delivery-card-error-tasks');
+    expect(card.lastElementChild?.textContent).toBe('0');
+    expect(card.querySelector('.text-destructive')).toBeNull();
+  });
+
+  it('shows the dashboard for an error-only period and navigates on click', async () => {
+    const onOpenTask = vi.fn();
+    getProjectRunMetrics.mockResolvedValue({
+      success: true,
+      data: {
+        ...sample,
+        taskCount: 1,
+        included: 0,
+        completedTasks: 0,
+        excluded: { missing: 0, corrupt: 0 },
+        errorTasks: { count: 1, tasks: [{ specId: '007-err', title: 'Broken' }] },
+        totals: { sessions: 0, durationMs: 0, tokens: { input: 0, output: 0, cacheRead: 0, cacheCreation: 0 }, totalTokens: 0, budgetTokens: 0 },
+        perCompletedTask: null,
+        byPhase: [],
+        byModel: [],
+        trend: []
+      }
+    });
+    render(<DeliveryMetrics projectId="p1" onOpenTask={onOpenTask} />);
+    const card = await screen.findByTestId('delivery-card-error-tasks');
+    expect(screen.queryByTestId('delivery-empty')).not.toBeInTheDocument();
+    expect(card.lastElementChild?.textContent).toBe('1');
+    const section = screen.getByTestId('delivery-error-tasks');
+    expect(section).toHaveTextContent('Broken');
+    fireEvent.click(screen.getByTestId('delivery-error-task'));
+    expect(onOpenTask).toHaveBeenCalledWith('007-err');
+  });
+
+  it('shows dashes, not zeros, and the no-usage message when no task has readable metrics', async () => {
+    getProjectRunMetrics.mockResolvedValue({
+      success: true,
+      data: {
+        ...sample,
+        taskCount: 2,
+        included: 0,
+        completedTasks: 0,
+        excluded: { missing: 2, corrupt: 0 },
+        errorTasks: { count: 0 },
+        totals: { sessions: 0, durationMs: 0, tokens: { input: 0, output: 0, cacheRead: 0, cacheCreation: 0 }, totalTokens: 0, budgetTokens: 0 },
+        perCompletedTask: null,
+        byPhase: [],
+        byModel: [],
+        trend: []
+      }
+    });
+    render(<DeliveryMetrics projectId="p1" />);
+    await screen.findByTestId('delivery-cards');
+    expect(screen.queryByTestId('delivery-empty')).not.toBeInTheDocument();
+    const value = (id: string) => screen.getByTestId(`delivery-card-${id}`).lastElementChild?.textContent;
+    expect(value('recorded-tokens')).toBe('—');
+    expect(value('budget-tokens')).toBe('—');
+    expect(value('total-duration')).toBe('—');
+    expect(value('avg-recorded-tokens')).toBe('—');
+    expect(value('avg-budget-tokens')).toBe('—');
+    expect(screen.getByTestId('delivery-no-usage')).toHaveTextContent('tasks:delivery.noRecordedUsage');
+    expect(screen.getByTestId('delivery-excluded')).toHaveTextContent('missing=2');
+    expect(screen.queryByTestId('delivery-trend')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('delivery-by-phase')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('delivery-by-model')).not.toBeInTheDocument();
+  });
+
+  it('shows the empty state when there is no data', async () => {
     getProjectRunMetrics.mockResolvedValue({ success: true, data: null });
     render(<DeliveryMetrics projectId="p1" />);
     expect(await screen.findByTestId('delivery-empty')).toBeInTheDocument();
+  });
+
+  it('shows the empty state for a truly empty period', async () => {
+    getProjectRunMetrics.mockResolvedValue({
+      success: true,
+      data: {
+        ...sample,
+        taskCount: 0,
+        included: 0,
+        completedTasks: 0,
+        excluded: { missing: 0, corrupt: 0 },
+        errorTasks: { count: 0 },
+        totals: { sessions: 0, durationMs: 0, tokens: { input: 0, output: 0, cacheRead: 0, cacheCreation: 0 }, totalTokens: 0, budgetTokens: 0 },
+        perCompletedTask: null,
+        byPhase: [],
+        byModel: [],
+        trend: []
+      }
+    });
+    render(<DeliveryMetrics projectId="p1" />);
+    expect(await screen.findByTestId('delivery-empty')).toBeInTheDocument();
+    expect(screen.queryByTestId('delivery-cards')).not.toBeInTheDocument();
   });
 
   it('shows an error state with retry', async () => {

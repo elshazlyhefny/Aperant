@@ -10,9 +10,10 @@ disagree, this README and the code win.
 
 ## What is stored and where
 
-- One libSQL file: `app.getPath('userData')/memory.db`
+- On desktop, one libSQL file: `app.getPath('userData')/memory.db`
   (`getMemoryDbPath()` in [db.ts](db.ts)). All projects share it; every row
-  carries a `project_id`.
+  carries a `project_id`. Headless runs use a separate file per project at
+  `<main checkout>/.auto-claude/memory.db` and do not share the desktop store.
 - Tables, from [schema.ts](schema.ts):
   - `memories`, `memory_embeddings`, `memories_fts` (FTS5 keyword index), `embedding_cache`
   - `observer_file_nodes`, `observer_co_access_edges`, `observer_error_patterns`,
@@ -24,9 +25,9 @@ disagree, this README and the code win.
   the observer and injection code: `preference`, `prefetch_pattern`, `work_state`,
   `task_calibration`, `e2e_observation`, `work_unit_outcome`, `workflow_recipe`,
   `context_cost`.
-- Memory text derived from agent sessions in the user's code is kept locally in
-  `memory.db`. It leaves the machine only if a hosted embedding provider is
-  configured (see below).
+- Memory text derived from agent sessions in the user's code is stored locally
+  in `memory.db`. In hosted embeddings mode, the service sends memory text to
+  the selected provider to compute embeddings (see below).
 
 ## On and off
 
@@ -52,17 +53,18 @@ picks a provider once, at startup, in this order:
    else any other model whose name contains `embed`, `minilm` or `bge`.
 3. Otherwise provider `none`.
 
-`MemoryEmbeddingProvider` in `shared/types/project.ts` also lists `openrouter`,
-but `embedding-service.ts` has no handling for it. Choosing it does not produce
-embeddings; initialisation falls through to Ollama, then `none`.
+OpenRouter is no longer offered for embeddings. The legacy `openrouter` value
+is still readable in saved settings. Memory reads no OpenRouter key and makes no
+hosted embedding request. Instead, it uses Ollama if an embedding model is
+available, or keyword search otherwise, with reason `legacy_openrouter`.
+Stored memories are not rebuilt.
 
 With `none`, `degradedEmbed()` returns hash-based pseudo-vectors with no semantic
 similarity. Useful results then come from BM25/FTS keyword search. This matches
 the onboarding copy ("Memory will still work with keyword search").
 
-Detection happens at startup. Stored memories are not re-embedded when the model
-changes (settings text `embeddingHow`). Hosted providers send memory text to that
-provider; local Ollama does not.
+Detection happens when the memory service starts. Stored memories are not
+re-embedded when the model changes (settings text `embeddingHow`).
 
 An optional reranker ([retrieval/reranker.ts](retrieval/reranker.ts)) is chosen
 the same way: Ollama when `qwen3-reranker:0.6b` is installed, else Cohere
@@ -77,6 +79,39 @@ back to RRF order.
 
 `embedBatch` uses one Ollama `/api/embed` request (Ollama 0.3+, falling back to
 per-text `/api/embeddings` on 404) and one cache read per batch.
+
+## Retrieval modes and reasons
+
+| Mode | Meaning |
+| --- | --- |
+| `disabled` | Agent memory is off. |
+| `not_detected` | There is no detected mode yet. See `init_failed` if startup was attempted and failed. |
+| `keyword` | No embedding provider is active; retrieval uses keyword search. |
+| `local_embeddings` | Ollama provides embeddings. |
+| `hosted_embeddings` | OpenAI, Google AI, Azure OpenAI, or Voyage AI computes embeddings. Memory text is sent to that service. |
+
+A reason code is reported when applicable. A fallback can still provide local
+embeddings, so read the reason alongside the effective mode.
+
+| Reason | Meaning |
+| --- | --- |
+| `legacy_openrouter` | A saved OpenRouter embedding selection fell back to Ollama or keyword search. |
+| `hosted_key_missing` | The selected hosted provider lacks a key, or Azure OpenAI lacks a deployment; memory falls back to Ollama or keyword search. |
+| `ollama_unreachable` | Ollama could not be reached. |
+| `no_ollama_embedding_model` | Ollama is reachable but has no usable embedding model. |
+| `configured_ollama_model_missing` | The configured model is unavailable; memory uses another Ollama model if possible, or keyword search. |
+| `init_failed` | The desktop memory service failed to initialize; no mode was detected. |
+
+- **Desktop:** Settings → Project → Memory shows the cached mode and explains
+  the reason, if any. Opening settings does not start memory. An agent run,
+  the Memories view, or **Detect now** can start it.
+- **Headless run log:** The first initialization per database in a process
+  logs `memory: retrieval mode <mode> (reason: <code>)`, omitting the reason
+  suffix when there is no reason code. If memory is off, the run logs
+  `memory: disabled` instead. Headless never uses hosted embeddings.
+- **Headless `check`:** The non-blocking `memory.retrieval` entry reports
+  `disabled` or `not_detected` from the config without opening the database or
+  probing Ollama. See the [CLI guide](../../../../../../guides/CLI-USAGE.md#checking-readiness-before-a-run).
 
 ## Flow
 

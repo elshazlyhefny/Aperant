@@ -27,15 +27,22 @@ Shared utility functions for environment configuration and parsing.
 - `GlobalSettings` - Global application settings
 - `MemoryDatabaseDetails` - Memory database path and name
 
-#### `memory-status-handlers.ts` (130 lines)
-Handlers for checking memory system configuration status.
+#### `memory-status-handlers.ts`
+Handlers for reporting the memory system status and effective retrieval mode.
 
 **Exports:**
-- `buildMemoryStatus(projectId?)` - Build the memory system status
+- `buildMemoryStatus(projectId?, options?: { detect?: boolean })` - Build the memory system status
 - `registerMemoryStatusHandlers(getMainWindow)` - Register IPC handlers
 
 **IPC Channels:**
-- `CONTEXT_MEMORY_STATUS` - Get memory system status
+- `CONTEXT_MEMORY_STATUS` - Read status passively via `getMemoryStatus(projectId)`.
+  This does not initialize memory or probe Ollama. When memory is off, it reports
+  `disabled`; before initialization it reports `not_detected` without opening
+  the memory database. After initialization it reports the cached mode and, if
+  available, the database path and live project memory count. To start detection
+  explicitly, call `getMemoryStatus(projectId, { detect: true })`. Memory still
+  does not start if it is disabled. Initialization failures report
+  `not_detected` with `retrievalReason: 'init_failed'` instead of raw error text.
 - `OLLAMA_CONTAINER_STATUS` / `OLLAMA_CONTAINER_START` - Ollama container status and start
 
 #### `memory-data-handlers.ts` (242 lines)
@@ -74,8 +81,11 @@ Lazily creates the memory service singleton (libSQL database plus embedding serv
 **Exports:**
 - `getMemoryService()` - Get or create the memory service
 - `getEmbeddingProvider()` - Detected embedding provider, or null before init
+- `getMemoryRetrievalDiagnostics()` - Read the cached mode, provider and any
+  reason or hosted service. Returns `null` before initialization or after a
+  reset; never starts memory, opens the database or makes a network request.
 - `isAgentMemoryEnabled()` - Whether agents read and write memory (the switch for agent memory)
-- `resetMemoryService()` - Reset the singleton
+- `resetMemoryService()` - Reset the singleton and clear cached diagnostics
 
 #### `index.ts` (21 lines)
 Main entry point that aggregates all context handlers.
@@ -142,8 +152,8 @@ test('parseEnvFile handles quotes correctly', () => {
 // Example: Testing memory status
 import { buildMemoryStatus } from './memory-status-handlers';
 
-test('buildMemoryStatus returns correct status', () => {
-  const status = buildMemoryStatus('/path/to/project', 'auto-claude');
+test('buildMemoryStatus returns correct status', async () => {
+  const status = await buildMemoryStatus('project-id');
   expect(status).toHaveProperty('enabled');
   expect(status).toHaveProperty('available');
 });

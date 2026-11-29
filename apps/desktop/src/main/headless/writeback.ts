@@ -15,7 +15,7 @@ import { createHeadlessWriters } from '../ipc-handlers/forge/headless-writers';
 import { readMetadata } from '../ipc-handlers/issue-writeback/common';
 import { dispatchIssueOutcomeWith } from '../ipc-handlers/issue-writeback/issue-writeback-core';
 import type { WebhookEvent } from '../task-webhook-core';
-import type { HeadlessConfig } from './config';
+import { type HeadlessConfig, linearTransitionStateNameProblem } from './config';
 import type { RunOutcome } from './outcome';
 
 export interface HeadlessWritebackSettings {
@@ -28,11 +28,20 @@ export function resolveHeadlessWritebackSettings(config: HeadlessConfig): Headle
   const jiraDefaults = DEFAULT_APP_SETTINGS.jiraWriteback;
   const wb = config.writeback ?? {};
   const jira = wb.jira ?? {};
+  // zeenha fork: legacy Linear true means comments only. Recheck the target for
+  // programmatic configs so normalization never turns an invalid name into a move to 'In Review'.
+  const linearObj = typeof wb.linear === 'object' ? wb.linear : undefined;
+  const linearTransition =
+    linearObj?.enabled === true &&
+    linearObj.transitionOnReview === true &&
+    linearTransitionStateNameProblem(linearObj.transitionStateName) === null;
   return {
     issue: normalizeIssueWritebackSettings({
       github: wb.github,
       gitlab: wb.gitlab,
-      linear: wb.linear,
+      linear: wb.linear === true || linearObj?.enabled === true,
+      linearTransitionOnReview: linearTransition,
+      linearTransitionStateName: linearTransition ? linearObj?.transitionStateName?.trim() : undefined,
       azureboards: wb.azureBoards?.enabled,
       azureBoardsTransitionOnReview: wb.azureBoards?.transitionOnReview,
       azureBoardsTransitionStateName: wb.azureBoards?.transitionStateName

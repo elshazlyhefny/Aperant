@@ -9,12 +9,14 @@ import { getMemoryClient } from '../../ai/memory/db';
 import type { EmbeddingConfig } from '../../ai/memory/embedding-service';
 import { createMemoryService } from '../../ai/memory/create-memory-service';
 import type { MemoryServiceImpl } from '../../ai/memory/memory-service';
+import type { MemoryRetrievalDiagnostics } from '../../ai/memory/retrieval-mode';
 import { readSettingsFile } from '../../settings-utils';
 import { isSecretEnvelope } from '../../../shared/utils/secret-envelope';
 
 let _instance: MemoryServiceImpl | null = null;
 let _initPromise: Promise<MemoryServiceImpl> | null = null;
 let _embeddingProvider: string | null = null;
+let _retrieval: MemoryRetrievalDiagnostics | null = null;
 
 /**
  * zeenha fork: a key that could not be decrypted stays an `aperant-secret:v1:` envelope.
@@ -27,6 +29,7 @@ function usableKey(value: string | undefined): string | undefined {
 export function buildEmbeddingConfig(): EmbeddingConfig | undefined {
   const settings = readSettingsFile();
   if (!settings?.memoryEmbeddingProvider) return undefined;
+  // zeenha fork: pass legacy openrouter through for fallback; globalOpenRouterApiKey is LLM-only.
   return {
     provider: settings.memoryEmbeddingProvider,
     openaiApiKey: usableKey(settings.globalOpenAIApiKey),
@@ -51,15 +54,27 @@ export async function getMemoryService(): Promise<MemoryServiceImpl> {
   if (_instance) return _instance;
   if (_initPromise) return _initPromise;
 
-  _initPromise = (async () => {
+  const initPromise: Promise<MemoryServiceImpl> = (async () => {
     const db = await getMemoryClient();
-    const created = await createMemoryService(db, buildEmbeddingConfig());
-    _embeddingProvider = created.embeddingProvider;
-    _instance = created.service;
-    return _instance;
-  })();
-
-  return _initPromise;
+    return createMemoryService(db, buildEmbeddingConfig());
+  })().then((created) => {
+    // zeenha fork: a settings reset can supersede detection while it is in flight.
+    if (_initPromise === initPromise) {
+      _embeddingProvider = created.embeddingProvider;
+      _retrieval = created.retrieval;
+      _instance = created.service;
+    }
+    return created.service;
+  }).catch((error: unknown) => {
+    if (_initPromise === initPromise) {
+      // Only cache the safe code; the error message can contain a local path.
+      _retrieval = { mode: 'not_detected', reason: 'init_failed' };
+      _initPromise = null;
+    }
+    throw error;
+  });
+  _initPromise = initPromise;
+  return initPromise;
 }
 
 /**
@@ -68,6 +83,11 @@ export async function getMemoryService(): Promise<MemoryServiceImpl> {
  */
 export function getEmbeddingProvider(): string | null {
   return _embeddingProvider;
+}
+
+/** zeenha fork: read the detected mode without opening the database or probing embeddings. */
+export function getMemoryRetrievalDiagnostics(): MemoryRetrievalDiagnostics | null {
+  return _retrieval;
 }
 
 /**
@@ -87,4 +107,5 @@ export function resetMemoryService(): void {
   _instance = null;
   _initPromise = null;
   _embeddingProvider = null;
+  _retrieval = null;
 }

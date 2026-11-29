@@ -46,7 +46,7 @@ Things that are easy to get wrong:
 - **Reactive** swapping happens after an agent hits a rate limit. With the master switch and "Reactive Recovery" on, the agent restarts on the best available account. If the reactive toggle is off, the manual rate-limit modal is shown instead, and you choose what to do.
 - **With only one account**, there is nothing to swap to. The agent pauses until the limit resets and the interface shows a paused state rather than the manual modal.
 
-The headless daemon (`cli.js serve`) uses these same stored settings, so what you configure in the app applies there as well.
+The headless CLI (`cli.js run` and `cli.js serve`) does not read these settings or the accounts saved in the app. It gets its credentials from environment variables or a `--config` file; see [CLI-USAGE.md](CLI-USAGE.md#credentials).
 
 ## Pending-auth indicator
 
@@ -68,6 +68,23 @@ Either way, an OpenRouter key never starts a proactive swap (see above), because
 
 Usage requests go only to the domains the adapters allow: `api.anthropic.com`, `chatgpt.com`, `api.z.ai`, `open.bigmodel.cn` and `openrouter.ai`. Requests to any other host are blocked.
 
+## Secure storage unavailable
+
+When you add an account or replace its API key in Settings > Accounts, you may see a "Secure storage unavailable" dialog. The provider has not checked or refused the key. The app just cannot encrypt it for storage on disk. A rejected key shows "Account needs attention" instead. See [Pending-auth indicator](#pending-auth-indicator).
+
+Your operating system reports that no secure credential store is available. On Linux, this usually means a Secret Service keyring (such as GNOME Keyring or KWallet) is not running or is locked. This can happen in a minimal window manager or in a headless or remote session. Electron can fall back to its insecure `basic_text` storage, which the app refuses to use. macOS Keychain and the Windows credential store are normally available.
+
+- **"Use for this session only":** The app saves the account details and shows a "Session only" badge on its card. It keeps the key in memory and never writes it to disk. After you restart the app, the account is still listed with the "Session only" badge, but the card shows "No API key saved". Enter the key again to use the account.
+- **"Cancel":** Nothing is saved.
+
+To keep the key across restarts, make your operating system's credential store available. On Linux, start or unlock the keyring in your desktop session. Restart the app, open the account with "Edit account", enter the key in "Replace API Key" and save. If you save the replacement key without choosing "Use for this session only", the app stores it encrypted and the "Session only" badge goes away.
+
+If the store is unavailable, the app cannot read keys it previously saved encrypted. Those accounts show "No API key saved" and cannot be used. The encrypted keys stay in the settings file. Once the store is available again and you restart the app, the keys work without you having to re-enter them.
+
+The app never saves new keys in plaintext. Keys that older versions saved in plaintext stay unchanged in the settings file while secure storage is unavailable. They are neither removed nor encrypted. The app encrypts them automatically the next time you launch it with secure storage available.
+
+The CLI (`cli.js run` and `cli.js serve`) does not read keys saved in the desktop app. Set up CLI credentials separately using environment variables or a `--config` file. See [CLI-USAGE.md](CLI-USAGE.md#credentials).
+
 ## Troubleshooting
 
 | Symptom | Likely cause and what to do |
@@ -78,3 +95,4 @@ Usage requests go only to the domains the adapters allow: `api.anthropic.com`, `
 | Usage endpoint rate limited | After a 429 the monitor waits 10 minutes before asking again. |
 | Usage endpoint failing | After a failed usage request, the monitor retries after 2 minutes. |
 | Auth failure keeps coming back | After an auth failure for a profile, the monitor leaves it alone for 5 minutes. Re-authenticate the account or replace the key. A replaced key resets its status. |
+| "Secure storage unavailable" dialog, or a "Session only" badge | The OS has no usable credential store, so the key cannot be saved. This is not a rejected key. See [Secure storage unavailable](#secure-storage-unavailable). |

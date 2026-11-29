@@ -13,7 +13,11 @@ import {
 import { Input } from '../ui/input';
 import { PasswordInput } from '../project-settings/PasswordInput';
 import { OllamaModelSelector } from '../onboarding/OllamaModelSelector';
-import type { MemoryEmbeddingProvider } from '../../../shared/types';
+import {
+  isLegacyMemoryEmbeddingProvider,
+  SELECTABLE_MEMORY_EMBEDDING_PROVIDERS,
+  type MemoryEmbeddingProvider,
+} from '../../../shared/types/project';
 
 export interface MemoryPanelConfig {
   enabled: boolean;
@@ -57,6 +61,8 @@ interface MemoryConfigPanelProps {
  */
 export function MemoryConfigPanel({ config, onChange, disabled = false }: MemoryConfigPanelProps) {
   const { t } = useTranslation('onboarding');
+  // zeenha fork: keep saved OpenRouter settings readable without offering them for new selections.
+  const legacyProvider = isLegacyMemoryEmbeddingProvider(config.embeddingProvider);
 
   return (
     <div className="space-y-6">
@@ -110,13 +116,23 @@ export function MemoryConfigPanel({ config, onChange, disabled = false }: Memory
                 <SelectValue placeholder={t('memory.selectEmbeddingModel')} />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="ollama">{t('memory.providers.ollama')}</SelectItem>
-                <SelectItem value="openai">{t('memory.providers.openai')}</SelectItem>
-                <SelectItem value="voyage">{t('memory.providers.voyage')}</SelectItem>
-                <SelectItem value="google">{t('memory.providers.google')}</SelectItem>
-                <SelectItem value="azure_openai">{t('memory.providers.azure')}</SelectItem>
+                {SELECTABLE_MEMORY_EMBEDDING_PROVIDERS.map((provider) => (
+                  <SelectItem key={provider} value={provider}>
+                    {t(`memory.providers.${provider === 'azure_openai' ? 'azure' : provider}`)}
+                  </SelectItem>
+                ))}
+                {legacyProvider && (
+                  <SelectItem value="openrouter" disabled>
+                    {t('onboarding:memory.providers.openrouterLegacy')}
+                  </SelectItem>
+                )}
               </SelectContent>
             </Select>
+            {legacyProvider && (
+              <p className="text-sm text-muted-foreground">
+                {t('onboarding:memory.legacyOpenRouterNotice')}
+              </p>
+            )}
           </div>
 
           {/* OpenAI */}
