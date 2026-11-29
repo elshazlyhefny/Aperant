@@ -29,6 +29,7 @@ vi.mock(import('../task-store'), async (importOriginal) => {
       return { ...reader, list: vi.fn(reader.list), snapshotById: vi.fn(reader.snapshotById) };
     }),
     createScheduledTaskSpec: vi.fn(actual.createScheduledTaskSpec),
+    setTaskStatus: vi.fn(actual.setTaskStatus),
   };
 });
 
@@ -42,6 +43,7 @@ import { DELIVERY_TIMING_FILE } from '../../ai/logging/delivery-timing';
 import type { AgentExecutorConfig } from '../../ai/agent/types';
 import { createHeadlessTaskReader, createScheduledTaskSpec, listHeadlessTasks, setTaskStatus } from '../task-store';
 import { createScheduleFileStore } from '../../schedule-file-store';
+import { findOccurrenceSpec } from '../../schedule-occurrence';
 import { createScheduleService, type ScheduleServiceDeps } from '../../schedule-service';
 import { acquireProjectQueueLock, getQueueLockPath, readLockHolder, type ProjectQueueLock } from '../../utils/project-queue-lock';
 import { getServeRunningPath } from '../../utils/serve-running-file';
@@ -145,6 +147,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.mocked(createHeadlessTaskReader).mockClear();
+  vi.mocked(setTaskStatus).mockReset();
   vi.unstubAllGlobals();
   rmSync(projectDir, { recursive: true, force: true });
 });
@@ -521,7 +524,8 @@ describe('runServe schedules', () => {
         due.template,
         due.id,
         T0,
-        vi.mocked(createHeadlessTaskReader).mock.results[0]?.value.cache
+        vi.mocked(createHeadlessTaskReader).mock.results[0]?.value.cache,
+        expect.objectContaining({ trigger: 'auto' })
       );
       expect(schedule.projectId).toBe(due.projectId);
       expect(schedule.nextRunAt).toBe(T0 + DAY);
@@ -546,6 +550,72 @@ describe('runServe schedules', () => {
       await stop(p);
     }
     expect(plan(spawned()[0].taskId).status).toBe('queue');
+  });
+
+  it('records the queue transition once when creating a scheduled task', async () => {
+    const due = makeSchedule();
+    const { store } = await seedSchedules([due]);
+    serveSchedules({}, 0);
+
+    const schedule = await waitForHistory(store, due.id, ['started']);
+    const taskId = schedule.lastTaskId as string;
+    expect(setTaskStatus).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ path: projectDir }), taskId, 'queue', undefined,
+      vi.mocked(createHeadlessTaskReader).mock.results[0]?.value.cache
+    );
+    expect(timingEvents(taskId)).toMatchObject([{ status: 'queue', source: 'daemon' }]);
+  });
+
+  it('does not reset a finished occurrence reused by the under-lock lookup', async () => {
+    const due = makeSchedule();
+    const { store } = await seedSchedules([due]);
+    const real = await vi.importActual<typeof import('../task-store')>('../task-store');
+    vi.mocked(createScheduledTaskSpec).mockImplementationOnce(async (...args) => {
+      // A spec appears after the service lookup but before creation takes the lock.
+      const { task } = await real.createScheduledTaskSpec(...args);
+      writeFileSync(path.join(specDir(task.id), 'implementation_plan.json'), JSON.stringify({ ...plan(task.id), status: 'done' }));
+      return real.createScheduledTaskSpec(...args);
+    });
+    serveSchedules({}, 0);
+
+    const schedule = await waitForHistory(store, due.id, ['started']);
+    const taskId = schedule.lastTaskId as string;
+    expect(await vi.mocked(createScheduledTaskSpec).mock.results[0]?.value).toMatchObject({
+      task: { id: taskId }, outcome: 'reused',
+    });
+    expect(setTaskStatus).not.toHaveBeenCalled();
+    expect(plan(taskId).status).toBe('done');
+    expect(readdirSync(specDir(''))).toEqual([taskId]);
+  });
+
+  it('still records a started dispatch if recording the queue status fails after commit', async () => {
+    const due = makeSchedule();
+    const { store } = await seedSchedules([due]);
+    vi.mocked(setTaskStatus).mockRejectedValueOnce(new Error('queue timing failed'));
+    serveSchedules({}, 0);
+
+    const schedule = await waitForHistory(store, due.id, ['started']);
+    const taskId = schedule.lastTaskId as string;
+    expect(plan(taskId).status).toBe('queue');
+    expect(out.join('')).toContain(`Could not record queue status for ${taskId}: queue timing failed`);
+  });
+
+  it('adopts a committed occurrence on restart before applying the missed-run skip policy', async () => {
+    const due = makeSchedule({ missedRunPolicy: 'skip' });
+    const { store } = await seedSchedules([due]);
+    const real = await vi.importActual<typeof import('../task-store')>('../task-store');
+    const { task } = await real.createScheduledTaskSpec({ id: due.projectId, path: projectDir }, due.template, due.id, T0);
+    serveSchedules({ now: () => T0 + DAY + HOUR }, 0);
+
+    const schedule = await waitForHistory(store, due.id, ['started']);
+    expect(schedule).toMatchObject({
+      lastTaskId: task.id,
+      nextRunAt: T0 + 2 * DAY,
+      history: [{ kind: 'started', detail: 'recovered', taskId: task.id }],
+    });
+    expect(createScheduledTaskSpec).not.toHaveBeenCalled();
+    expect(setTaskStatus).not.toHaveBeenCalled();
+    expect(readdirSync(specDir(''))).toEqual([task.id]);
   });
 
   it('fails a scheduled task whose spec creation does not write spec.md, without starting a build', async () => {
@@ -756,9 +826,8 @@ describe('schedule handoff between desktop and daemon', () => {
       lock.startHeartbeat();
       return true;
     });
-    const createTask = vi.fn<ScheduleServiceDeps['createTask']>(async (_id, template, scheduleId, scheduledFor) => {
-      const task = await createScheduledTaskSpec(project, template, scheduleId, scheduledFor);
-      await setTaskStatus(project, task.id, 'queue');
+    const createTask = vi.fn<ScheduleServiceDeps['createTask']>(async (_id, template, scheduleId, scheduledFor, trigger) => {
+      const { task } = await createScheduledTaskSpec(project, template, scheduleId, scheduledFor, undefined, { trigger });
       return task.id;
     });
     const service = createScheduleService({
@@ -767,6 +836,10 @@ describe('schedule handoff between desktop and daemon', () => {
       updateSchedule: async (id, mutator) => (await store.updateSchedule(id, mutator)) !== undefined,
       getProject: (id) => (id === projectId ? project : undefined),
       listTasks: () => listHeadlessTasks(project),
+      findOccurrenceTask: (_id, scheduleId, scheduledFor) => {
+        const found = findOccurrenceSpec(project, { scheduleId, scheduledFor });
+        return found ? { taskId: found.specId, state: found.state } : undefined;
+      },
       createTask,
       startTask: vi.fn().mockResolvedValue(undefined),
       isRunning: () => false,
