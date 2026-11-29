@@ -3,6 +3,7 @@
  */
 
 import { DEFAULT_PROJECT_SETTINGS } from '../../../shared/constants';
+import type { IPCResult, ProjectReadinessReport } from '../../../shared/types';
 import { mockProjects } from './mock-data';
 
 export const projectMock = {
@@ -132,5 +133,31 @@ export const projectMock = {
   getSandboxAvailability: async () => ({
     success: true,
     data: { state: 'available' as const, tool: 'bwrap' as const, installHint: null }
+  }),
+
+  // zeenha fork: plausible read-only readiness report for browser previews.
+  checkProjectReadiness: async (projectId: string): Promise<IPCResult<ProjectReadinessReport>> => ({
+    success: true,
+    data: {
+      version: 1,
+      projectId,
+      ready: true,
+      checkedAt: Date.now(),
+      checks: [
+        { code: 'git.repository', status: 'valid', blocking: false, messageKey: 'gitRepository' },
+        { code: 'git.commit', status: 'valid', blocking: false, messageKey: 'gitCommit' },
+        {
+          code: 'git.base_ref', status: 'valid', blocking: false, messageKey: 'baseRefFound',
+          params: { base: 'main', ref: 'main', source: 'detected' }
+        },
+        ...(['spec', 'planning', 'coding', 'qa'] as const).map((phase) => ({
+          code: `credentials.${phase}` as const, status: 'unverified' as const, blocking: false,
+          messageKey: 'credentialsOauthUnverified',
+          params: { phase, provider: 'anthropic', account: 'Claude', source: 'legacy' }
+        })),
+        { code: 'credentials.remote', status: 'unverified', blocking: false, messageKey: 'remoteNotVerified' },
+        { code: 'sandbox.mode', status: 'not_applicable', blocking: false, messageKey: 'sandboxOff' }
+      ]
+    }
   })
 };

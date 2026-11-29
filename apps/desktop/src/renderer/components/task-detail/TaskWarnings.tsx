@@ -8,6 +8,7 @@ interface TaskWarningsProps {
   taskProgress: { completed: number; total: number };
   onRecover: () => void;
   onResume: () => void;
+  showResumeAction?: boolean;
 }
 
 export function TaskWarnings({
@@ -16,7 +17,8 @@ export function TaskWarnings({
   isRecovering,
   taskProgress,
   onRecover,
-  onResume
+  onResume,
+  showResumeAction = true,
 }: TaskWarningsProps) {
   if (!isStuck && !isIncomplete) return null;
 
@@ -72,15 +74,18 @@ export function TaskWarnings({
                 This task has a spec and implementation plan but never completed any subtasks ({taskProgress.completed}/{taskProgress.total}).
                 The process likely crashed during spec creation. Click Resume to continue implementation.
               </p>
-              <Button
-                variant="default"
-                size="sm"
-                onClick={onResume}
-                className="w-full"
-              >
-                <Play className="mr-2 h-4 w-4" />
-                Resume Task
-              </Button>
+              {/* zeenha fork: show Resume only for the modal's shared resume action, never for daemon stop. */}
+              {showResumeAction && (
+                <Button
+                  variant="default"
+                  size="sm"
+                  onClick={onResume}
+                  className="w-full"
+                >
+                  <Play className="mr-2 h-4 w-4" />
+                  Resume Task
+                </Button>
+              )}
             </div>
           </div>
         </div>
