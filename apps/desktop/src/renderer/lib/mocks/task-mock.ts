@@ -2,7 +2,8 @@
  * Mock implementation for task operations
  */
 
-import type { TaskRecoveryOptions } from '../../../shared/types';
+import type { IPCResult, TaskRecoveryOptions } from '../../../shared/types';
+import type { TaskVerificationEvidenceView } from '../../../shared/types/verification-evidence';
 import { mockTasks } from './mock-data';
 
 export const taskMock = {
@@ -104,6 +105,15 @@ export const taskMock = {
   getTaskDeliveryReceipts: async (_projectId: string, _specId: string) => ({
     success: true,
     data: []
+  }),
+
+  // zeenha fork: browser previews have no persisted QA evidence.
+  getTaskVerificationEvidence: async (
+    _projectId: string,
+    _specId: string
+  ): Promise<IPCResult<TaskVerificationEvidenceView>> => ({
+    success: true,
+    data: { state: 'unavailable', reason: 'missing' }
   }),
 
   getTaskRunMetrics: async () => ({

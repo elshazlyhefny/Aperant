@@ -13,10 +13,15 @@ import { findDependencyCycle } from '../../../shared/utils/task-dependencies';
 import { TASK_STATUS_LABELS } from '../../../shared/constants/task';
 import type { Task } from '../../../shared/types';
 
+const NO_IDS: string[] = [];
+
 interface TaskDependencyPickerProps {
   value: string[];
   onChange: (value: string[]) => void;
   tasks: Task[];
+  // zeenha fork: opt-in for New Task drafts so TaskEditDialog is unchanged.
+  /** Restored prerequisite IDs for tasks that no longer exist or are archived. */
+  unavailableIds?: string[];
   /** The task being edited; it can't depend on itself. Omit when creating. */
   excludeTaskId?: string;
   disabled?: boolean;
@@ -27,6 +32,7 @@ export function TaskDependencyPicker({
   value,
   onChange,
   tasks,
+  unavailableIds = NO_IDS,
   excludeTaskId,
   disabled = false,
   idPrefix = 'task',
@@ -38,9 +44,18 @@ export function TaskDependencyPicker({
   const statusLabel = (task: Task) => t(`tasks:${TASK_STATUS_LABELS[task.status] ?? 'columns.backlog'}`);
 
   const selectedTasks = useMemo(
-    () => value.map((id) => ({ id, task: tasks.find((x) => x.id === id || x.specId === id) })),
-    [value, tasks]
+    () =>
+      value.map((id) => ({
+        id,
+        task: tasks.find((x) => x.id === id || x.specId === id),
+        unavailable: unavailableIds.includes(id),
+      })),
+    [value, tasks, unavailableIds]
   );
+  // zeenha fork: only warn about saved prerequisites still selected by the user.
+  const unavailableTitles = selectedTasks
+    .filter(({ unavailable }) => unavailable)
+    .map(({ id, task }) => task?.title ?? id);
 
   const candidates = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -83,9 +98,13 @@ export function TaskDependencyPicker({
         <p className="text-xs text-muted-foreground">{t('tasks:dependencies.none')}</p>
       ) : (
         <ul className="flex flex-wrap gap-2">
-          {selectedTasks.map(({ id, task }) => (
+          {selectedTasks.map(({ id, task, unavailable }) => (
             <li key={id}>
-              <Badge variant="secondary" className="gap-1.5 pr-1">
+              <Badge
+                variant={unavailable ? 'warning' : 'secondary'}
+                className="gap-1.5 pr-1"
+                data-unavailable={unavailable ? 'true' : undefined}
+              >
                 <span>{task?.title ?? id}</span>
                 <button
                   type="button"
@@ -100,6 +119,15 @@ export function TaskDependencyPicker({
             </li>
           ))}
         </ul>
+      )}
+
+      {unavailableTitles.length > 0 && (
+        <p role="alert" className="text-xs text-warning">
+          {t('tasks:dependencies.restoredUnavailable', {
+            count: unavailableTitles.length,
+            titles: unavailableTitles.join(', '),
+          })}
+        </p>
       )}
 
       <Input

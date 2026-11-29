@@ -59,7 +59,9 @@ function renderWithI18n(ui: React.ReactElement) {
   return render(<I18nextProvider i18n={i18n}>{ui}</I18nextProvider>);
 }
 
-describe('TerminalFontSettings - Infinite Re-render Loop Fix', () => {
+// zeenha fork: these renders took over 5s on a loaded full-suite run. Loops are still
+// caught by React's update-depth error and the 2s waitFor below, not by this timeout.
+describe('TerminalFontSettings - Infinite Re-render Loop Fix', { timeout: 15_000 }, () => {
   beforeEach(() => {
     vi.clearAllMocks();
     // Reset store to default state before each test

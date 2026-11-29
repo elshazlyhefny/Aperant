@@ -70,7 +70,9 @@ beforeEach(() => {
   toast.mockReset();
 });
 
-describe('failed task card menu', () => {
+// zeenha fork: the first render of the task card and its menu takes ~2s on its own, so the
+// 5s default timed out on a loaded full-suite run. The assertions are unchanged.
+describe('failed task card menu', { timeout: 15_000 }, () => {
   it('Retry in the menu retries the task without opening it', async () => {
     const onClick = vi.fn();
     render(<TaskCard task={task()} onClick={onClick} />);
