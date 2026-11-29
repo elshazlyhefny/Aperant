@@ -83,6 +83,7 @@ describe('headless cli imports', () => {
       'task-store.ts', 'task-record-fields.ts', 'shared.ts', 'preflight.ts', 'preflight-credentials.ts',
       'github-writer.ts', 'gitlab-writer.ts', 'linear-writer.ts', 'jira-writer.ts', 'headless-writers.ts',
       'issue-writeback-core.ts', 'issue-writeback-settings.ts', 'github-api.ts', 'gitlab-api.ts', 'writeback.ts', 'rate-limit-state.ts', 'rate-limit-events.ts',
+      'github-import.ts', 'issue-spec-core.ts',
     ]) {
       expect(reached.has(name), `${name} should be reachable`).toBe(true);
     }
@@ -139,7 +140,9 @@ describe('headless cli imports', () => {
       'main/ipc-handlers/forge/registry.ts',
       'main/ipc-handlers/issue-writeback/issue-writeback.ts',
       'main/ipc-handlers/jira/jira-writeback.ts',
+      'main/ipc-handlers/github/spec-utils.ts',
       'main/ipc-handlers/github/utils.ts',
+      'main/ipc-handlers/github/utils/logger.ts',
       'main/ipc-handlers/gitlab/utils.ts',
       'main/task-failure-facts.ts',
       'main/project-store.ts',

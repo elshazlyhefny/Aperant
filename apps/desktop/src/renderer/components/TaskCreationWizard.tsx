@@ -25,7 +25,6 @@ import { TaskFileExplorerDrawer } from './TaskFileExplorerDrawer';
 import { FileAutocomplete } from './FileAutocomplete';
 import { createTask, useTaskStore, saveDraft, loadDraft, clearDraft, isDraftEmpty } from '../stores/task-store';
 import { useProjectStore } from '../stores/project-store';
-import { PROJECT_DEFAULT_BRANCH } from '../../shared/constants/task';
 import { parseTokenBudgetText } from '../../shared/utils/token-budget';
 import { buildBranchOptions } from '../lib/branch-utils';
 import { cn } from '../lib/utils';
@@ -37,6 +36,7 @@ import {
   DEFAULT_PHASE_THINKING,
   FAST_MODE_MODELS,
   PHASE_KEYS,
+  PROJECT_DEFAULT_BRANCH,
   getProviderPreset
 } from '../../shared/constants';
 import { useSettingsStore } from '../stores/settings-store';
@@ -232,9 +232,11 @@ export function TaskCreationWizard({
         setFastMode(draft.fastMode ?? false);
         setTokenBudgetText(draft.tokenBudget !== undefined ? String(draft.tokenBudget) : '');
         setPushNewBranches(draft.pushNewBranches ?? projectPushNewBranches);
+        // zeenha fork: Restore execution choices, falling back to defaults for legacy drafts.
         const restoredBranch = draft.baseBranch ?? PROJECT_DEFAULT_BRANCH;
         const restoredDeps = draft.taskDependencies ?? [];
         setBaseBranch(restoredBranch);
+        setUseWorktree(draft.useWorktree ?? true);
         setTaskDependencies(restoredDeps);
         setRestoredBaseBranch(restoredBranch !== PROJECT_DEFAULT_BRANCH ? restoredBranch : null);
         setRestoredDependencyIds(restoredDeps);
@@ -373,11 +375,13 @@ export function TaskCreationWizard({
     requireReviewBeforeCoding,
     fastMode,
     pushNewBranches,
+    // zeenha fork: Save execution choices without resolving the inherited branch sentinel.
     baseBranch,
+    useWorktree,
     taskDependencies,
     tokenBudget: parseTokenBudgetText(tokenBudgetText),
     savedAt: new Date()
-  }), [projectId, title, description, category, priority, complexity, impact, taskAgent, profileId, model, thinkingLevel, phaseModels, phaseThinking, images, referencedFiles, requireReviewBeforeCoding, fastMode, pushNewBranches, baseBranch, taskDependencies, tokenBudgetText]);
+  }), [projectId, title, description, category, priority, complexity, impact, taskAgent, profileId, model, thinkingLevel, phaseModels, phaseThinking, images, referencedFiles, requireReviewBeforeCoding, fastMode, pushNewBranches, baseBranch, useWorktree, taskDependencies, tokenBudgetText]);
 
   /**
    * Detect @ mention being typed and show autocomplete

@@ -5,7 +5,7 @@
 
 import type { ExecutionPhase, TaskStatus } from '@shared/types/task';
 
-// zeenha fork: The New Task wizard and draft helpers share a sentinel for inherited base branches.
+// zeenha fork: Inherited-base-branch sentinel; drafts keep it instead of the resolved branch name.
 export const PROJECT_DEFAULT_BRANCH = '__project_default__';
 
 // ============================================

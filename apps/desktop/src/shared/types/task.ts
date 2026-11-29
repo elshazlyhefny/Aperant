@@ -160,8 +160,12 @@ export interface TaskDraft {
   requireReviewBeforeCoding?: boolean;
   fastMode?: boolean;
   pushNewBranches?: boolean;
-  baseBranch?: string;  // '__project_default__' when inherited, never the resolved branch name
-  taskDependencies?: string[];  // Prerequisite task IDs (metadata.taskDependencies)
+  // zeenha fork: Selected branch, or '__project_default__' when inherited (not the resolved branch).
+  baseBranch?: string;
+  // zeenha fork: Whether to run the task in a separate worktree.
+  useWorktree?: boolean;
+  // zeenha fork: IDs of tasks that must finish before this task can start.
+  taskDependencies?: string[];
   tokenBudget?: number;  // Per-task token budget override (0 = no limit, undefined = inherit)
   savedAt: Date;
 }
@@ -192,6 +196,8 @@ export interface TaskMetadata {
   sourceType?: 'ideation' | 'manual' | 'imported' | 'insights' | 'roadmap' | 'linear' | 'github' | 'gitlab' | 'jira' | 'azure_boards' | 'schedule';
   scheduleId?: string;  // Recurring schedule that created this task
   scheduledFor?: number;  // Epoch ms of the schedule occurrence
+  // zeenha fork: Run now tasks must never satisfy or block an automatic occurrence.
+  scheduleTrigger?: 'auto' | 'manual';
   ideationType?: string;  // e.g., 'code_improvements', 'security_hardening'
   ideaId?: string;  // Reference to original idea if converted
   featureId?: string;  // Reference to roadmap feature if from roadmap

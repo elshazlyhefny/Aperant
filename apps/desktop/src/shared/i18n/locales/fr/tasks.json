@@ -6,6 +6,10 @@
     "empty": "Aucun envoi enregistré pour cette tâche.",
     "error": "Impossible de lire l’historique des envois.",
     "unknownHint": "Un envoi non confirmé est peut-être encore en cours ou a pu être interrompu.",
+    "latestTitle": "Derniers résultats",
+    "viewFullHistory": "Voir l’historique complet ({{count}})",
+    "hideFullHistory": "Masquer l’historique complet",
+    "fullHistoryLabel": "Historique complet des envois",
     "operations": {
       "webhook": "Notification par webhook",
       "issue_comment": "Commentaire sur le ticket",
@@ -557,8 +561,8 @@
   },
   "delivery": {
     "title": "Livraison et utilisation des jetons",
-    "failedTasks": "Tâches en échec avant tout travail",
-    "failedTruncated": "Affichage de {{shown}} tâches sur {{count}}.",
+    "errorTasks": "Tâches actuellement en erreur",
+    "errorTasksTruncated": "Affichage de {{shown}} tâches sur {{count}}.",
     "failedOpenTask": "Ouvrir la tâche",
     "phases": {
       "spec": "Création de la spec",
@@ -583,13 +587,16 @@
     "cards": {
       "tasksScanned": "Tâches analysées",
       "completedTasks": "Tâches terminées",
-      "totalTokens": "Total de jetons",
+      "recordedTokens": "Jetons enregistrés (entrée + sortie)",
+      "budgetTokens": "Jetons du budget (entrée + sortie, lectures de cache à 10 %)",
       "totalDuration": "Durée totale",
-      "avgTokens": "Jetons moyens par tâche terminée",
+      "avgRecordedTokens": "Jetons enregistrés moyens par tâche terminée",
+      "avgBudgetTokens": "Jetons du budget moyens par tâche terminée",
       "avgDuration": "Durée moyenne par tâche terminée",
-      "failedBeforeWork": "Échec avant tout travail",
+      "errorTasks": "Tâches en erreur",
       "avgQa": "Itérations QA moyennes"
     },
+    "noRecordedUsage": "Aucune utilisation enregistrée sur cette période. Les tâches sans métriques lisibles ne sont pas comptées comme zéro jeton.",
     "excluded": "{{missing}} tâches sans métriques et {{corrupt}} avec des métriques illisibles ont été exclues.",
     "trend": "Tendance par jour",
     "byPhase": "Utilisation par phase",
@@ -597,14 +604,14 @@
     "columns": {
       "date": "Date",
       "completed": "Tâches terminées",
-      "tokensPerTask": "Jetons par tâche terminée",
+      "tokensPerTask": "Jetons enregistrés par tâche terminée",
       "phase": "Phase",
       "model": "Modèle",
       "sessions": "Sessions",
       "duration": "Durée",
       "input": "Entrée",
       "output": "Sortie",
-      "total": "Total"
+      "total": "Enregistrés (entrée + sortie)"
     },
     "timing": {
       "title": "Répartition des délais de livraison",
@@ -626,7 +633,7 @@
       },
       "note": "Une tâche est prête pour la revue lorsque les contrôles qualité (QA) sont réussis. Une pause liée aux identifiants ou au budget ne suffit pas. Le délai est inconnu si trop peu d'événements ont été enregistrés. Ces mesures servent de référence, pas d'objectif."
     },
-    "note": "La durée par session exclut l'attente en file et les pauses. La répartition des délais de livraison les affiche séparément lorsque les données sont disponibles."
+    "note": "Les jetons enregistrés sont ceux déclarés par les sessions. Les jetons du budget sont ceux qui comptent dans le budget d'une tâche. Aucune de ces mesures n'est une facture ni une estimation de coût, et le budget n'est pas une limite stricte en temps réel : une exécution peut se terminer légèrement au-dessus. La durée par session exclut l'attente en file et les pauses. La répartition des délais de livraison les affiche séparément lorsque les données sont disponibles."
   },
   "prFeedback": {
     "title": "Retours de la PR",
@@ -734,6 +741,81 @@
       "daemonReleased": "Le daemon a libéré la tâche sans l'arrêter. Vérifiez son statut.",
       "timeout": "Le daemon n'a pas arrêté la tâche à temps. Réessayez.",
       "generic": "Impossible d'arrêter la tâche sur le daemon. Réessayez."
+    }
+  },
+  "readiness": {
+    "title": "Préparation du projet",
+    "description": "Une vérification locale et en lecture seule de l'état Git, des comptes par phase et de l'isolation Bash de ce projet. Elle ne modifie rien.",
+    "open": "Ouvrir la vérification",
+    "openFirstTask": "Vérifiez la préparation du projet avant votre première tâche",
+    "openFirstTaskDescription": "Assurez-vous que Git, les comptes par phase et le mode d'isolation sont configurés avant le démarrage des agents.",
+    "headerButton": "Préparation du projet",
+    "rerun": "Relancer",
+    "checking": "Vérification...",
+    "ready": "Prêt",
+    "notReady": "Pas prêt",
+    "loadError": "La vérification a échoué : {{error}}",
+    "retry": "Réessayer",
+    "checkedAt": "Vérifié à {{time}}",
+    "status": {
+      "valid": "OK",
+      "unavailable": "Échec",
+      "unverified": "Non vérifié auprès du fournisseur",
+      "warning": "Avertissement",
+      "not_applicable": "Sans objet"
+    },
+    "checks": {
+      "gitRepository": "Dépôt Git",
+      "gitCommit": "Commit initial",
+      "gitBaseRef": "Branche de base",
+      "credentialsSpec": "Compte de la phase spécification",
+      "credentialsPlanning": "Compte de la phase planification",
+      "credentialsCoding": "Compte de la phase développement",
+      "credentialsQa": "Compte de la phase QA",
+      "credentialsRemote": "Validité des clés et quota",
+      "sandboxMode": "Mode d'isolation Bash"
+    },
+    "sources": {
+      "project": "paramètres du projet",
+      "aperantJson": ".aperant.json",
+      "detected": "détectée",
+      "default": "par défaut",
+      "defaultTaskAgent": "agent de tâche par défaut",
+      "mixedProfile": "profil mixte actif",
+      "legacy": "ordre des comptes par défaut"
+    },
+    "messages": {
+      "gitNoRepository": "Ce dossier ne se trouve pas dans un dépôt Git.",
+      "gitRepository": "Le projet est un dépôt Git.",
+      "gitNoCommit": "HEAD ne pointe vers aucun commit.",
+      "gitCommit": "HEAD pointe vers un commit.",
+      "baseRefMissing": "Aucune branche locale ou de suivi origin n'a été trouvée pour la branche de base {{base}} (source : {{source}}).",
+      "baseRefFound": "La branche de base {{base}} correspond à {{ref}} (source : {{source}}).",
+      "credentialsValid": "Le compte {{provider}} « {{account}} » est configuré (source : {{source}}).",
+      "credentialsOauthUnverified": "Le compte {{provider}} « {{account}} » se connecte via OAuth (source : {{source}}). Son jeton n'a pas été vérifié.",
+      "credentialsMissing": "Aucun compte {{provider}} utilisable n'est configuré pour cette phase.",
+      "credentialsNoProvider": "Aucun fournisseur n'est attribué à cette phase (source : {{source}}).",
+      "remoteNotVerified": "La validité des clés, les autorisations et le quota ne sont pas vérifiés : il faudrait une requête au fournisseur.",
+      "sandboxOff": "L'isolation Bash est désactivée pour ce projet.",
+      "sandboxActive": "Le mode d'isolation Bash {{mode}} peut fonctionner ici avec {{tool}}.",
+      "sandboxUnavailable": "Le mode d'isolation Bash {{mode}} ne peut pas fonctionner sur cette machine, les commandes shell des agents seront donc refusées.",
+      "notApplicable": "Ignoré, car il n'y a pas de dépôt Git."
+    },
+    "guidance": {
+      "gitInit": "Exécutez git init dans le dossier du projet, ou ajoutez un projet qui est déjà un dépôt Git.",
+      "gitInitialCommit": "Faites un commit initial pour que les tâches aient un commit à partir duquel créer une branche.",
+      "baseRef": "Créez ou récupérez la branche de base, ou choisissez une branche existante dans les paramètres du projet.",
+      "credentialsMissing": "Ajoutez un compte pour ce fournisseur dans Comptes. Cette vérification ne prend pas en compte l'ancien profil Claude connecté ni les variables d'environnement.",
+      "credentialsNoProvider": "Choisissez un fournisseur pour cette phase dans les paramètres de l'agent.",
+      "sandboxToolMissing": "Installez {{installHint}} pour que {{tool}} soit trouvé, ou choisissez un autre mode d'isolation.",
+      "sandboxModeUnsupported": "Ce système d'exploitation ne prend pas en charge le mode {{mode}}. Choisissez un autre mode ou désactivez l'isolation.",
+      "sandboxUnsupported": "L'isolation Bash n'est pas disponible sur ce système d'exploitation. Désactivez-la pour ce projet."
+    },
+    "fix": {
+      "accounts": "Corriger dans les paramètres Comptes",
+      "agent": "Corriger dans les paramètres de l'agent",
+      "general": "Corriger dans les paramètres du projet",
+      "security": "Corriger dans les paramètres de sécurité"
     }
   }
 }

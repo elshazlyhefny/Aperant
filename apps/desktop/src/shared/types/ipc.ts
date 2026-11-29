@@ -1003,6 +1003,7 @@ export interface ElectronAPI extends ScheduleAPI {
   checkGitStatus: (projectPath: string) => Promise<IPCResult<GitStatus>>;
   initializeGit: (projectPath: string) => Promise<IPCResult<InitializationResult>>;
   getSandboxAvailability: () => Promise<IPCResult<import('./project').SandboxAvailability>>;
+  checkProjectReadiness: (projectId: string) => Promise<IPCResult<import('./readiness').ProjectReadinessReport>>;
 
   // Ollama model detection operations
   checkOllamaStatus: (baseUrl?: string) => Promise<IPCResult<{

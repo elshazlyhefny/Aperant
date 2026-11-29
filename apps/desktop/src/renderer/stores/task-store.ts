@@ -1185,7 +1185,8 @@ export function hasDraft(projectId: string): boolean {
 }
 
 /**
- * Check whether a draft has any meaningful content.
+ * A draft is empty if it has no title, description, images, classification,
+ * non-default base branch, disabled worktree, or nonempty dependencies.
  */
 export function isDraftEmpty(draft: TaskDraft | null): boolean {
   if (!draft) return true;
@@ -1197,9 +1198,10 @@ export function isDraftEmpty(draft: TaskDraft | null): boolean {
     !draft.priority &&
     !draft.complexity &&
     !draft.impact &&
-    // zeenha fork: Keep drafts with an explicit base branch or prerequisites, even without a brief.
-    (draft.taskDependencies?.length ?? 0) === 0 &&
-    (!draft.baseBranch || draft.baseBranch === PROJECT_DEFAULT_BRANCH)
+    // zeenha fork: Retain execution-only drafts without treating untouched or legacy options as edits.
+    (!draft.baseBranch || draft.baseBranch === PROJECT_DEFAULT_BRANCH) &&
+    draft.useWorktree !== false &&
+    (draft.taskDependencies?.length ?? 0) === 0
   );
 }
 

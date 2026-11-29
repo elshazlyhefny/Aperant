@@ -18,7 +18,7 @@
  * Do not import electron, project-store, app-logger or plan-file-utils here.
  */
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync } from 'fs';
 import path from 'path';
 import type {
   ExecutionPhase,
@@ -33,12 +33,17 @@ import { AUTO_BUILD_PATHS, getSpecsDir } from '../../shared/constants';
 import { mapStatusToPlanStatus } from '../../shared/utils/plan-status';
 import { normalizeTaskTokenBudget } from '../../shared/utils/token-budget';
 import { recordDeliveryTimingEvent } from '../ai/logging/delivery-timing';
+import {
+  buildQueuedPlan,
+  createScheduledOccurrenceSpec,
+  type OccurrenceFaultPoint,
+  type ScheduleTrigger
+} from '../schedule-occurrence';
 import { mapPersistedTaskFields, type ParsedSpecMarkdown, parseSpecMarkdown } from '../task-record-fields';
 import { writeFileAtomicSync } from '../utils/atomic-file';
 import { withFileLock } from '../utils/file-lock';
 import { FileParseCache } from '../utils/file-parse-cache';
 import { safeParseJson } from '../utils/json-repair';
-import { allocateSpecDir } from '../utils/spec-number-lock';
 import { findAllSpecPaths } from '../utils/spec-path-helpers';
 import { getTaskWorktreeDir } from '../worktree-paths';
 
@@ -341,48 +346,33 @@ export async function createScheduledTaskSpec(
   template: ScheduleTemplate,
   scheduleId: string,
   scheduledFor: number,
-  cache?: FileParseCache
-): Promise<Task> {
+  cache?: FileParseCache,
+  options?: { trigger?: ScheduleTrigger; onFaultPoint?: (point: OccurrenceFaultPoint) => void }
+): Promise<{ task: Task; outcome: 'created' | 'reused' | 'repaired' }> {
   const title = template.title.trim() || template.description.split('\n')[0].slice(0, 60) || 'Scheduled task';
-
-  // zeenha fork: the shared allocator creates the directory while the lock is held.
-  const { specDir } = await allocateSpecDir(project, title);
-
-  function writeScheduledFile(name: string, content: string): void {
-    const file = path.join(specDir, name);
-    writeFileSync(file, content, 'utf-8');
-    cache?.invalidate(file);
-  }
-
-  const metadata: TaskMetadata = { sourceType: 'schedule', scheduleId, scheduledFor };
+  const { trigger = 'auto', onFaultPoint } = options ?? {};
+  const metadata: TaskMetadata = { sourceType: 'schedule', scheduleId, scheduledFor, scheduleTrigger: trigger };
   const tokenBudget = normalizeTaskTokenBudget(template.tokenBudget);
   if (tokenBudget !== undefined) metadata.tokenBudget = tokenBudget;
   if (template.category) metadata.category = template.category;
   if (template.model) metadata.model = template.model;
   if (template.thinkingLevel) metadata.thinkingLevel = template.thinkingLevel;
 
-  const now = new Date().toISOString();
-  writeScheduledFile(
-    AUTO_BUILD_PATHS.REQUIREMENTS,
-    JSON.stringify({ task_description: template.description, workflow_type: template.category || 'feature' }, null, 2)
-  );
-  writeScheduledFile(METADATA_FILE, JSON.stringify(metadata, null, 2));
-  writeScheduledFile(
-    AUTO_BUILD_PATHS.IMPLEMENTATION_PLAN,
-    JSON.stringify(
-      {
-        feature: title,
-        description: template.description,
-        created_at: now,
-        updated_at: now,
-        status: 'queue',
-        planStatus: mapStatusToPlanStatus('queue'),
-        phases: []
-      },
-      null,
-      2
-    )
+  // zeenha fork: commit and reconcile under the shared lock; manual runs always allocate.
+  const { specDir, outcome } = await createScheduledOccurrenceSpec(
+    project,
+    title,
+    () => ({
+      metadata: { ...metadata },
+      requirements: { task_description: template.description, workflow_type: template.category || 'feature' },
+      plan: buildQueuedPlan(title, template.description, new Date().toISOString())
+    }),
+    {
+      occurrence: trigger === 'auto' ? { scheduleId, scheduledFor } : undefined,
+      onFaultPoint,
+      onFileWritten: (file) => cache?.invalidate(file)
+    }
   );
 
-  return loadTaskFromSpecDir(specDir, project.id);
+  return { task: loadTaskFromSpecDir(specDir, project.id), outcome };
 }
