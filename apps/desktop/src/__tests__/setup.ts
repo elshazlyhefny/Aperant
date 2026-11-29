@@ -30,6 +30,15 @@ vi.mock('../main/app-logger', () => {
   };
 });
 
+// zeenha fork: Testing Library's findBy*/waitFor give up after 1s by default,
+// which a cold jsdom render on the loaded verify-gate host can exceed (for
+// example LinearTaskImportModal: "Unable to find an element with the text").
+// Only DOM tests need this, so node-environment files skip the import.
+if (typeof document !== 'undefined') {
+  const { configure } = await import('@testing-library/dom');
+  configure({ asyncUtilTimeout: 5000 });
+}
+
 // Mock localStorage for tests that need it
 const localStorageMock = (() => {
   let store: Record<string, string> = {};

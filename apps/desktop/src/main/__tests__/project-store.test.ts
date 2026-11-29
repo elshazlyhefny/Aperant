@@ -23,6 +23,16 @@ vi.mock('electron', () => ({
   }
 }));
 
+// zeenha fork: beforeEach calls vi.resetModules(), which empties the CLI tool
+// cache, so every test re-ran git detection (PATH probing plus `git --version`)
+// before its own git calls. On a loaded machine that alone took seconds and
+// pushed tests past the 5s timeout. Git detection is not under test here, so
+// resolve 'git' from PATH directly; the git commands themselves still run.
+vi.mock('../cli-tool-manager', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../cli-tool-manager')>()),
+  getToolPath: (tool: string) => tool,
+}));
+
 // Setup test directories with unique secure temp dir
 function setupTestDirs(): void {
   // Create a unique, secure temporary directory

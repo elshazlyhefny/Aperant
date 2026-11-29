@@ -7,6 +7,13 @@ export default defineConfig({
     environment: 'node',
     include: ['src/**/*.test.ts', 'src/**/*.test.tsx', 'src/**/*.spec.ts', 'src/**/*.spec.tsx'],
     exclude: ['node_modules', 'dist', 'out'],
+    // zeenha fork: the verify gate runs this suite on a shared host where other
+    // task worktrees run vitest at the same time (load around 3-5x the core
+    // count). Tests that pass in about 2s idle then crossed the 5s default, and
+    // a different set failed on every run. These are hang guards, not speed
+    // assertions, so give them room; per-test timeouts still apply.
+    testTimeout: 30000,
+    hookTimeout: 30000,
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json', 'html', 'json-summary'],

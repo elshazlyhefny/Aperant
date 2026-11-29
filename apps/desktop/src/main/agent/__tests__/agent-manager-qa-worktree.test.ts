@@ -10,6 +10,14 @@ vi.mock('electron', () => ({
   BrowserWindow: vi.fn(),
 }));
 
+// zeenha fork: the first getToolPath call ran cold git detection (PATH probing
+// plus `git --version`), which pushed a loaded full-suite run past the 5s
+// timeout. Detection is not under test; the real git commands still run.
+vi.mock('../../cli-tool-manager', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../cli-tool-manager')>()),
+  getToolPath: (tool: string) => tool,
+}));
+
 import { projectStore } from '../../project-store';
 import { AgentManager } from '../agent-manager';
 import { getTaskWorktreePath } from '../../worktree-paths';
