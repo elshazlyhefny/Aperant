@@ -16,6 +16,7 @@ import { sendTestWebhook, validateWebhookUrl } from '../task-webhook';
 import { validateProjectWebhookUrl } from '../task-webhook-core';
 import { hashWebhookUrl } from '../project-webhook-approval';
 import { describeProjectWebhookSigning, resolveProjectWebhookSigning } from '../project-webhook-signing';
+import { SecureStorageUnavailableError } from '../secure-storage/secret-storage';
 import { approveWebhookUrlHash, getWebhookApprovals } from '../webhook-approval-store';
 import { createProjectWebhookSecret, getProjectWebhookSigningRecord, setProjectWebhookUnsigned } from '../webhook-secret-store';
 import { readSettingsFile } from '../settings-utils';
@@ -80,7 +81,14 @@ export function generateProjectWebhookSecretIfUnchanged(
   const target = getApprovedProjectWebhook(projectId, expectedHash);
   if ('error' in target) return { success: false, error: target.error };
   const { project, current } = target;
-  const secret = createProjectWebhookSecret(project.path, current.hash);
+  let secret: string;
+  try {
+    secret = createProjectWebhookSecret(project.path, current.hash);
+  } catch (error) {
+    // zeenha fork: report storage unavailability before the listener sanitizes other failures.
+    if (error instanceof SecureStorageUnavailableError) return { success: false, error: error.code };
+    throw error;
+  }
   const record = getProjectWebhookSigningRecord(project.path);
   if (!record || record.mode !== 'signed' || record.urlHash !== current.hash || record.secret !== secret) {
     return { success: false, error: 'secret_unavailable' };
@@ -936,7 +944,7 @@ ${existingVars['GRAPHITI_DB_PATH'] ? `GRAPHITI_DB_PATH=${existingVars['GRAPHITI_
         // Agents are kept away from it by path containment, the credential-path
         // validators and the OS sandbox; owner-only mode is defence in depth.
         // Long-term plan: move tokens to the encrypted store
-        // (claude-profile/token-encryption.ts).
+        // (secure-storage/secret-storage.ts).
         writeFileSync(envPath, newContent, { encoding: 'utf-8', mode: 0o600 });
         try {
           // mode only applies on creation; chmod covers existing files (no-op on Windows)

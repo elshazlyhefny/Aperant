@@ -12,9 +12,6 @@ export type {
   ClaudeAutoSwitchSettings
 } from './types';
 
-// Token encryption utilities
-export { encryptToken, decryptToken, isTokenEncrypted } from './token-encryption';
-
 // Usage parsing utilities
 export { parseUsageOutput, parseResetTime, classifyRateLimitType } from './usage-parser';
 

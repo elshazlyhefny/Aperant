@@ -10,12 +10,14 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import type { DeliveryTimingEvent, SessionMetricsEntry } from '../../../../shared/types/run-metrics';
 import { budgetTokens } from '../../../../shared/utils/token-budget';
-import { DELIVERY_TIMING_FILE } from '../delivery-timing';
+import { DELIVERY_TIMING_FILE, deriveDeliveryTiming, parseTimingState, readDeliveryTimingState } from '../delivery-timing';
 import {
   buildProjectRunMetrics,
   loadProjectRunMetricInputs,
-  readRunMetricsState,
+  parseRunMetricsState,
+  type ProjectRunMetricInput,
   type ProjectTaskRef,
+  readRunMetricsState,
 } from '../project-run-metrics';
 import { aggregateRunMetrics, RUN_METRICS_FILE } from '../run-metrics';
 
@@ -513,5 +515,85 @@ describe('loadProjectRunMetricInputs', () => {
     expect(inputs.every((i) => i.metrics.state === 'ok')).toBe(true);
     expect(ticks).toBeGreaterThan(0);
     expect(buildProjectRunMetrics(inputs, { periodDays: 30, now: NOW }).completedTasks).toBe(300);
+  });
+});
+
+describe('parse helper parity with file readers', () => {
+  const entry = session();
+  const event = timingEvent(daysAgo(2), 'in_progress');
+
+  it.each([
+    { label: 'valid sessions', raw: JSON.stringify({ sessions: [entry] }), expected: { state: 'ok', sessions: [entry] } },
+    { label: 'zero valid sessions', raw: '{"sessions":[]}', expected: { state: 'missing' } },
+    {
+      label: 'non-object entries alongside a valid session',
+      raw: JSON.stringify({ sessions: [null, 3, 'x', [], entry] }),
+      expected: { state: 'ok', sessions: [entry] },
+    },
+    { label: 'wrong shape', raw: '{"sessions":{}}', expected: { state: 'corrupt' } },
+    { label: 'truncated JSON', raw: '{"sessions":[', expected: { state: 'corrupt' } },
+    { label: 'non-JSON content', raw: 'not json', expected: { state: 'corrupt' } },
+  ])('agrees on run metrics with $label', async ({ raw, expected }) => {
+    writeMetrics('spec', raw, true);
+    const parsed = parseRunMetricsState(raw);
+    expect(parsed).toEqual(expected);
+    expect(parsed).toEqual(await readRunMetricsState(join(root, 'spec')));
+  });
+
+  it.each([
+    { label: 'valid events', raw: JSON.stringify({ events: [event] }), expected: { state: 'ok', events: [event] } },
+    { label: 'zero valid events', raw: '{"events":[{"at":"2026-06-28T12:00:00.000Z"}]}', expected: { state: 'missing' } },
+    {
+      label: 'non-object entries alongside a valid event',
+      raw: JSON.stringify({ events: [null, 3, 'x', [], event] }),
+      expected: { state: 'ok', events: [event] },
+    },
+    { label: 'wrong shape', raw: '{"events":{}}', expected: { state: 'corrupt' } },
+    { label: 'truncated JSON', raw: '{"events":[', expected: { state: 'corrupt' } },
+    { label: 'non-JSON content', raw: 'not json', expected: { state: 'corrupt' } },
+  ])('agrees on delivery timing with $label', async ({ raw, expected }) => {
+    writeTiming('spec', raw);
+    const parsed = parseTimingState(raw);
+    expect(parsed).toEqual(expected);
+    expect(parsed).toEqual(await readDeliveryTimingState(join(root, 'spec')));
+  });
+});
+
+describe('precomputed delivery outcomes', () => {
+  const events = [
+    timingEvent(daysAgo(2), 'in_progress'),
+    timingEvent(daysAgo(1), 'human_review', { reviewReason: 'completed' }),
+  ];
+  const input: ProjectRunMetricInput = { ...task('spec', 'done'), metrics: { state: 'ok', sessions: [session()] } };
+  const options = { periodDays: 7, now: NOW };
+
+  it('prefers delivery over conflicting timing in both directions', () => {
+    const complete = buildProjectRunMetrics(
+      [{ ...input, delivery: deriveDeliveryTiming(events), timing: { state: 'corrupt' } }],
+      options
+    );
+    expect(complete.deliveryTiming).toMatchObject({ measuredTasks: 1, unknown: { corrupt: 0 } });
+
+    const corrupt = buildProjectRunMetrics(
+      [{ ...input, delivery: { state: 'corrupt' }, timing: { state: 'ok', events } }],
+      options
+    );
+    expect(corrupt.deliveryTiming).toMatchObject({ measuredTasks: 0, unknown: { corrupt: 1 } });
+  });
+
+  it('gives the same aggregate as deriving from timing', () => {
+    expect(buildProjectRunMetrics([{ ...input, delivery: deriveDeliveryTiming(events) }], options)).toEqual(
+      buildProjectRunMetrics([{ ...input, timing: { state: 'ok', events } }], options)
+    );
+  });
+
+  it('returns raw timing and no delivery from the uncached loader', async () => {
+    const ref = task('spec', 'done');
+    const entries = [session()];
+    writeMetrics(ref.specId, entries);
+    writeTiming(ref.specId, events);
+
+    const inputs = await loadProjectRunMetricInputs([ref], root);
+    expect(inputs).toStrictEqual([{ ...ref, metrics: { state: 'ok', sessions: entries }, timing: { state: 'ok', events } }]);
   });
 });

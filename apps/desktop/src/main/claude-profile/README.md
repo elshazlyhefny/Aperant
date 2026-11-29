@@ -8,12 +8,12 @@ The profile management system is organized using separation of concerns, with ea
 
 ```
 (parent) claude-profile-manager.ts  # ClaudeProfileManager coordinator
+(parent) secure-storage/secret-storage.ts  # Strict OS-backed credential storage
 (parent) services/profile/api-profile-store.ts, profile-service.ts  # API profiles
 
 claude-profile/
 ├── index.ts                 # Central export point
 ├── types.ts                 # Type definitions
-├── token-encryption.ts      # OAuth token encryption/decryption
 ├── usage-parser.ts          # Usage data parsing and reset time calculations
 ├── rate-limit-manager.ts    # Rate limit event tracking
 ├── profile-storage.ts       # Disk persistence (Claude OAuth profiles)
@@ -23,15 +23,7 @@ claude-profile/
 
 ## Modules
 
-### 1. **token-encryption.ts**
-Handles OAuth token encryption and decryption using the OS keychain (Electron's safeStorage API).
-
-**Key Functions:**
-- `encryptToken(token: string): string` - Encrypts a token using OS keychain
-- `decryptToken(storedToken: string): string` - Decrypts a token, handles legacy plain tokens
-- `isTokenEncrypted(storedToken: string): boolean` - Checks if token is encrypted
-
-### 2. **usage-parser.ts**
+### 1. **usage-parser.ts**
 Parses Claude `/usage` command output and calculates reset times.
 
 **Key Functions:**
@@ -39,7 +31,7 @@ Parses Claude `/usage` command output and calculates reset times.
 - `parseResetTime(resetTimeStr: string): Date` - Converts reset time strings to Date objects
 - `classifyRateLimitType(resetTimeStr: string): 'session' | 'weekly'` - Determines rate limit type
 
-### 3. **rate-limit-manager.ts**
+### 2. **rate-limit-manager.ts**
 Manages rate limit events and status tracking.
 
 **Key Functions:**
@@ -47,8 +39,13 @@ Manages rate limit events and status tracking.
 - `isProfileRateLimited(profile): {limited, type?, resetAt?}` - Checks current rate limit status
 - `clearRateLimitEvents(profile): void` - Clears rate limit history
 
-### 4. **profile-storage.ts**
+### 3. **profile-storage.ts**
 Handles persistence of profile data to disk with version migration.
+
+Claude OAuth tokens saved by Aperant are stored as `aperant-secret:v1:` envelopes through
+[`secure-storage/secret-storage.ts`](../secure-storage/secret-storage.ts). If OS-backed
+encryption is unavailable or fails, the save is rejected with no plaintext fallback.
+This does not change how the Claude CLI stores its own credentials.
 
 **Key Functions:**
 - `loadProfileStore(storePath: string): ProfileStoreData | null` - Loads profiles from disk
@@ -58,7 +55,7 @@ Handles persistence of profile data to disk with version migration.
 - `STORE_VERSION` - Current storage format version
 - `DEFAULT_AUTO_SWITCH_SETTINGS` - Default auto-switch configuration
 
-### 5. **profile-scorer.ts**
+### 4. **profile-scorer.ts**
 Implements intelligent profile scoring and auto-switch logic.
 
 **Key Functions:**
@@ -72,7 +69,7 @@ Implements intelligent profile scoring and auto-switch logic.
 3. Lower session usage
 4. Authenticated profiles
 
-### 6. **profile-utils.ts**
+### 5. **profile-utils.ts**
 Helper utilities for profile operations.
 
 **Key Functions:**
@@ -86,10 +83,10 @@ Helper utilities for profile operations.
 - `DEFAULT_CLAUDE_CONFIG_DIR` - Default Claude config location (~/.claude)
 - `CLAUDE_PROFILES_DIR` - Additional profiles directory (~/.claude-profiles)
 
-### 7. **types.ts**
+### 6. **types.ts**
 Re-exports shared types for convenience and future extensibility.
 
-### 8. **index.ts**
+### 7. **index.ts**
 Central export point providing a clean public API for all profile functionality.
 
 ## Main Manager
