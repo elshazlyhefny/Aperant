@@ -44,6 +44,7 @@ import { AppUpdateNotification } from './components/AppUpdateNotification';
 import { ProactiveSwapListener } from './components/ProactiveSwapListener';
 import { GitHubSetupModal } from './components/GitHubSetupModal';
 import { SandboxOfferDialog } from './components/SandboxOfferDialog';
+import { ProjectReadinessDialog } from './components/project-readiness/ProjectReadinessDialog';
 import { useProjectStore, loadProjects, addProject, initializeProject, removeProject } from './stores/project-store';
 import { useTaskStore, loadTasks } from './stores/task-store';
 import { useScheduleStore, subscribeToScheduleChanges } from './stores/schedule-store';
@@ -57,7 +58,7 @@ import { useIpcListeners } from './hooks/useIpc';
 import { useGlobalTerminalListeners } from './hooks/useGlobalTerminalListeners';
 import { useTerminalProfileChange } from './hooks/useTerminalProfileChange';
 import { COLOR_THEMES, UI_SCALE_MIN, UI_SCALE_MAX, UI_SCALE_DEFAULT } from '../shared/constants';
-import type { Task, Project, ColorTheme, BashSandboxMode, SandboxAvailability } from '../shared/types';
+import type { Task, Project, ColorTheme, BashSandboxMode, SandboxAvailability, ReadinessFixAction } from '../shared/types';
 import { ProjectTabBar } from './components/ProjectTabBar';
 import { AddProjectModal } from './components/AddProjectModal';
 import { ViewStateProvider } from './contexts/ViewStateContext';
@@ -170,6 +171,8 @@ export function App() {
   const [settingsInitialSection, setSettingsInitialSection] = useState<AppSection | undefined>(undefined);
   const [settingsInitialProjectSection, setSettingsInitialProjectSection] = useState<ProjectSettingsSection | undefined>(undefined);
   const [activeView, setActiveView] = useState<SidebarView>('kanban');
+  // zeenha fork: read-only project readiness check
+  const [isReadinessOpen, setIsReadinessOpen] = useState(false);
   const [isOnboardingWizardOpen, setIsOnboardingWizardOpen] = useState(false);
   // Lazy chunks for these dialogs load only once they have been opened at least once
   const [hasOpenedSettings, setHasOpenedSettings] = useState(false);
@@ -982,6 +985,7 @@ export function App() {
                     onNewTaskClick={() => setIsNewTaskDialogOpen(true)}
                     onRefresh={handleRefreshTasks}
                     isRefreshing={isRefreshingTasks}
+                    onOpenReadiness={() => setIsReadinessOpen(true)}
                   />
                 )}
                 {/* TerminalGrid is always mounted but hidden when not active to preserve terminal state */}
@@ -1263,6 +1267,19 @@ export function App() {
             onSkip={() => setSandboxOfferProject(null)}
           />
         )}
+
+        {/* zeenha fork: read-only project readiness check; a fix action opens settings at its section */}
+        <ProjectReadinessDialog
+          open={isReadinessOpen}
+          onOpenChange={setIsReadinessOpen}
+          projectId={activeProjectId || selectedProjectId}
+          onOpenSettings={(action: ReadinessFixAction) => {
+            setIsReadinessOpen(false);
+            if (action.kind === 'app') setSettingsInitialSection(action.section);
+            else setSettingsInitialProjectSection(action.section);
+            setIsSettingsDialogOpen(true);
+          }}
+        />
 
         {/* Remove Project Confirmation Dialog */}
         <Dialog open={showRemoveProjectDialog} onOpenChange={(open) => {

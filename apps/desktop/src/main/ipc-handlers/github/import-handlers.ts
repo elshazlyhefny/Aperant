@@ -4,11 +4,12 @@
 
 import { ipcMain } from 'electron';
 import { IPC_CHANNELS } from '../../../shared/constants';
-import type { IPCResult, GitHubImportResult, Task } from '../../../shared/types';
+import type { GitHubImportResult, IPCResult, Task } from '../../../shared/types';
+import type { AgentManager } from '../../agent';
 import { projectStore } from '../../project-store';
-import { AgentManager } from '../../agent';
+import { buildGitHubIssueImportDescription } from './issue-spec-core';
+import { createOrReuseSpecForIssue } from './spec-utils';
 import { getGitHubConfig, githubFetch } from './utils';
-import { createSpecForIssue } from './spec-utils';
 
 /**
  * Import multiple GitHub issues as tasks
@@ -46,38 +47,35 @@ export function registerImportIssues(agentManager: AgentManager): void {
             html_url: string;
           };
 
-          // Build description with metadata
           const labelNames = issue.labels.map(l => l.name);
-          const labelsString = labelNames.join(', ');
-          const description = `# ${issue.title}
+          const description = buildGitHubIssueImportDescription({
+            number: issue.number,
+            title: issue.title,
+            body: issue.body,
+            html_url: issue.html_url,
+            labels: labelNames,
+          });
 
-**GitHub Issue:** [#${issue.number}](${issue.html_url})
-${labelsString ? `**Labels:** ${labelsString}` : ''}
-
-## Description
-
-${issue.body || 'No description provided.'}
-`;
-
-          // Create spec directory and files (with coordinated numbering)
-          const specData = await createSpecForIssue(
+          const specData = await createOrReuseSpecForIssue(
             project,
             issue.number,
             issue.title,
             description,
             issue.html_url,
             labelNames,
-            project.settings?.mainBranch  // Pass project's configured main branch
+            project.settings?.mainBranch
           );
 
-          // Start spec creation with the existing spec directory
-          agentManager.startSpecCreation(
-            specData.specId,
-            project.path,
-            specData.taskDescription,
-            specData.specDir,
-            specData.metadata
-          );
+          // zeenha fork: don't restart spec creation for issues already imported by the desktop or CLI.
+          if (specData.status === 'created') {
+            agentManager.startSpecCreation(
+              specData.specId,
+              project.path,
+              specData.taskDescription,
+              specData.specDir,
+              specData.metadata
+            );
+          }
 
           imported++;
         } catch (err) {
