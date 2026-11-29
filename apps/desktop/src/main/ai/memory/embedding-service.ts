@@ -21,7 +21,7 @@ import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { createAzure } from '@ai-sdk/azure';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import type { Memory } from './types';
-import type { MemoryEmbeddingProvider } from '../../../shared/types/project';
+import type { MemoryEmbeddingProvider, MemoryFallbackReason } from '../../../shared/types/project';
 
 // ============================================================
 // TYPES
@@ -31,6 +31,8 @@ export type EmbeddingProvider =
   | 'openai' | 'google' | 'azure' | 'voyage'
   | 'ollama-8b' | 'ollama-4b' | 'ollama-0.6b' | 'ollama-generic'
   | 'none';
+
+export type EmbeddingFallbackReason = MemoryFallbackReason;
 
 export interface EmbeddingConfig {
   provider?: MemoryEmbeddingProvider;
@@ -315,6 +317,7 @@ function truncateToDim(embedding: number[], targetDim: number): number[] {
 
 export class EmbeddingService {
   private provider: EmbeddingProvider = 'none';
+  private fallbackReason?: EmbeddingFallbackReason;
   private readonly cache: EmbeddingCache;
   private ollamaModel = 'qwen3-embedding:4b';
   private initialized = false;
@@ -333,8 +336,11 @@ export class EmbeddingService {
     if (this.initialized) return;
     this.initialized = true;
 
-    // If a cloud provider is configured with its required API key, use it directly
-    if (this.config?.provider) {
+    // zeenha fork: OpenRouter is a legacy selection, never a hosted embedder.
+    if (this.config?.provider === 'openrouter') {
+      this.fallbackReason = 'legacy_openrouter';
+    } else if (this.config?.provider) {
+      // If a cloud provider has its required configuration, use it directly.
       const p = this.config.provider;
       if (p === 'openai' && this.config.openaiApiKey) {
         this.provider = 'openai';
@@ -352,7 +358,9 @@ export class EmbeddingService {
         this.provider = 'voyage';
         return;
       }
-      // If config.provider === 'ollama', fall through to Ollama auto-detect below
+      if (p === 'openai' || p === 'google' || p === 'azure_openai' || p === 'voyage') {
+        this.fallbackReason = 'hosted_key_missing';
+      }
     }
 
     // Ollama auto-detection
@@ -369,6 +377,8 @@ export class EmbeddingService {
           this.ollamaModel = configuredModel;
           return;
         }
+        // zeenha fork: report the missing model even if another local model works.
+        this.fallbackReason ??= 'configured_ollama_model_missing';
       }
 
       const ramGb = await getSystemRamGb();
@@ -404,10 +414,16 @@ export class EmbeddingService {
 
     // Final fallback: degraded hash-based embeddings (no semantic similarity)
     this.provider = 'none';
+    // zeenha fork: preserve configuration reasons over Ollama detection failures.
+    this.fallbackReason ??= ollamaTags ? 'no_ollama_embedding_model' : 'ollama_unreachable';
   }
 
   getProvider(): EmbeddingProvider {
     return this.provider;
+  }
+
+  getFallbackReason(): EmbeddingFallbackReason | undefined {
+    return this.fallbackReason;
   }
 
   /**
