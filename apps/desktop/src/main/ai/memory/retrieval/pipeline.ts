@@ -15,7 +15,7 @@ import type { Memory, UniversalPhase } from '../types';
 import type { EmbeddingService } from '../embedding-service';
 import { detectQueryType, QUERY_TYPE_WEIGHTS } from './query-classifier';
 import { searchBM25 } from './bm25-search';
-import { searchDense } from './dense-search';
+import { searchDenseWithQueryEmbedding } from './dense-search';
 import { searchGraph } from './graph-search';
 import { weightedRRF } from './rrf-fusion';
 import { applyGraphNeighborhoodBoost } from './graph-boost';
@@ -74,10 +74,16 @@ export class RetrievalPipeline {
     const weights = QUERY_TYPE_WEIGHTS[queryType];
 
     // Stage 1: Parallel candidate generation from all three paths
-    const [bm25Results, denseResults, graphResults] = await Promise.all([
+    const [
+      bm25Results,
+      { results: denseResults, queryEmbedding: denseQueryEmbedding },
+      graphResults,
+    ] = await Promise.all([
       searchBM25(this.db, query, config.projectId, 20),
       // zeenha fork: 1024 matches the only stored dims (MemoryService.store writes 1024-dim rows).
-      searchDense(this.db, query, this.embeddingService, config.projectId, 1024, 30, this.denseRowsCache),
+      searchDenseWithQueryEmbedding(
+        this.db, query, this.embeddingService, config.projectId, 1024, 30, this.denseRowsCache,
+      ),
       searchGraph(this.db, config.recentFiles ?? [], config.projectId, 15),
     ]);
 
@@ -117,16 +123,21 @@ export class RetrievalPipeline {
 
     // Stage 3: Reranking (top 20 → top maxResults).
     // Cohere path: cross-encoder API. Ollama path: cosine similarity between
-    // the (cached) query embedding and stored memory embeddings, no HTTP.
+    // the query embedding and stored memory embeddings. Skip prep when rerank() passes through.
     const maxResults = config.maxResults ?? 8;
     let queryEmbedding: number[] | undefined;
     let stored = new Map<string, number[]>();
-    if (this.reranker.getProvider() === 'ollama') {
-      try {
-        // Cache hit from searchDense (same text, 256 dims)
-        queryEmbedding = await this.embeddingService.embed(query, 256);
-      } catch {
-        queryEmbedding = undefined;
+    if (this.reranker.needsRerankInputs(memories.length, maxResults)) {
+      // zeenha fork: reuse the dense vector when the 256-dim form is a local MRL prefix
+      // (voyage/ollama); provider-native dims (openai/azure/google) and 'none' keep the dedicated request.
+      queryEmbedding = this.embeddingService.deriveQueryEmbedding(denseQueryEmbedding, 256) ?? undefined;
+      if (!queryEmbedding) {
+        try {
+          // The cache key includes dims, so this uses a separate entry and may call the provider.
+          queryEmbedding = await this.embeddingService.embed(query, 256);
+        } catch {
+          queryEmbedding = undefined;
+        }
       }
       stored = await this.fetchStoredEmbeddings(memories.map((m) => m.id));
     }
