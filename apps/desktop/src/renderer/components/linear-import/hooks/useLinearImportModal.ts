@@ -3,7 +3,7 @@
  * Manages state coordination between teams, projects, issues, filtering, selection, and import
  */
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import { useLinearTeams } from './useLinearTeams';
 import { useLinearProjects } from './useLinearProjects';
 import { useLinearIssues } from './useLinearIssues';
@@ -26,6 +26,7 @@ export function useLinearImportModal({
   // Selection state
   const [selectedTeamId, setSelectedTeamId] = useState<string>('');
   const [selectedProjectId, setSelectedProjectId] = useState<string>('');
+  const [refreshGeneration, setRefreshGeneration] = useState(0);
 
   // Filter/search state
   const [searchQuery, setSearchQuery] = useState('');
@@ -52,17 +53,23 @@ export function useLinearImportModal({
     isLoadingProjects,
     error: projectsError,
     setError: setProjectsError
-  } = useLinearProjects(projectId, selectedTeamId);
+  } = useLinearProjects(projectId, open, selectedTeamId);
 
   // Load issues for selected team/project
   const {
     issues,
+    hasResult,
     isLoadingIssues,
     error: issuesError,
-    setError: setIssuesError
-  } = useLinearIssues(projectId, selectedTeamId, selectedProjectId, () => {
-    // Clear selection when issues change
-    setSelectedIssueIds(new Set());
+    setError: setIssuesError,
+    isCurrentResult
+  } = useLinearIssues({
+    projectId,
+    open,
+    teamId: selectedTeamId,
+    linearProjectId: selectedProjectId,
+    refreshGeneration,
+    onQueryStart: () => setSelectedIssueIds(prev => prev.size === 0 ? prev : new Set())
   });
 
   // Filter issues based on search and state
@@ -75,6 +82,13 @@ export function useLinearImportModal({
   // Manage issue selection
   const { selectedIssueIds, setSelectedIssueIds, selectionControls } =
     useIssueSelection(filteredIssues);
+
+  // Local filters may hide selected issues, but only a new server result invalidates them.
+  const issuesById = useMemo(() => new Set(issues.map(issue => issue.id)), [issues]);
+  const eligibleIds = useMemo(
+    () => new Set([...selectedIssueIds].filter(id => issuesById.has(id))),
+    [selectedIssueIds, issuesById]
+  );
 
   // Import functionality
   const {
@@ -94,23 +108,26 @@ export function useLinearImportModal({
     setTeamsError(err);
   }, [setImportError, setIssuesError, setProjectsError, setTeamsError]);
 
-  // Refresh handler
-  const handleRefresh = useCallback(() => {
-    // Force re-fetch by temporarily clearing and resetting team
-    const currentTeamId = selectedTeamId;
-    setSelectedTeamId('');
-    setTimeout(() => setSelectedTeamId(currentTeamId), 0);
+  const handleTeamChange = useCallback((teamId: string) => {
+    if (teamId === selectedTeamId) return;
+    setSelectedTeamId(teamId);
+    setSelectedProjectId('');
   }, [selectedTeamId]);
 
-  // Import handler
+  // zeenha fork: Refresh the issue query without changing the selected team.
+  const handleRefresh = useCallback(() => setRefreshGeneration(g => g + 1), []);
+
+  const canImport = hasResult && eligibleIds.size > 0 && !isImporting && !isLoadingIssues;
   const handleImportClick = useCallback(() => {
-    handleImport(selectedIssueIds);
-  }, [handleImport, selectedIssueIds]);
+    if (!canImport || !isCurrentResult()) return;
+    handleImport(eligibleIds);
+  }, [canImport, isCurrentResult, handleImport, eligibleIds]);
 
   // Reset state when modal closes
   const resetState = useCallback(() => {
     setSelectedTeamId('');
     setSelectedProjectId('');
+    setRefreshGeneration(0);
     setSelectedIssueIds(new Set());
     setSearchQuery('');
     setFilterState('all');
@@ -127,7 +144,7 @@ export function useLinearImportModal({
     // Selection state
     selectedTeamId,
     selectedProjectId,
-    selectedIssueIds,
+    selectedIssueIds: eligibleIds,
     selectionControls,
 
     // Filter state
@@ -144,11 +161,12 @@ export function useLinearImportModal({
     error,
     setError,
 
-    // Import result
+    // Import state
+    canImport,
     importResult,
 
     // Handlers
-    setSelectedTeamId,
+    setSelectedTeamId: handleTeamChange,
     setSelectedProjectId,
     setSearchQuery,
     setFilterState,

@@ -2,9 +2,10 @@
  * State and IPC calls for the Jira import modal.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { JiraImportResult, JiraIssue, JiraProject } from '../../../shared/types';
+import { useQueryGeneration } from '../../hooks/useQueryGeneration';
 
 const SEARCH_DEBOUNCE_MS = 300;
 
@@ -28,8 +29,12 @@ export function useJiraImport({
   const [projectOverride, setProjectOverride] = useState<string | null>(null);
   const [searchInput, setSearchInput] = useState('');
   const [searchText, setSearchText] = useState('');
-  const [issues, setIssues] = useState<JiraIssue[]>([]);
-  const [nextPageToken, setNextPageToken] = useState<string | undefined>();
+  const [result, setResult] = useState<{
+    generation: number;
+    query: { projectKey?: string; searchText?: string };
+    issues: JiraIssue[];
+    nextPageToken?: string;
+  } | null>(null);
   const [isLoadingIssues, setIsLoadingIssues] = useState(false);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
@@ -39,8 +44,14 @@ export function useJiraImport({
   const [error, setError] = useState<string | null>(null);
   const [reloadCounter, setReloadCounter] = useState(0);
 
-  const requestIdRef = useRef(0);
+  const generation = useQueryGeneration();
   const selectedProjectKey = projectOverride ?? defaultProjectKey ?? '';
+
+  const invalidateResult = useCallback(() => {
+    setResult(null);
+    setSelectedKeys((prev) => (prev.size === 0 ? prev : new Set()));
+    setShowDuplicateConfirm(false);
+  }, []);
 
   // Load Jira projects when the modal opens
   useEffect(() => {
@@ -72,82 +83,115 @@ export function useJiraImport({
 
   // Load the first page of issues
   useEffect(() => {
-    if (!open) return;
-    const requestId = ++requestIdRef.current;
+    if (!open) {
+      generation.invalidate();
+      invalidateResult();
+      setIsLoadingIssues(false);
+      setIsLoadingMore(false);
+      return;
+    }
+
+    // zeenha fork: A replacement query invalidates both selection and outstanding pages.
+    const gen = generation.start();
+    const query = {
+      projectKey: selectedProjectKey || undefined,
+      searchText: searchText || undefined
+    };
+    invalidateResult();
+    setIsLoadingMore(false);
     setIsLoadingIssues(true);
     setError(null);
     // reloadCounter is an intentional dependency: bumping it forces a refetch
     void reloadCounter;
     (async () => {
       try {
-        const result = await window.electronAPI.getJiraIssues(projectId, {
-          projectKey: selectedProjectKey || undefined,
-          searchText: searchText || undefined
-        });
-        if (requestId !== requestIdRef.current) return;
-        if (result.success && result.data) {
-          setIssues(result.data.issues);
-          setNextPageToken(result.data.isLast ? undefined : result.data.nextPageToken);
-          setSelectedKeys(new Set());
-          setShowDuplicateConfirm(false);
+        const response = await window.electronAPI.getJiraIssues(projectId, query);
+        if (!generation.isCurrent(gen)) return;
+        if (response.success && response.data) {
+          const page = response.data;
+          setResult({
+            generation: gen,
+            query,
+            issues: page.issues,
+            nextPageToken: page.isLast ? undefined : page.nextPageToken
+          });
         } else {
-          setIssues([]);
-          setNextPageToken(undefined);
-          setError(result.error || t('import.errors.loadIssues'));
+          setError(response.error || t('import.errors.loadIssues'));
         }
       } catch {
-        if (requestId !== requestIdRef.current) return;
-        setIssues([]);
-        setNextPageToken(undefined);
+        if (!generation.isCurrent(gen)) return;
         setError(t('import.errors.loadIssues'));
       } finally {
-        if (requestId === requestIdRef.current) setIsLoadingIssues(false);
+        if (generation.isCurrent(gen)) setIsLoadingIssues(false);
       }
     })();
-  }, [open, projectId, selectedProjectKey, searchText, reloadCounter, t]);
+  }, [open, projectId, selectedProjectKey, searchText, reloadCounter, t, generation, invalidateResult]);
 
   const loadMore = useCallback(async () => {
-    if (!nextPageToken || isLoadingMore) return;
-    const requestId = requestIdRef.current;
+    const current = result;
+    if (!current?.nextPageToken || isLoadingMore || !generation.isCurrent(current.generation)) return;
+    const gen = current.generation;
     setIsLoadingMore(true);
     try {
-      const result = await window.electronAPI.getJiraIssues(projectId, {
-        projectKey: selectedProjectKey || undefined,
-        searchText: searchText || undefined,
-        nextPageToken
+      const response = await window.electronAPI.getJiraIssues(projectId, {
+        ...current.query,
+        nextPageToken: current.nextPageToken
       });
-      if (requestId !== requestIdRef.current) return;
-      if (result.success && result.data) {
-        const page = result.data;
-        setIssues((prev) => {
-          const known = new Set(prev.map((i) => i.key));
-          return [...prev, ...page.issues.filter((i) => !known.has(i.key))];
+      if (!generation.isCurrent(gen)) return;
+      if (response.success && response.data) {
+        const page = response.data;
+        setResult((prev) => {
+          if (prev?.generation !== gen) return prev;
+          const issues = [...prev.issues];
+          const known = new Set(issues.map((issue) => issue.key));
+          for (const issue of page.issues) {
+            if (known.has(issue.key)) continue;
+            known.add(issue.key);
+            issues.push(issue);
+          }
+          return { ...prev, issues, nextPageToken: page.isLast ? undefined : page.nextPageToken };
         });
-        setNextPageToken(page.isLast ? undefined : page.nextPageToken);
       } else {
-        setError(result.error || t('import.errors.loadIssues'));
+        setError(response.error || t('import.errors.loadIssues'));
       }
     } catch {
+      if (!generation.isCurrent(gen)) return;
       setError(t('import.errors.loadIssues'));
     } finally {
-      setIsLoadingMore(false);
+      if (generation.isCurrent(gen)) setIsLoadingMore(false);
     }
-  }, [nextPageToken, isLoadingMore, projectId, selectedProjectKey, searchText, t]);
+  }, [result, isLoadingMore, generation, projectId, t]);
 
-  const toggleIssue = useCallback((key: string) => {
-    setShowDuplicateConfirm(false);
-    setSelectedKeys((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  }, []);
+  const issuesByKey = useMemo(
+    () => new Map((result?.issues ?? []).map((issue) => [issue.key, issue])),
+    [result]
+  );
+  const resultGeneration = result?.generation;
+  // zeenha fork: Read the ref in handlers so an invalidated result cannot be used before re-render.
+  const isCurrentResult = useCallback(
+    () => generation.isCurrent(resultGeneration),
+    [generation, resultGeneration]
+  );
+
+  const toggleIssue = useCallback(
+    (key: string) => {
+      if (!isCurrentResult() || !issuesByKey.has(key)) return;
+      setShowDuplicateConfirm(false);
+      setSelectedKeys((prev) => {
+        const next = new Set(prev);
+        if (next.has(key)) next.delete(key);
+        else next.add(key);
+        return next;
+      });
+    },
+    [isCurrentResult, issuesByKey]
+  );
 
   const selectAll = useCallback(() => {
+    if (!isCurrentResult()) return;
     setShowDuplicateConfirm(false);
-    setSelectedKeys(new Set(issues.map((i) => i.key)));
-  }, [issues]);
+    setSelectedKeys(new Set(issuesByKey.keys()));
+  }, [isCurrentResult, issuesByKey]);
 
   const deselectAll = useCallback(() => {
     setShowDuplicateConfirm(false);
@@ -187,58 +231,69 @@ export function useJiraImport({
     [projectId, onImportComplete, t]
   );
 
-  const duplicateKeys = issues
-    .filter((i) => i.alreadyImported && selectedKeys.has(i.key))
-    .map((i) => i.key);
+  const { eligibleKeys, duplicateKeys } = useMemo(() => {
+    const eligibleKeys = new Set<string>();
+    const duplicateKeys = new Set<string>();
+    for (const key of selectedKeys) {
+      const issue = issuesByKey.get(key);
+      if (!issue) continue;
+      eligibleKeys.add(key);
+      if (issue.alreadyImported) duplicateKeys.add(key);
+    }
+    return { eligibleKeys, duplicateKeys };
+  }, [selectedKeys, issuesByKey]);
+
+  const canImport = result !== null && eligibleKeys.size > 0 && !isLoadingIssues && !isImporting;
+  const hasDuplicatePrompt = canImport && showDuplicateConfirm && duplicateKeys.size > 0;
 
   const handleImport = useCallback(() => {
-    if (selectedKeys.size === 0) return;
-    if (duplicateKeys.length > 0) {
+    if (!canImport || !isCurrentResult()) return;
+    if (duplicateKeys.size > 0) {
       setShowDuplicateConfirm(true);
       return;
     }
-    void runImport(Array.from(selectedKeys), false);
-  }, [selectedKeys, duplicateKeys.length, runImport]);
+    void runImport([...eligibleKeys], false);
+  }, [canImport, isCurrentResult, duplicateKeys.size, eligibleKeys, runImport]);
 
   const confirmReimport = useCallback(() => {
-    void runImport(Array.from(selectedKeys), true);
-  }, [selectedKeys, runImport]);
+    if (!hasDuplicatePrompt || !isCurrentResult()) return;
+    void runImport([...eligibleKeys], true);
+  }, [hasDuplicatePrompt, isCurrentResult, eligibleKeys, runImport]);
 
   const skipReimport = useCallback(() => {
-    const dupes = new Set(duplicateKeys);
+    if (!hasDuplicatePrompt || !isCurrentResult()) return;
     void runImport(
-      Array.from(selectedKeys).filter((k) => !dupes.has(k)),
+      [...eligibleKeys].filter((key) => !duplicateKeys.has(key)),
       false
     );
-  }, [selectedKeys, duplicateKeys, runImport]);
+  }, [hasDuplicatePrompt, isCurrentResult, eligibleKeys, duplicateKeys, runImport]);
 
   const resetState = useCallback(() => {
-    requestIdRef.current++;
+    generation.invalidate();
+    invalidateResult();
     setJiraProjects([]);
     setProjectOverride(null);
     setSearchInput('');
     setSearchText('');
-    setIssues([]);
-    setNextPageToken(undefined);
     setIsLoadingIssues(false);
-    setSelectedKeys(new Set());
-    setShowDuplicateConfirm(false);
+    setIsLoadingMore(false);
     setIsImporting(false);
     setImportResult(null);
     setError(null);
-  }, []);
+  }, [generation, invalidateResult]);
 
   return {
     jiraProjects,
     selectedProjectKey,
     searchInput,
-    issues,
-    hasMore: Boolean(nextPageToken),
+    issues: result?.issues ?? [],
+    hasMore: Boolean(result?.nextPageToken),
     isLoadingIssues,
     isLoadingMore,
-    selectedKeys,
-    duplicateCount: duplicateKeys.length,
-    showDuplicateConfirm,
+    selectedKeys: eligibleKeys,
+    canImport,
+    duplicateCount: duplicateKeys.size,
+    showDuplicateConfirm: hasDuplicatePrompt,
     isImporting,
     importResult,
     error,

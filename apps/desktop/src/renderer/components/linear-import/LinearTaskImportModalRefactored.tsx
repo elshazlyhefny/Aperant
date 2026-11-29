@@ -49,6 +49,7 @@ export function LinearTaskImportModalRefactored({
     isLoadingProjects,
     isLoadingIssues,
     isImporting,
+    canImport,
     error,
     importResult,
     setSelectedTeamId,
@@ -150,7 +151,7 @@ export function LinearTaskImportModalRefactored({
           {!importResult?.success && (
             <Button
               onClick={handleImport}
-              disabled={selectedIssueIds.size === 0 || isImporting}
+              disabled={!canImport}
             >
               {isImporting ? (
                 <>
