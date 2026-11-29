@@ -161,7 +161,7 @@ describe('TaskReview workspace checks', () => {
       files: [{ path: 'changed.ts', status: 'modified', additions: 1, deletions: 0 }],
       summary: '1 file changed',
     }} />);
-    expect(screen.getByRole('alertdialog', { name: 'Changed Files' })).toBeInTheDocument();
+    expect(screen.getByRole('alertdialog', { name: 'taskReview:diffView.title' })).toBeInTheDocument();
     expect(screen.getByText('changed.ts')).toBeInTheDocument();
   });
 

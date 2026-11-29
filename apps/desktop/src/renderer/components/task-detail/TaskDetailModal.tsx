@@ -51,6 +51,7 @@ import { TaskUsage } from './TaskUsage';
 import { TaskDeliveryReceipts } from './TaskDeliveryReceipts';
 import { TokenBudgetBanner } from './TokenBudgetBanner';
 import { TaskReview } from './TaskReview';
+import { TaskVerificationEvidence } from './TaskVerificationEvidence';
 import { FailedTaskPanel } from './FailedTaskPanel';
 import { selectExecutionAction, type ExecutionAction } from './execution-action';
 import type { Task } from '../../../shared/types';
@@ -606,6 +607,8 @@ function TaskDetailModalContent({ open, task, onOpenChange, onSwitchToTerminals,
                             showPRDialog={state.showPRDialog}
                             onShowPRDialog={state.setShowPRDialog}
                           />
+                          <Separator />
+                          <TaskVerificationEvidence task={task} open={open} />
                         </>
                       )}
                       <Separator />
