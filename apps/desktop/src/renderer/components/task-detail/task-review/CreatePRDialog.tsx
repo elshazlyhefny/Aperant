@@ -13,8 +13,14 @@ import { Button } from '../../ui/button';
 import { Input } from '../../ui/input';
 import { Label } from '../../ui/label';
 import { Checkbox } from '../../ui/checkbox';
-import type { Task, WorktreeStatus, WorktreeCreatePRResult } from '../../../../shared/types';
+import type { Task, WorktreeStatus, WorktreeCreatePRResult, WorktreeRefreshVerificationResult } from '../../../../shared/types';
 import { capPRTitle } from '../../../../shared/utils/pr-title';
+
+function isVerificationRefusal(result: WorktreeCreatePRResult | null): boolean {
+  return !result?.success && (
+    result?.errorCode === 'VERIFICATION_MISMATCH' || result?.errorCode === 'VERIFICATION_UNAVAILABLE'
+  );
+}
 
 interface CreatePRDialogProps {
   open: boolean;
@@ -42,6 +48,16 @@ export function CreatePRDialog({
   const [isCreating, setIsCreating] = useState(false);
   const [result, setResult] = useState<WorktreeCreatePRResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [refreshState, setRefreshState] = useState<WorktreeRefreshVerificationResult['state'] | null>(null);
+  const dialogSession = useRef(0);
+  const isBusy = isCreating || isRefreshing;
+  const verificationRefused = isVerificationRefusal(result);
+  const verificationReason = result?.verification?.reason;
+  const verifiedFresh = refreshState === 'verified_fresh';
+  const checksNotice = result?.automatedChecksConfigured === false && (
+    <p className="mt-2 text-sm text-muted-foreground">{t('taskReview:pr.verification.notConfigured')}</p>
+  );
   // zeenha fork: an AI-suggested conventional title replaces the task title
   // when it arrives, unless the person has already started editing.
   const [suggestingTitle, setSuggestingTitle] = useState(false);
@@ -55,11 +71,13 @@ export function CreatePRDialog({
       // model's suggestion arrives; the raw task title can exceed GitHub's limit.
       setPrTitle(capPRTitle(task.title));
       setIsDraft(false);
-      setIsCreating(false);
       setResult(null);
       setError(null);
+      setRefreshState(null);
     }
-  }, [open, worktreeStatus?.baseBranch, task.title]);
+    // A refresh can finish after the user closes the dialog or switches tasks.
+    return () => { dialogSession.current += 1; };
+  }, [open, worktreeStatus?.baseBranch, task.id, task.title]);
 
   useEffect(() => {
     if (!open) return;
@@ -103,6 +121,8 @@ export function CreatePRDialog({
   };
 
   const handleCreatePR = async () => {
+    if (isBusy || (verificationRefused && !verifiedFresh)) return;
+
     // Frontend validation before submitting
     const branchError = validateBranchName(targetBranch);
     if (branchError) {
@@ -116,9 +136,10 @@ export function CreatePRDialog({
       return;
     }
 
+    const session = dialogSession.current;
     setIsCreating(true);
     setError(null);
-    setResult(null);
+    if (!verificationRefused) setResult(null);
 
     try {
       const prResult = await onCreatePR({
@@ -127,24 +148,49 @@ export function CreatePRDialog({
         draft: isDraft
       });
 
-      if (prResult) {
-        if (prResult.success) {
-          setResult(prResult);
-        } else {
-          // zeenha fork: the latest base conflicts with the task branch.
-          setError(
-            prResult.errorCode === 'BASE_CONFLICT'
-              ? t('taskReview:bulkPR.errors.baseConflict', { files: (prResult.conflictFiles ?? []).join(', ') })
-              : prResult.error || t('taskReview:pr.errors.unknown')
-          );
-        }
-      } else {
+      if (session !== dialogSession.current) return;
+      setResult(prResult);
+      setRefreshState(null);
+      if (!prResult) {
         setError(t('taskReview:pr.errors.unknown'));
+      } else if (!prResult.success && !isVerificationRefusal(prResult)) {
+        // zeenha fork: the latest base conflicts with the task branch.
+        setError(
+          prResult.errorCode === 'BASE_CONFLICT'
+            ? t('taskReview:bulkPR.errors.baseConflict', { files: (prResult.conflictFiles ?? []).join(', ') })
+            : prResult.error || t('taskReview:pr.errors.unknown')
+        );
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('taskReview:pr.errors.unknown'));
+      if (session === dialogSession.current) {
+        setResult(null);
+        setRefreshState(null);
+        setError(err instanceof Error ? err.message : t('taskReview:pr.errors.unknown'));
+      }
     } finally {
       setIsCreating(false);
+    }
+  };
+
+  // zeenha fork: refreshing only updates the evidence; publishing requires another click.
+  const handleRefreshVerification = async () => {
+    if (isBusy) return;
+
+    const session = dialogSession.current;
+    setIsRefreshing(true);
+    setRefreshState(null);
+    setError(null);
+    try {
+      const response = await window.electronAPI.refreshWorktreeVerification(task.id, {
+        targetBranch: targetBranch || undefined,
+      });
+      if (session === dialogSession.current) {
+        setRefreshState(response.success ? response.data?.state ?? 'error' : 'error');
+      }
+    } catch {
+      if (session === dialogSession.current) setRefreshState('error');
+    } finally {
+      setIsRefreshing(false);
     }
   };
 
@@ -191,6 +237,7 @@ export function CreatePRDialog({
                   <ExternalLink className="h-3 w-3" />
                 </button>
               )}
+              {checksNotice}
             </div>
             <DialogFooter>
               <Button onClick={handleClose}>
@@ -200,17 +247,50 @@ export function CreatePRDialog({
           </div>
         )}
 
+        {/* Verification refusal and explicit retry */}
+        {verificationRefused && (
+          <div className="space-y-4">
+            {!verifiedFresh && (
+              <div role="alert" className="space-y-2 bg-destructive/10 border border-destructive/30 rounded-lg p-4 text-sm">
+                <h3 className="font-medium text-destructive">{t('taskReview:pr.verification.title')}</h3>
+                <p>{t('taskReview:pr.verification.nothingPushed')}</p>
+                {verificationReason && <p>{t(`taskReview:pr.verification.reasons.${verificationReason}`)}</p>}
+                <p>{t('taskReview:pr.verification.howToFix')}</p>
+              </div>
+            )}
+            {checksNotice}
+            {error && <p className="text-sm text-destructive">{error}</p>}
+            <div role="status" className="text-sm empty:hidden">
+              {isRefreshing
+                ? t('taskReview:pr.verification.refreshing')
+                : refreshState && t(`taskReview:pr.verification.refreshResult.${refreshState}`)}
+            </div>
+            <DialogFooter className="flex-wrap">
+              <Button variant="outline" onClick={handleClose}>
+                {t('common:buttons.cancel')}
+              </Button>
+              <Button variant="outline" onClick={handleRefreshVerification} disabled={isBusy}>
+                {t('taskReview:pr.verification.refresh')}
+              </Button>
+              <Button onClick={handleCreatePR} disabled={isBusy || !verifiedFresh}>
+                {isCreating ? t('taskReview:pr.actions.creating') : t('taskReview:pr.verification.retry')}
+              </Button>
+            </DialogFooter>
+          </div>
+        )}
+
         {/* Error State */}
-        {error && !result?.success && (
+        {error && !result?.success && !verificationRefused && (
           <div className="space-y-4">
             <div className="bg-destructive/10 border border-destructive/30 rounded-lg p-4">
               <p className="text-sm text-destructive">{error}</p>
+              {checksNotice}
             </div>
             <DialogFooter>
               <Button variant="outline" onClick={handleClose}>
                 {t('common:buttons.cancel')}
               </Button>
-              <Button onClick={handleCreatePR} disabled={isCreating}>
+              <Button onClick={handleCreatePR} disabled={isBusy}>
                 {t('taskReview:pr.actions.retry')}
               </Button>
             </DialogFooter>
@@ -218,7 +298,7 @@ export function CreatePRDialog({
         )}
 
         {/* Form State */}
-        {!result?.success && !error && (
+        {!result?.success && !error && !verificationRefused && (
           <div className="space-y-4">
             {/* Branch Info */}
             <div className="bg-muted/50 rounded-lg p-3 text-sm" data-testid="pr-stats-container">
@@ -252,6 +332,7 @@ export function CreatePRDialog({
                 value={targetBranch}
                 onChange={(e) => setTargetBranch(e.target.value)}
                 placeholder={worktreeStatus?.baseBranch || 'main'}
+                disabled={isBusy}
               />
               <p className="text-xs text-muted-foreground">
                 {t('taskReview:pr.hints.targetBranch')}
@@ -298,7 +379,7 @@ export function CreatePRDialog({
               <Button variant="outline" onClick={handleClose} disabled={isCreating}>
                 {t('common:buttons.cancel')}
               </Button>
-              <Button onClick={handleCreatePR} disabled={isCreating}>
+              <Button onClick={handleCreatePR} disabled={isBusy}>
                 {isCreating ? (
                   <>
                     <Loader2 className="mr-2 h-4 w-4 animate-spin" />

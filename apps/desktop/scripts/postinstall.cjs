@@ -1,80 +1,115 @@
 #!/usr/bin/env node
 /**
- * Post-install script for Auto Claude UI
+ * Post-install script for Auto Claude UI.
  *
- * On Windows:
- *   1. Try to download prebuilt node-pty binaries from GitHub releases
- *   2. Fall back to electron-rebuild if prebuilds aren't available
- *   3. Show helpful error message if compilation fails
- *
- * On macOS/Linux:
- *   1. Run electron-rebuild (compilers are typically available)
+ * Native terminal binaries come from the lockfile-verified optional npm package
+ * @lydell/node-pty-<platform>-<arch>.
+ * On Windows, check for the installed binary and fail with recovery steps if it
+ * is missing; there is no download or compile fallback.
+ * On macOS/Linux, run electron-rebuild if the package or binary is missing.
  */
 
 const { spawn } = require('child_process');
+const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const fs = require('fs');
 
-const isWindows = os.platform() === 'win32';
+function defaultDeps() {
+  return {
+    platform: os.platform(),
+    arch: os.arch(),
+    fs,
+    desktopDir: path.join(__dirname, '..'),
+    resolvePackageDir,
+    runElectronRebuild,
+    log: (...args) => console.log(...args),
+    error: (...args) => console.error(...args),
+  };
+}
 
-const WINDOWS_BUILD_TOOLS_HELP = `
-================================================================================
-  VISUAL STUDIO BUILD TOOLS REQUIRED
-================================================================================
+function resolvePackageDir(packageName, fromDir) {
+  try {
+    return path.dirname(require.resolve(`${packageName}/package.json`, { paths: [fromDir] }));
+  } catch {
+    return null;
+  }
+}
 
-Prebuilt binaries weren't available for your Electron version, and compilation
-requires Visual Studio Build Tools.
+function getPlatformPackageName(platform, arch) {
+  return `@lydell/node-pty-${platform}-${arch}`;
+}
 
-To install:
+function checkPlatformPackage(overrides) {
+  const deps = { ...defaultDeps(), ...overrides };
+  const packageName = getPlatformPackageName(deps.platform, deps.arch);
+  // zeenha fork: Check only the lockfile-verified npm platform package, not legacy build artifacts.
+  const packageDir = deps.resolvePackageDir(packageName, deps.desktopDir);
+  if (!packageDir) {
+    return { ok: false, packageName, packageDir: null, missing: 'package' };
+  }
 
-  1. Download Visual Studio Build Tools 2022:
-     https://visualstudio.microsoft.com/visual-cpp-build-tools/
+  const binary = deps.platform === 'win32' ? 'conpty.node' : 'pty.node';
+  const ok = deps.fs.existsSync(path.join(packageDir, binary));
+  return { ok, packageName, packageDir, missing: ok ? null : 'binary' };
+}
 
-  2. Run installer and select:
-     - "Desktop development with C++" workload
+function buildWindowsRecoveryHelp(packageName, arch) {
+  return `
+[postinstall] Could not find the Windows terminal binary for ${packageName}.
+This optional npm package is installed from the lockfile with integrity checks.
 
-  3. In "Individual Components", also select:
-     - "MSVC v143 - VS 2022 C++ x64/x86 Spectre-mitigated libs"
+Possible causes:
+  - Optional dependencies were omitted (--omit=optional or --no-optional).
+    Check your npm configuration with: npm config get omit
+  - node_modules was copied from another OS or architecture (including WSL or Docker).
+  - The install was interrupted or corrupted.
+  - An unsupported Windows architecture was used (detected: ${arch};
+    only x64 and arm64 packages are published).
 
-  4. Restart your terminal and run: npm install
+Delete node_modules at the repository root and apps/desktop/node_modules, then
+run a clean npm ci from the repository root without omitting optional dependencies.
+Do not copy node_modules from another OS or architecture.
 
-================================================================================
+As a last resort for other native modules, install Visual Studio Build Tools:
+  https://visualstudio.microsoft.com/visual-cpp-build-tools/
+Select the "Desktop development with C++" workload and add the
+"MSVC v143 - VS 2022 C++ x64/x86 Spectre-mitigated libs" component.
+Then run npm run rebuild from apps/desktop. This rebuilds only installed,
+lockfile-verified native modules and cannot replace a missing @lydell platform
+package.
 `;
+}
 
-/**
- * Get electron version from package.json
- */
-function getElectronVersion() {
-  const pkgPath = path.join(__dirname, '..', 'package.json');
-  const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+function getElectronVersion(overrides) {
+  const deps = { ...defaultDeps(), ...overrides };
+  const pkgPath = path.join(deps.desktopDir, 'package.json');
+  const pkg = JSON.parse(deps.fs.readFileSync(pkgPath, 'utf8'));
   const electronVersion = pkg.devDependencies?.electron || pkg.dependencies?.electron;
   if (!electronVersion) {
     return null;
   }
   // Strip leading ^ or ~ from version
-  return electronVersion.replace(/^[\^~]/, '');
+  return electronVersion.replace(/^[~^]/, '');
 }
 
-/**
- * Run electron-rebuild
- */
-function runElectronRebuild() {
+function runElectronRebuild(overrides) {
+  const deps = { ...defaultDeps(), ...overrides };
   return new Promise((resolve, reject) => {
+    const isWindows = deps.platform === 'win32';
     const npx = isWindows ? 'npx.cmd' : 'npx';
-    const electronVersion = getElectronVersion();
+    const electronVersion = getElectronVersion(deps);
     const args = ['electron-rebuild'];
 
     // Explicitly pass electron version if detected
     if (electronVersion) {
       args.push('-v', electronVersion);
-      console.log(`[postinstall] Using Electron version: ${electronVersion}`);
+      deps.log(`[postinstall] Using Electron version: ${electronVersion}`);
     }
 
     const child = spawn(npx, args, {
       stdio: 'inherit',
       shell: isWindows,
-      cwd: path.join(__dirname, '..'),
+      cwd: deps.desktopDir,
     });
 
     child.on('close', (code) => {
@@ -89,103 +124,58 @@ function runElectronRebuild() {
   });
 }
 
-/**
- * Check if node-pty is already built
- */
-function isNodePtyBuilt() {
-  // Check traditional node-pty build location (local node_modules)
-  const localBuildDir = path.join(__dirname, '..', 'node_modules', 'node-pty', 'build', 'Release');
-  if (fs.existsSync(localBuildDir)) {
-    const files = fs.readdirSync(localBuildDir);
-    if (files.some((f) => f.endsWith('.node'))) return true;
-  }
+async function main(overrides) {
+  const deps = { ...defaultDeps(), ...overrides };
+  deps.log('[postinstall] Setting up native modules for Electron...\n');
 
-  // Check root node_modules (for npm workspaces)
-  const rootBuildDir = path.join(__dirname, '..', '..', '..', 'node_modules', 'node-pty', 'build', 'Release');
-  if (fs.existsSync(rootBuildDir)) {
-    const files = fs.readdirSync(rootBuildDir);
-    if (files.some((f) => f.endsWith('.node'))) return true;
-  }
-
-  // Check for @lydell/node-pty with platform-specific prebuilts
-  const arch = os.arch();
-  const platform = os.platform();
-  const platformPkg = `@lydell/node-pty-${platform}-${arch}`;
-
-  // Check local node_modules
-  const localLydellDir = path.join(__dirname, '..', 'node_modules', platformPkg);
-  if (fs.existsSync(localLydellDir)) {
-    const files = fs.readdirSync(localLydellDir);
-    if (files.some((f) => f.endsWith('.node'))) return true;
-  }
-
-  // Check root node_modules (for npm workspaces)
-  const rootLydellDir = path.join(__dirname, '..', '..', '..', 'node_modules', platformPkg);
-  if (fs.existsSync(rootLydellDir)) {
-    const files = fs.readdirSync(rootLydellDir);
-    if (files.some((f) => f.endsWith('.node'))) return true;
-  }
-
-  return false;
-}
-
-/**
- * Main postinstall logic
- */
-async function main() {
-  console.log('[postinstall] Setting up native modules for Electron...\n');
-
-  // If node-pty is already built (e.g., from a previous successful install), skip
-  if (isNodePtyBuilt()) {
-    console.log('[postinstall] Native modules already built, skipping rebuild.');
-    return;
-  }
-
-  if (isWindows) {
-    // On Windows, try prebuilds first
-    console.log('[postinstall] Windows detected - checking for prebuilt binaries...\n');
-
-    try {
-      // Dynamic import to handle case where the script doesn't exist yet
-      const { downloadPrebuilds } = require('./download-prebuilds.cjs');
-      const result = await downloadPrebuilds();
-
-      if (result.success) {
-        console.log('\n[postinstall] Successfully installed prebuilt binaries!');
-        console.log('[postinstall] No Visual Studio Build Tools required.\n');
-        return;
-      }
-
-      console.log(`\n[postinstall] Prebuilds not available (${result.reason})`);
-      console.log('[postinstall] Falling back to electron-rebuild...\n');
-    } catch (err) {
-      console.log('[postinstall] Could not check for prebuilds:', err.message);
-      console.log('[postinstall] Falling back to electron-rebuild...\n');
+  const { ok, packageName } = checkPlatformPackage(deps);
+  if (deps.platform === 'win32') {
+    // zeenha fork: Avoid CWE-494 by using only lockfile-verified npm packages for
+    // Windows native binaries. Never fetch release assets or rebuild a missing package.
+    if (ok) {
+      deps.log(`[postinstall] Using locked prebuilt terminal binary from ${packageName}; no compiler needed.`);
+      return 0;
     }
+    deps.error(buildWindowsRecoveryHelp(packageName, deps.arch));
+    return 1;
   }
 
-  // Run electron-rebuild
+  if (ok) {
+    deps.log('[postinstall] Native modules already built, skipping rebuild.');
+    return 0;
+  }
+
   try {
-    console.log('[postinstall] Running electron-rebuild...\n');
-    await runElectronRebuild();
-    console.log('\n[postinstall] Native modules built successfully!');
+    deps.log('[postinstall] Running electron-rebuild...\n');
+    await deps.runElectronRebuild(deps);
+    deps.log('\n[postinstall] Native modules built successfully!');
+    return 0;
   } catch (error) {
-    console.error('\n[postinstall] Failed to build native modules.\n');
-
-    if (isWindows) {
-      console.error(WINDOWS_BUILD_TOOLS_HELP);
-    } else {
-      console.error('Error:', error.message);
-      console.error('\nYou may need to install build tools for your platform:');
-      console.error('  macOS: xcode-select --install');
-      console.error('  Linux: sudo apt-get install build-essential\n');
-    }
-
-    process.exit(1);
+    deps.error('\n[postinstall] Failed to build native modules.\n');
+    deps.error('Error:', error.message);
+    deps.error('\nYou may need to install build tools for your platform:');
+    deps.error('  macOS: xcode-select --install');
+    deps.error('  Linux: sudo apt-get install build-essential\n');
+    return 1;
   }
 }
 
-main().catch((err) => {
-  console.error('[postinstall] Unexpected error:', err);
-  process.exit(1);
-});
+module.exports = {
+  getPlatformPackageName,
+  checkPlatformPackage,
+  getElectronVersion,
+  runElectronRebuild,
+  buildWindowsRecoveryHelp,
+  defaultDeps,
+  main,
+};
+
+if (require.main === module) {
+  main().then(
+    (code) => process.exit(code),
+    (err) => {
+      console.error('[postinstall] Unexpected error:', err);
+      process.exit(1);
+    }
+  );
+}

@@ -183,19 +183,25 @@ If `npm` command is not recognized after installing Node.js:
 
 ### Native module errors
 
-If you get errors about native modules (node-pty, etc.):
+On Windows, the terminal binary comes from `@lydell/node-pty-win32-x64` or
+`@lydell/node-pty-win32-arm64`. npm checks the package against the integrity hash in the
+lockfile, so no compiler is normally needed.
 
-```bash
-npm run rebuild
-```
+For native module errors, first delete `node_modules` at the repository root and
+`apps/desktop/node_modules`, then run a clean `npm ci` from the repository root. Don't omit
+optional dependencies (check `npm config get omit`) or reuse `node_modules` from another OS
+or architecture.
 
-### Windows build tools required
+If an installed native module still needs rebuilding, run `npm run rebuild` from
+`apps/desktop`. This cannot restore a missing `@lydell` package.
 
-If electron-rebuild fails on Windows, install Visual Studio Build Tools:
+### Windows build tools for rebuilding native modules
 
-1. Download from https://visualstudio.microsoft.com/visual-cpp-build-tools/
-2. Select "Desktop development with C++" workload
-3. Restart terminal and run `npm install` again
+If rebuilding another installed native module fails on Windows, install
+[Visual Studio Build Tools 2022](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
+as a last resort. Select the "Desktop development with C++" workload and add the MSVC v143
+Spectre-mitigated libs for your architecture under "Individual Components". Restart your
+terminal and run `npm run rebuild` from `apps/desktop` again.
 
 ## Git Hooks
 
