@@ -4,12 +4,22 @@ This guide covers Windows-specific considerations when developing Auto Claude.
 
 ## Setup
 
-Auto Claude downloads prebuilt native binaries for `node-pty` on Windows automatically. If prebuilts are not available for your Electron version, you will need Visual Studio Build Tools:
+Run `npm ci` from the repository root with optional dependencies enabled. The terminal binary
+comes from `@lydell/node-pty-win32-x64` or `@lydell/node-pty-win32-arm64`. npm verifies the
+package against the integrity hash in the lockfile, so no compiler is normally needed.
 
-1. Download [Visual Studio Build Tools 2022](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
-2. Select the "Desktop development with C++" workload
-3. In "Individual Components", add "MSVC v143 - VS 2022 C++ x64/x86 Spectre-mitigated libs"
-4. Restart your terminal and run `npm install` again inside `apps/desktop/`
+If the terminal binary is missing, delete `node_modules` at the repository root and
+`apps/desktop/node_modules`, then run `npm ci` again from the repository root. Check that
+`npm config get omit` doesn't list `optional`. Don't copy `node_modules` from another OS or
+architecture, including from WSL or Docker.
+
+Use Visual Studio Build Tools only as a last resort for rebuilding other installed native
+modules. A rebuild cannot restore a missing `@lydell` package.
+
+1. Install [Visual Studio Build Tools 2022](https://visualstudio.microsoft.com/visual-cpp-build-tools/).
+2. Select the "Desktop development with C++" workload.
+3. In "Individual Components", add the MSVC v143 Spectre-mitigated libs for your architecture.
+4. Restart your terminal and run `npm run rebuild` from `apps/desktop`.
 
 ## Line Endings
 
