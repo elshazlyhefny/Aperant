@@ -64,6 +64,11 @@ export const workspaceMock = {
     }
   }),
 
+  refreshWorktreeVerification: async () => ({
+    success: true,
+    data: { state: 'not_configured' as const }
+  }),
+
   discardWorktree: async (_taskId: string, _skipStatusChange?: boolean) => ({
     success: true,
     data: {

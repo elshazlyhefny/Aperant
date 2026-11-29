@@ -46,6 +46,11 @@ export function getBulkPRErrorMessageKey(code: WorktreeCreatePRErrorCode | undef
     case 'BASE_CONFLICT':
       // zeenha fork: interpolated with {{files}} (the result's conflictFiles).
       return 'taskReview:bulkPR.errors.baseConflict';
+    // zeenha fork: verification refusals are errors with localized recovery guidance.
+    case 'VERIFICATION_MISMATCH':
+      return 'taskReview:bulkPR.errors.verificationMismatch';
+    case 'VERIFICATION_UNAVAILABLE':
+      return 'taskReview:bulkPR.errors.verificationUnavailable';
     default:
       // NO_CHANGES, SECRETS_DETECTED (the server message lists the files and lines), GH_FAILED, MR_FAILED, UNKNOWN, undefined: use the server message
       return null;
