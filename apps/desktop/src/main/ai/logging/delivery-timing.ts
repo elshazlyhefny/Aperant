@@ -169,11 +169,7 @@ export function deriveDeliveryTiming(events: readonly DeliveryTimingEvent[]): De
 }
 
 /** A timeline's derived result, or why it could not be read. Compact enough to cache instead of the events. */
-export type DerivedDeliveryTiming = DeliveryTimingResult | { state: 'missing' } | { state: 'corrupt' };
-
-export function deriveDeliveryTimingState(timing: DeliveryTimingState): DerivedDeliveryTiming {
-  return timing.state === 'ok' ? deriveDeliveryTiming(timing.events) : timing;
-}
+export type DeliveryOutcome = DeliveryTimingResult | { state: 'missing' } | { state: 'corrupt' };
 
 /** Nearest rank on ascending values, where p is a fraction in [0, 1]. */
 export function percentileNearestRank(sortedValues: readonly number[], p: number): number | null {
