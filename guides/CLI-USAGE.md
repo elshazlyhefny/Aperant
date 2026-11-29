@@ -177,14 +177,18 @@ The command never reads the desktop app's settings. Credentials come from the en
   "writeback": {
     "github": true,
     "gitlab": false,
-    "linear": false,
+    "linear": { "enabled": true, "transitionOnReview": true, "transitionStateName": "In Review" },
     "jira": { "enabled": false, "comment": true, "transitionOnReview": false, "transitionStatusName": "In Review" },
     "azureBoards": { "enabled": false, "transitionOnReview": false, "transitionStateName": "Resolved" }
   }
 }
 ```
 
-Setting `linear` to `true` enables comments only; moving a Linear issue to another workflow state is desktop-only.
+- Omit `linear` or set it to `false` to turn off Linear write-back. Set it to `true` to post comments only, as before.
+- In the object form, `enabled: true` enables comments. With `transitionOnReview: true` as well, the issue moves only on a `review_ready` outcome. Failed, blocked, paused and stopped runs never move the issue.
+- Whenever `transitionOnReview` is `true`, `transitionStateName` is required. It must be non-blank, at most 100 characters and free of control characters. The name is checked when the config loads: an invalid name makes `run` exit with code 1 and prevents `serve` from starting.
+- The name is matched only against workflow states in the issue's own team, ignoring case and surrounding spaces. `LINEAR_API_KEY` must have permission to update issues.
+- The move has its own [`issue_transition` delivery receipt](#delivery-receipts), separate from the comment receipt. Reasons can include `state_unavailable`, `rejected` or `lookup_failed`. The move result never changes the task status or exit code.
 
 See [notifications-and-webhooks.md](notifications-and-webhooks.md#reporting-back-to-the-issue-tracker-write-back) for the credentials, CI fallbacks and rules.
 
