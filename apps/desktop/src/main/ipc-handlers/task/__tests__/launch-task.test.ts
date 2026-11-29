@@ -23,6 +23,11 @@ vi.mock('../../../worktree-paths', () => ({ findTaskWorktree: worktree.find }));
 const settings = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
 vi.mock('../../../settings-utils', () => ({ readSettingsFile: () => settings.value }));
 
+// zeenha fork: resolveBaseBranch falls back to detectTrunkBranch, whose
+// getToolPath('git') ran full git detection and timed out under load.
+// Resolve git through PATH; the trunk probe still runs real git.
+vi.mock('../../../cli-tool-manager', () => ({ getToolPath: vi.fn((tool: string) => tool) }));
+
 import {
   buildExecutionOptions,
   launchTask,
