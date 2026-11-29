@@ -831,10 +831,14 @@ describe('runHeadlessTask outcome webhook', () => {
 
 describe('runHeadlessTask source write-back', () => {
   const ON = { writeback: { github: true } };
-  let reportOutcome: ReturnType<typeof vi.fn>;
+  const LINEAR_TRANSITION = {
+    writeback: { linear: { enabled: true, transitionOnReview: true, transitionStateName: 'In Review' } },
+  };
+  type ReportOutcome = NonNullable<Parameters<typeof runHeadlessTask>[0]['reportOutcome']>;
+  let reportOutcome: ReturnType<typeof vi.fn<ReportOutcome>>;
 
   beforeEach(() => {
-    reportOutcome = vi.fn().mockResolvedValue(undefined);
+    reportOutcome = vi.fn<ReportOutcome>().mockResolvedValue(undefined);
     vi.stubEnv('APERANT_WEBHOOK_URL', '');
   });
 
@@ -843,7 +847,7 @@ describe('runHeadlessTask source write-back', () => {
   });
 
   const runWb = (overrides: Partial<Parameters<typeof runHeadlessTask>[0]> = {}) =>
-    run({ config: ON, reportOutcome: reportOutcome as never, ...overrides });
+    run({ config: ON, reportOutcome, ...overrides });
 
   it.each([
     ['success', [{ type: 'QA_PASSED', prUrl: 'https://github.com/o/r/pull/1' }], 0, 'review_ready'],
@@ -865,11 +869,53 @@ describe('runHeadlessTask source write-back', () => {
     if (_name === 'success') expect(input.prUrl).toBe('https://github.com/o/r/pull/1');
   });
 
-  it('does not write back an account pause (not even as failed)', async () => {
+  // zeenha fork: keep the opt-in Linear settings separate from the run outcome's event.
+  it.each([
+    { outcome: 'success', taskEvent: { type: 'QA_PASSED' }, code: 0, event: 'review_ready' },
+    { outcome: 'qa_failed', taskEvent: { type: 'QA_MAX_ITERATIONS' }, code: 2, event: 'blocked' },
+    { outcome: 'error', taskEvent: { type: 'PLANNING_FAILED', error: 'no plan' }, code: 1, event: 'failed' },
+  ])('reports Linear write-back for $outcome as $event', async ({ taskEvent, code, event }) => {
+    makeSpec();
+    script([taskEvent]);
+    expect(await runWb({ config: LINEAR_TRANSITION })).toBe(code);
+    expect(reportOutcome).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      event,
+      settings: expect.objectContaining({
+        issue: expect.objectContaining({
+          linear: true,
+          linearTransitionOnReview: true,
+          linearTransitionStateName: 'In Review',
+        }),
+      }),
+    }));
+  });
+
+  it.each([
+    { provider: 'GitHub', config: ON },
+    { provider: 'Linear with a review transition', config: LINEAR_TRANSITION },
+  ])('does not write back an account pause to $provider (not even as failed)', async ({ config }) => {
     makeSpec();
     script([{ type: 'PHASE_ACCOUNT_UNAVAILABLE', error: 'no account for openai' }]);
-    expect(await runWb()).toBe(1);
+    expect(await runWb({ config })).toBe(1);
     expect(reportOutcome).not.toHaveBeenCalled();
+  });
+
+  it('rejects a blank Linear transition name before auth, worktree creation or bridge startup', async () => {
+    makeSpec();
+    const configPath = path.join(projectDir, 'headless-config.json');
+    writeFileSync(configPath, JSON.stringify({
+      writeback: { linear: { ...LINEAR_TRANSITION.writeback.linear, transitionStateName: '  ' } },
+    }));
+    const createBridge = vi.fn(() => bridge);
+
+    expect(await run({ configPath, createBridge, reportOutcome })).toBe(1);
+    expect(err.join('')).toContain('writeback.linear.transitionStateName');
+    expect(mockResolveAuth).not.toHaveBeenCalled();
+    expect(mockCreateWorktree).not.toHaveBeenCalled();
+    expect(createBridge).not.toHaveBeenCalled();
+    expect(bridge.spawn).not.toHaveBeenCalled();
+    expect(reportOutcome).not.toHaveBeenCalled();
+    expect(existsSync(path.join(projectDir, '.auto-claude', 'delivery-receipts.json'))).toBe(false);
   });
 
   it('reports a setup failure with only the main spec dir', async () => {
