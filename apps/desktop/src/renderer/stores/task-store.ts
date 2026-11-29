@@ -830,8 +830,16 @@ export function isQueueAtCapacity(excludeTaskId?: string): boolean {
   const queued = activeProject ? useTaskQueueStore.getState().statesByProject[activeProject.id] : undefined;
   const maxParallelTasks = queued?.maxParallelTasks ?? activeProject?.settings?.maxParallelTasks ?? DEFAULT_MAX_PARALLEL_TASKS;
   const currentTasks = useTaskStore.getState().tasks;
+  // zeenha fork: an ai_review task whose agent is running (per the main-process
+  // queue state) holds a slot too, matching the main-process queue count.
+  const reviewRunning = new Set(queued?.reviewRunningTaskIds ?? []);
+  // zeenha fork: an in_progress card left over from a previous app run, with no
+  // agent, does not hold a slot, matching the main-process queue count.
+  const idleInProgress = new Set(queued?.idleInProgressTaskIds ?? []);
   const inProgressCount = currentTasks.filter((t) =>
-    t.status === 'in_progress' && !t.metadata?.archivedAt && (!excludeTaskId || t.id !== excludeTaskId)
+    ((t.status === 'in_progress' && !idleInProgress.has(t.id)) || (t.status === 'ai_review' && reviewRunning.has(t.id))) &&
+    !t.metadata?.archivedAt &&
+    (!excludeTaskId || t.id !== excludeTaskId)
   ).length;
   return inProgressCount >= maxParallelTasks;
 }
