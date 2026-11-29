@@ -2,8 +2,8 @@
  * zeenha fork: an LLM approval only stands when the verify gate passes. Both QA
  * paths (the build orchestrator's QA phase and the standalone QA loop) must turn
  * a gate failure into a rejection that the fixer then works on.
- * Recording evidence must preserve those verdicts and never rerun checks for
- * an already-approved build.
+ * Recording evidence must preserve those verdicts, and a resumed approval that
+ * the gate checks again records that new run.
  */
 import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -18,7 +18,6 @@ import {
   computeVerificationConfigFingerprint,
   createEvidenceRecordingGate,
   readVerificationEvidence,
-  VERIFICATION_EVIDENCE_FILE,
 } from '../verification-evidence';
 import type { VerifyGateFacts, VerifyGateResult } from '../verify-gate';
 
@@ -197,19 +196,24 @@ describe('QALoop with the verify gate', () => {
     });
   });
 
-  it('does not call the gate or replace existing evidence for an already-approved build', async () => {
+  // zeenha fork: resuming an approved build reruns the gate (#248), so the
+  // evidence must describe that run, not the one before the interruption.
+  it('records the rerun gate when resuming an already-approved build', async () => {
     await approve();
     await recordingGate(gateSequence([PASSED]))();
-    const evidencePath = join(specDir, VERIFICATION_EVIDENCE_FILE);
-    const existing = await readFile(evidencePath, 'utf-8');
-    const verifyGate = vi.fn(recordingGate(gateSequence([FAILED])));
+    const before = await readVerificationEvidence(specDir);
+    if (before.kind !== 'ok') throw new Error('expected seeded evidence');
+    const verifyGate = gateSequence([FAILED, PASSED]);
 
-    const { outcome, agents } = await runLoop(verifyGate);
+    const { outcome, agents } = await runLoop(recordingGate(verifyGate));
 
     expect(outcome.approved).toBe(true);
-    expect(agents).toEqual([]);
-    expect(verifyGate).not.toHaveBeenCalled();
-    expect(await readFile(evidencePath, 'utf-8')).toBe(existing);
+    expect(agents).toEqual(['qa_fixer', 'qa_reviewer']);
+    expect(verifyGate).toHaveBeenCalledTimes(2);
+    const after = await readVerificationEvidence(specDir);
+    expect(after).toMatchObject({ kind: 'ok', record: { state: 'passed', testedTree: facts.testedTree } });
+    if (after.kind !== 'ok') throw new Error('expected recorded evidence');
+    expect(after.record.runId).not.toBe(before.record.runId);
   });
 
   it('approves at once without a gate or with a skipped one', async () => {
