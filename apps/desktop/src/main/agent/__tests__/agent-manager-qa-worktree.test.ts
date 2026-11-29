@@ -22,7 +22,9 @@ import { projectStore } from '../../project-store';
 import { AgentManager } from '../agent-manager';
 import { getTaskWorktreePath } from '../../worktree-paths';
 
-it('starts QA from a linked task worktree with PR-only landing', async () => {
+// zeenha fork: git init, a commit and a worktree add plus the AgentManager
+// import exceed the 5s default when the full unit suite runs in parallel.
+it('starts QA from a linked task worktree with PR-only landing', { timeout: 30_000 }, async () => {
   const root = mkdtempSync(join(tmpdir(), 'aperant-qa-'));
   try {
     const specId = '001-fix';
