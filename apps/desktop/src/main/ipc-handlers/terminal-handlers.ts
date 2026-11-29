@@ -13,6 +13,7 @@ import { migrateSession } from '../claude-profile/session-utils';
 import { createProfileDirectory } from '../claude-profile/profile-utils';
 import { isValidConfigDir } from '../utils/config-path-validator';
 import { assertTrustedSender } from '../ipc-sender-validation';
+import { SecureStorageUnavailableError } from '../secure-storage/secret-storage';
 
 
 /**
@@ -367,10 +368,9 @@ export function registerTerminalHandlers(
         }
         return { success: true };
       } catch (error) {
-        return {
-          success: false,
-          error: error instanceof Error ? error.message : 'Failed to set OAuth token'
-        };
+        // zeenha fork: exception messages may contain the OAuth token, so never return them over IPC.
+        if (error instanceof SecureStorageUnavailableError) return { success: false, error: error.code };
+        return { success: false, error: 'Failed to set OAuth token' };
       }
     }
   );

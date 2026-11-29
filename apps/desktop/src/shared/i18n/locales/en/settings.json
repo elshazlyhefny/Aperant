@@ -569,6 +569,7 @@
         "sendUnsigned": "Send unsigned",
         "stopSigning": "Stop signing",
         "generateFailed": "Could not generate the project secret. Check that the URL is still approved and secure storage is available, then try again.",
+        "secureStorageUnavailable": "Secure storage is unavailable, so the project secret was not saved. Enable or unlock your system keyring (libsecret or KWallet on Linux), then try again.",
         "unsignedFailed": "Could not switch to unsigned messages. Check that the URL is still approved and try again.",
         "secretLabel": "New project secret",
         "copySecret": "Copy secret",

@@ -1,6 +1,8 @@
 /**
- * zeenha fork: protect persisted provider keys with Electron safeStorage.
- * Unlike OAuth token encryption, this module never falls back to plaintext.
+ * zeenha fork: protect persisted provider keys, Claude profile OAuth tokens,
+ * and project webhook signing keys with Electron safeStorage. This module
+ * never falls back to plaintext and is the only approved write path for
+ * credentials Aperant persists.
  */
 import { safeStorage } from 'electron';
 import { unwrapEnvelope, wrapEnvelope } from '../../shared/utils/secret-envelope';
@@ -10,6 +12,8 @@ type UnavailableReason = 'no-safe-storage' | 'encryption-unavailable' | 'insecur
 type SecureStorageBackend =
   | { available: true; storage: typeof safeStorage }
   | { available: false; reason: UnavailableReason; cause?: unknown };
+
+export const LEGACY_SAFE_STORAGE_PREFIX = 'enc:';
 
 const MAX_CACHED_SECRETS = 64;
 const decryptedSecrets = new Map<string, string>();
@@ -96,6 +100,42 @@ export function decryptSecret(envelope: string): string | null {
   } catch {
     // Do not include the envelope or backend error in logs.
     console.warn('[SecretStorage] Failed to decrypt secret');
+    return null;
+  }
+}
+
+export function isLegacySafeStorageValue(value: string): boolean {
+  return value.startsWith(LEGACY_SAFE_STORAGE_PREFIX);
+}
+
+export function decryptLegacySafeStorageValue(stored: string): string | null {
+  if (!isLegacySafeStorageValue(stored)) return null;
+
+  try {
+    // The legacy writer never checked the Linux backend. Even with a keyring
+    // selected now, an 'enc:' value could have been written using basic_text.
+    if (isLinux()) {
+      console.warn('[SecretStorage] Cannot verify legacy secret storage on Linux');
+      return null;
+    }
+
+    const backend = checkBackend();
+    if (!backend.available) {
+      console.warn('[SecretStorage] Cannot decrypt: secure storage is unavailable');
+      return null;
+    }
+
+    const payload = stored.slice(LEGACY_SAFE_STORAGE_PREFIX.length);
+    const ciphertext = Buffer.from(payload, 'base64');
+    // Node accepts malformed base64, but the legacy writer emitted canonical base64.
+    if (ciphertext.length === 0 || ciphertext.toString('base64') !== payload) {
+      console.warn('[SecretStorage] Invalid legacy secret payload');
+      return null;
+    }
+
+    return backend.storage.decryptString(ciphertext);
+  } catch {
+    console.warn('[SecretStorage] Failed to decrypt legacy secret');
     return null;
   }
 }

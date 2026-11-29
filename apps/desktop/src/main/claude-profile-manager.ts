@@ -10,7 +10,7 @@
  *   for API (custom endpoint) profiles
  *
  * This class delegates to specialized modules:
- * - token-encryption: OAuth token encryption/decryption
+ * - secure-storage/secret-storage.ts: strict OAuth token encryption/decryption
  * - usage-parser: Usage data parsing and reset time calculations
  * - rate-limit-manager: Rate limit event tracking
  * - profile-storage: Disk persistence
@@ -33,7 +33,6 @@ import type {
 import type { UnifiedAccount } from '../shared/types/unified-account';
 
 // Module imports
-import { encryptToken, decryptToken } from './claude-profile/token-encryption';
 import { parseUsageOutput } from './claude-profile/usage-parser';
 import {
   recordRateLimitEvent as recordRateLimitEventImpl,
@@ -41,7 +40,7 @@ import {
   clearRateLimitEvents as clearRateLimitEventsImpl
 } from './claude-profile/rate-limit-manager';
 import {
-  loadProfileStoreAsync,
+  loadProfileStoreWithStatusAsync,
   saveProfileStore,
   ProfileStoreData,
   DEFAULT_AUTO_SWITCH_SETTINGS
@@ -64,6 +63,8 @@ import {
   getEmailFromConfigDir
 } from './claude-profile/profile-utils';
 import { debugLog } from '../shared/utils/debug-logger';
+import { isSecretEnvelope } from '../shared/utils/secret-envelope';
+import { decryptSecret, encryptSecret } from './secure-storage/secret-storage';
 
 import { appLog } from './app-logger';
 /**
@@ -101,9 +102,13 @@ export class ClaudeProfileManager {
     await mkdir(this.configDir, { recursive: true });
 
     // Load existing data asynchronously
-    const loadedData = await loadProfileStoreAsync(this.storePath);
-    if (loadedData) {
-      this.data = loadedData;
+    const loadedStore = await loadProfileStoreWithStatusAsync(this.storePath);
+    if (loadedStore) {
+      this.data = loadedStore.data;
+      // zeenha fork: remove unsafe cached tokens from disk, not just from memory.
+      if (loadedStore.strippedLegacyTokens) {
+        this.save();
+      }
       debugLog('[ClaudeProfileManager] Loaded profile store with', this.data.profiles.length, 'profiles');
     } else {
       debugLog('[ClaudeProfileManager] No existing profile store found, using defaults');
@@ -480,23 +485,18 @@ export class ClaudeProfileManager {
    * Returns undefined if no token is set (profile needs authentication).
    */
   getActiveProfileToken(): string | undefined {
-    const profile = this.getActiveProfile();
-    if (!profile?.oauthToken) {
-      return undefined;
-    }
-    // Decrypt the token before returning
-    return decryptToken(profile.oauthToken);
+    return this.readStoredToken(this.getActiveProfile()?.oauthToken);
   }
 
   /**
    * Get the decrypted OAuth token for a specific profile.
    */
   getProfileToken(profileId: string): string | undefined {
-    const profile = this.getProfile(profileId);
-    if (!profile?.oauthToken) {
-      return undefined;
-    }
-    return decryptToken(profile.oauthToken);
+    return this.readStoredToken(this.getProfile(profileId)?.oauthToken);
+  }
+
+  private readStoredToken(stored?: string): string | undefined {
+    return isSecretEnvelope(stored) ? decryptSecret(stored) ?? undefined : undefined;
   }
 
   /**
@@ -509,8 +509,9 @@ export class ClaudeProfileManager {
       return false;
     }
 
-    // Encrypt the token before storing
-    profile.oauthToken = encryptToken(token);
+    // zeenha fork: fail closed before changing the profile if OS-backed storage is unavailable.
+    const envelope = encryptSecret(token);
+    profile.oauthToken = envelope;
     profile.tokenCreatedAt = new Date();
     if (email) {
       profile.email = email;
