@@ -315,6 +315,14 @@ describe('Create PR verification (real git)', { timeout: GIT_TIMEOUT_MS }, () =>
   });
 
   it('authorizes the exact merged tree tested and recorded by the verification gate', async () => {
+    // zeenha fork: the gate's merge subprocess reads process.env, not the mocked
+    // getAugmentedEnv, so CI runners without a global Git identity fail the merge
+    // and fall back to 'unmerged'. Supply identity the way verify-gate-fixture.ts does.
+    vi.stubEnv('GIT_CONFIG_COUNT', '2');
+    vi.stubEnv('GIT_CONFIG_KEY_0', 'user.name');
+    vi.stubEnv('GIT_CONFIG_VALUE_0', 'Test');
+    vi.stubEnv('GIT_CONFIG_KEY_1', 'user.email');
+    vi.stubEnv('GIT_CONFIG_VALUE_1', 't@example.com');
     const baseCommit = landOnMain();
     const taskHead = git(worktree, 'rev-parse', 'HEAD');
     const log = vi.fn();
