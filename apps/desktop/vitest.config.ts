@@ -7,15 +7,16 @@ export default defineConfig({
     environment: 'node',
     include: ['src/**/*.test.ts', 'src/**/*.test.tsx', 'src/**/*.spec.ts', 'src/**/*.spec.tsx'],
     exclude: ['node_modules', 'dist', 'out'],
-    // zeenha fork: the verify gate runs the full suite on a shared machine
-    // where several task worktrees build and test at once (load averages of
-    // 3x the core count). Under that load, a different handful of tests ran
-    // a few hundred ms past vitest's 5s default on every run, mostly cold
-    // imports and first jsdom renders, so the gate failed at random. A
-    // longer default stops that without skipping a test or loosening an
-    // assertion; files that set their own timeout keep it.
-    testTimeout: 30000,
-    hookTimeout: 30000,
+    // zeenha fork: the 5s default is too tight on a machine shared with other
+    // task worktrees running their own suites. Tests that cold-import a large
+    // module graph inside the test (e.g. project-store after vi.resetModules)
+    // or render a heavy component timed out in different files on each loaded
+    // run, so the verify gate failed with no code fault. 20s matches the
+    // per-file budget TaskEditDialog-dismissal.test.tsx already uses; a real
+    // hang still fails.
+    testTimeout: 20_000,
+    // zeenha fork: setup/teardown hooks hit the same cold-import slowdown.
+    hookTimeout: 20_000,
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json', 'html', 'json-summary'],

@@ -23,13 +23,15 @@ vi.mock('electron', () => ({
   }
 }));
 
-// zeenha fork: each test calls vi.resetModules(), so the real cli-tool-manager
-// re-ran its git discovery (probing several candidate paths with
-// `git --version`) on the first getToolPath('git') of every test. That cost
-// ~2s per test and pushed tests past the 5s timeout under full-suite load.
-// Resolve git from PATH, as other main-process tests do; the store still runs
-// real git commands against the temp project.
-vi.mock('../cli-tool-manager', () => ({ getToolPath: (tool: string) => tool }));
+// Resolve git by name. Real detection runs `git --version` and
+// `npm config get prefix` as child processes, and vi.resetModules() below drops
+// its cache, so every test paid about 1s for it. Under a loaded full-suite run
+// that pushed single tests past the 5s timeout. These tests cover the store,
+// not tool detection.
+vi.mock('../cli-tool-manager', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../cli-tool-manager')>()),
+  getToolPath: (tool: string) => tool,
+}));
 
 // Setup test directories with unique secure temp dir
 function setupTestDirs(): void {
@@ -50,7 +52,10 @@ function cleanupTestDirs(): void {
   }
 }
 
-describe('ProjectStore', () => {
+// zeenha fork: every test re-imports project-store after vi.resetModules(),
+// which takes about a second on its own and far longer when the full unit
+// suite runs in parallel, so the 5s default timed out under load.
+describe('ProjectStore', { timeout: 30_000 }, () => {
   beforeEach(async () => {
     cleanupTestDirs();
     setupTestDirs();
@@ -1362,15 +1367,24 @@ describe('ProjectStore', () => {
 
     it('never serves a rewrite inside the guard window stale', async () => {
       const file = planOf(specsRoot(), '001-a');
+      // A whole-second mtime survives the utimes round trip exactly; a float
+      // mtimeMs can come back slightly different and hide a stale hit.
+      const mtimeSec = Math.floor(Date.now() / 1000);
       mkdirSync(path.dirname(file), { recursive: true });
       writeFileSync(file, JSON.stringify(makePlan({ feature: 'AAAA' })));
+      utimesSync(file, mtimeSec, mtimeSec);
       const { scan } = await setup();
+      // Pin the clock inside the guard window before the first scan. With a
+      // real clock, a slow setup() under full-suite load let the first scan
+      // land more than RACY_WINDOW_MS after the write, so the file was cached
+      // and the test measured load, not the guard. afterEach restores timers.
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(mtimeSec * 1000 + 500);
       expect(scan()[0].title).toBe('AAAA');
 
-      const { mtimeMs } = await import('fs').then((fs) => fs.statSync(file));
       writeFileSync(file, JSON.stringify(makePlan({ feature: 'BBBB' })));
       // Force the identical mtime, as a same-tick rewrite would produce
-      utimesSync(file, mtimeMs / 1000, mtimeMs / 1000);
+      utimesSync(file, mtimeSec, mtimeSec);
       expect(scan()[0].title).toBe('BBBB');
     });
 

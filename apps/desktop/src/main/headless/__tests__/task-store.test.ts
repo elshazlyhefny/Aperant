@@ -1,7 +1,8 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from 'fs';
 import os from 'os';
 import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mapStatusToPlanStatus } from '../../../shared/utils/plan-status';
 import { TASK_RECORD_FIXTURES } from '../../__tests__/fixtures/task-record-fixtures';
 import { DELIVERY_TIMING_FILE } from '../../ai/logging/delivery-timing';
 import {
@@ -291,7 +292,7 @@ describe('createHeadlessTaskReader', () => {
     const reader = createHeadlessTaskReader(project());
     expect(reader.list()).toEqual([]);
     const invalidate = vi.spyOn(reader.cache, 'invalidate');
-    const created = await createScheduledTaskSpec(
+    const { task: created } = await createScheduledTaskSpec(
       project(),
       { title: 'Nightly check', description: 'Run the checks', tokenBudget: 1234 },
       'sched-1',
@@ -489,23 +490,85 @@ describe('createScheduledTaskSpec', () => {
   // zeenha fork: no spec.md; runHeadlessTask creates it from requirements.json, as on the desktop.
   it('creates a queued task with schedule metadata and requirements, without spec.md', async () => {
     writeSpec(root, '004-old', { status: 'done' });
-    const created = await createScheduledTaskSpec(
+    const { task: created, outcome } = await createScheduledTaskSpec(
       project(),
       { title: 'Nightly check', description: 'Run the checks', tokenBudget: 1234, category: 'feature' },
       'sched-1',
       1700000000000
     );
+    expect(outcome).toBe('created');
     expect(created.id.startsWith('005-')).toBe(true);
     expect(existsSync(path.join(created.specsPath as string, 'spec.md'))).toBe(false);
     expect(JSON.parse(readFileSync(path.join(created.specsPath as string, 'requirements.json'), 'utf-8')))
       .toEqual({ task_description: 'Run the checks', workflow_type: 'feature' });
 
+    expect(JSON.parse(readFileSync(path.join(created.specsPath as string, 'implementation_plan.json'), 'utf-8')))
+      .toMatchObject({ status: 'queue', planStatus: mapStatusToPlanStatus('queue'), phases: [] });
+
     const listed = listHeadlessTasks(project()).find((t) => t.id === created.id);
     expect(listed?.status).toBe('queue');
     expect(listed?.metadata?.scheduleId).toBe('sched-1');
     expect(listed?.metadata?.sourceType).toBe('schedule');
+    expect(listed?.metadata?.scheduleTrigger).toBe('auto');
     expect(listed?.metadata?.scheduledFor).toBe(1700000000000);
     expect(listed?.metadata?.tokenBudget).toBe(1234);
     expect(listed?.description).toBe('Run the checks');
+  });
+
+  it('reuses the same automatic occurrence without rewriting its files', async () => {
+    const reader = createHeadlessTaskReader(project());
+    const { task: created } = await createScheduledTaskSpec(
+      project(), { title: 'Nightly check', description: 'Run the checks', tokenBudget: 1234 }, 'sched-1', 1700000000000, reader.cache
+    );
+    const dir = path.join(root, '.auto-claude', 'specs', created.id);
+    const files = readdirSync(dir).map((file) => path.join(dir, file));
+    const before = files.map((file) => readFileSync(file, 'utf-8'));
+    const invalidate = vi.spyOn(reader.cache, 'invalidate');
+
+    const { task: reused, outcome } = await createScheduledTaskSpec(
+      project(), { title: 'Renamed check', description: 'An edited template', tokenBudget: 5678 }, 'sched-1', 1700000000000, reader.cache
+    );
+
+    expect(outcome).toBe('reused');
+    expect(reused.id).toBe(created.id);
+    expect(readdirSync(path.dirname(dir))).toEqual([created.id]);
+    expect(files.map((file) => readFileSync(file, 'utf-8'))).toEqual(before);
+    expect(invalidate).not.toHaveBeenCalled();
+  });
+
+  it('always allocates a new task for a manual trigger at the same time', async () => {
+    const template = { title: 'Nightly check', description: 'Run the checks', tokenBudget: 1234 };
+    const { task: automatic } = await createScheduledTaskSpec(project(), template, 'sched-1', 1700000000000);
+    const first = await createScheduledTaskSpec(project(), template, 'sched-1', 1700000000000, undefined, { trigger: 'manual' });
+    const second = await createScheduledTaskSpec(project(), template, 'sched-1', 1700000000000, undefined, { trigger: 'manual' });
+
+    expect(first.outcome).toBe('created');
+    expect(second.outcome).toBe('created');
+    expect(new Set([automatic.id, first.task.id, second.task.id]).size).toBe(3);
+    expect(first.task.metadata?.scheduleTrigger).toBe('manual');
+    expect(second.task.metadata?.scheduleTrigger).toBe('manual');
+  });
+
+  it('invalidates all rewritten files when repairing a partial occurrence', async () => {
+    const dir = writeSpec(root, '001-partial', { status: 'pending', phases: [] }, {
+      sourceType: 'schedule', scheduleId: 'sched-1', scheduledFor: 1700000000000
+    }, 'Old requirements');
+    const reader = createHeadlessTaskReader(project());
+    expect(reader.list()[0].status).toBe('backlog');
+    const invalidate = vi.spyOn(reader.cache, 'invalidate');
+    const onFaultPoint = vi.fn();
+
+    const { task, outcome } = await createScheduledTaskSpec(
+      project(), { title: 'Nightly check', description: 'Run the checks', tokenBudget: 1234 }, 'sched-1', 1700000000000,
+      reader.cache, { onFaultPoint }
+    );
+
+    expect(outcome).toBe('repaired');
+    expect(task).toMatchObject({ id: '001-partial', status: 'queue', metadata: { scheduleTrigger: 'auto' } });
+    expect(invalidate.mock.calls.flat()).toEqual(
+      ['task_metadata.json', 'requirements.json', 'implementation_plan.json'].map((file) => path.join(dir, file))
+    );
+    expect(onFaultPoint.mock.calls.flat()).toEqual(['after-metadata', 'after-requirements', 'after-commit']);
+    expect(reader.list()).toEqual([task]);
   });
 });

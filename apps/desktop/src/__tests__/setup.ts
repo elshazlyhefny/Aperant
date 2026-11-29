@@ -30,6 +30,16 @@ vi.mock('../main/app-logger', () => {
   };
 });
 
+// zeenha fork: Testing Library's findBy*/waitFor give up after 1s by default,
+// separately from testTimeout. On a machine shared with other task worktrees'
+// suites, a cold modal render took longer than that, so findByText failed in a
+// different jsdom file on each loaded run. 5s keeps a missing element failing
+// well inside the 20s testTimeout. Only jsdom files load the DOM library.
+if (typeof document !== 'undefined') {
+  const { configure } = await import('@testing-library/dom');
+  configure({ asyncUtilTimeout: 5_000 });
+}
+
 // Mock localStorage for tests that need it
 const localStorageMock = (() => {
   let store: Record<string, string> = {};
