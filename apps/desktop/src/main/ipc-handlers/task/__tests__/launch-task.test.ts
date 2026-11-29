@@ -23,9 +23,9 @@ vi.mock('../../../worktree-paths', () => ({ findTaskWorktree: worktree.find }));
 const settings = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
 vi.mock('../../../settings-utils', () => ({ readSettingsFile: () => settings.value }));
 
-// zeenha fork: the first git call in this file ran cold git path detection,
-// which on a loaded full-suite run used most of the 5s test timeout.
-// execFileSync still finds the real git on PATH by name.
+// The 'main' fallback probes git for a trunk branch. The first real
+// getToolPath('git') runs CLI tool detection, which took over 5s on a loaded
+// machine and timed this test out. Git itself still runs; only the lookup is stubbed.
 vi.mock('../../../cli-tool-manager', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../cli-tool-manager')>()),
   getToolPath: (tool: string) => tool,
