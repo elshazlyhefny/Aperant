@@ -4,6 +4,16 @@
 
 What happens after the pull request exists is covered in [PR Follow-ups](pr-follow-ups.md).
 
+## Workspace checks in Human Review
+
+Before you open a pull request, the Human Review panel checks the task's workspace (its worktree). A failed check is not the same as a missing workspace, and it does not mean your changes are lost. Press **Retry** before you restart, discard or delete anything.
+
+| Message | What it means | What to do |
+|---------|---------------|------------|
+| "Couldn't check workspace" | The workspace status could not be read. The workspace may still exist. The error text is shown under the message. If staging information from earlier is still shown ("Changes Staged Successfully" or "Changes Staged in Project"), it appears below the error, but its buttons are replaced by "Workspace actions are unavailable until the workspace check succeeds." Workspace actions come back only after a check succeeds. | Press **Retry** to check the workspace again. If it keeps failing, read the error text under the message. |
+| "Couldn't load changed files" | The workspace was found. The error is shown inside the "Build Ready for Review" card. Only its list of changed files could not be loaded. The workspace is not treated as missing. Only the **View** button for the changed files is unavailable. The other workspace actions stay available. | Press **Retry** to load the list again. This reloads only the changed-file list. While it reloads, the **View** button shows a spinner and its tooltip reads "Loading changed files...". |
+| "No Workspace Found" | The check succeeded and confirmed that this task has no isolated workspace. The changes may have been made directly in your project. | Use the button the panel offers for the task's state. In Human Review it is **Mark as Done**. A task waiting for plan review shows "Human Review Required" with **Proceed to Coding**. A task whose spec or planning step failed shows "Task stopped before any work was done" with **Restart task**, because nothing in your project was changed. If the worktree was removed after the pull request was merged, see [A missing worktree](pr-follow-ups.md#a-missing-worktree). |
+
 ## Which forge is used
 
 Aperant checks the forges in this order. The first row that matches wins.

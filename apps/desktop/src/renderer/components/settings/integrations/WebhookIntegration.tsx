@@ -65,7 +65,7 @@ function WebhookSigning({ projectId, approvalHash, signing, onSigningChange }: W
   const { t, i18n } = useTranslation('settings', { keyPrefix: 'projectSections.webhook.signing' });
   const [revealedSecret, setRevealedSecret] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
-  const [error, setError] = useState<'generateFailed' | 'unsignedFailed' | null>(null);
+  const [error, setError] = useState<'generateFailed' | 'unsignedFailed' | 'secureStorageUnavailable' | null>(null);
   const mounted = useRef(false);
 
   useLayoutEffect(() => {
@@ -82,6 +82,11 @@ function WebhookSigning({ projectId, approvalHash, signing, onSigningChange }: W
       if (mode === 'signed') {
         const result = await window.electronAPI.generateProjectWebhookSecret(projectId, approvalHash);
         if (!mounted.current) return;
+        // zeenha fork: tell users to fix OS keyring access before retrying.
+        if (!result.success && result.error === 'SECURE_STORAGE_UNAVAILABLE') {
+          setError('secureStorageUnavailable');
+          return;
+        }
         if (!result.success || !result.data) {
           setError(failure);
           return;

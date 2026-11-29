@@ -19,7 +19,7 @@ interface CacheEntry {
  * mtime tick with an unchanged size would otherwise be served stale. Files
  * being actively written by a running task are simply re-read.
  */
-const RACY_WINDOW_MS = 2000;
+export const RACY_WINDOW_MS = 2000;
 
 /**
  * Parsed-file cache. Returned values are SHARED between callers and MUST be
