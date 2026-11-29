@@ -15,7 +15,9 @@ const envConfig = {
   customMcpServerTrust: { evil: { approved: false, hash: 'abc123' } },
 };
 
-describe('AgentTools approval UI', () => {
+// zeenha fork: rendering the full AgentTools tree in jsdom takes ~4s on its own, so the
+// 5s default timed out on a loaded full-suite run. The assertions are unchanged.
+describe('AgentTools approval UI', { timeout: 15_000 }, () => {
   beforeEach(() => {
     useProjectStore.setState({
       projects: [{ id: 'p1', name: 'P', path: '/p', autoBuildPath: '.auto-claude' }] as never,

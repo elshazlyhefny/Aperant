@@ -24,6 +24,15 @@ vi.mock('electron', () => ({
   app: { getPath: () => os.tmpdir(), isPackaged: false, on: vi.fn() },
 }));
 
+// zeenha fork: past the guard the merge path probes git. Real host CLI detection behind
+// getToolPath took seconds and timed the positive control out on a loaded machine, so
+// resolve the tool name directly; git itself still runs.
+vi.mock('../../../cli-tool-manager', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../cli-tool-manager')>()),
+  getToolPath: (tool: string) => tool,
+  getToolPathAsync: async (tool: string) => tool,
+}));
+
 const ref = vi.hoisted(() => ({ settings: {} as Record<string, unknown>, path: '' }));
 vi.mock('../shared', () => ({
   findTaskAndProject: () => ({

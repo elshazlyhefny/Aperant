@@ -23,6 +23,15 @@ vi.mock('electron', () => ({
   }
 }));
 
+// zeenha fork: every test resets modules, so each one re-ran real host CLI detection
+// behind getToolPath('git'). That took seconds per test and timed tests out on a loaded
+// machine. Resolve the tool name directly; git itself still runs.
+vi.mock('../cli-tool-manager', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../cli-tool-manager')>()),
+  getToolPath: (tool: string) => tool,
+  getToolPathAsync: async (tool: string) => tool,
+}));
+
 // Setup test directories with unique secure temp dir
 function setupTestDirs(): void {
   // Create a unique, secure temporary directory
