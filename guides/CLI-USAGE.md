@@ -177,14 +177,18 @@ The command never reads the desktop app's settings. Credentials come from the en
   "writeback": {
     "github": true,
     "gitlab": false,
-    "linear": false,
+    "linear": { "enabled": true, "transitionOnReview": true, "transitionStateName": "In Review" },
     "jira": { "enabled": false, "comment": true, "transitionOnReview": false, "transitionStatusName": "In Review" },
     "azureBoards": { "enabled": false, "transitionOnReview": false, "transitionStateName": "Resolved" }
   }
 }
 ```
 
-Setting `linear` to `true` enables comments only; moving a Linear issue to another workflow state is desktop-only.
+- Omit `linear` or set it to `false` to turn off Linear write-back. Set it to `true` to post comments only, as before.
+- In the object form, `enabled: true` enables comments. With `transitionOnReview: true` as well, the issue moves only on a `review_ready` outcome. Failed, blocked, paused and stopped runs never move the issue.
+- Whenever `transitionOnReview` is `true`, `transitionStateName` is required. It must be non-blank, at most 100 characters and free of control characters. The name is checked when the config loads: an invalid name makes `run` exit with code 1 and prevents `serve` from starting.
+- The name is matched only against workflow states in the issue's own team, ignoring case and surrounding spaces. `LINEAR_API_KEY` must have permission to update issues.
+- The move has its own [`issue_transition` delivery receipt](#delivery-receipts), separate from the comment receipt. Reasons can include `state_unavailable`, `rejected` or `lookup_failed`. The move result never changes the task status or exit code.
 
 See [notifications-and-webhooks.md](notifications-and-webhooks.md#reporting-back-to-the-issue-tracker-write-back) for the credentials, CI fallbacks and rules.
 
@@ -464,7 +468,38 @@ npm run cli -- queue <spec> ...
 - `list` prints the project's tasks sorted by spec id, one per line: id, status and title. With `--json` it prints a single JSON array of `{"specId","status","title"}` objects.
 - `queue <spec>` moves the task to the Queue so a running [`serve` daemon](#running-the-queue-and-schedules-as-a-daemon) picks it up. It only accepts tasks in `backlog`; a task in any other status is refused. It prints `Queued <spec>`, or with `--json` `{"specId":"<spec>","status":"queue"}`.
 - `new "<description>" --queue` does the same for a newly created spec, as an alternative to `--run`.
+- [`import github <issue-number>`](#importing-a-github-issue) creates a backlog task from one issue or finds the existing task. It does not queue the task.
 - Exit codes: 0 (ok) and 1 (error, such as an unknown spec or a task that is not in the backlog).
+
+## Importing a GitHub issue
+
+```bash
+node apps/desktop/out/main/cli.js import github <issue-number> [--project <dir>] \
+  [--repo <owner/repo>] [--base-branch <name>] [--json]
+
+# or, from apps/desktop
+npm run cli -- import github <n> ...
+```
+
+`--project` defaults to the current directory. Set `GITHUB_REPO=owner/name` in the project's `.auto-claude/.env`. The CLI never infers the repository from git remotes. `--repo` checks that the repository matches `GITHUB_REPO`; it does not override it. A mismatch fails before the CLI contacts GitHub.
+
+The CLI looks for `GITHUB_TOKEN` in `.auto-claude/.env` first, then `GITHUB_TOKEN` in the environment, then `GH_TOKEN` in the environment. A fine-grained token with read access to Issues in that repository is enough. The CLI does not use the `gh` CLI, the keychain or desktop settings.
+
+- The CLI makes one read-only GET for the selected issue. It rejects pull requests and reports transferred issues as a repository mismatch. Closed issues can be imported.
+- If the issue was already imported in the desktop app, the CLI finds the same task. The desktop app also finds tasks imported by the CLI. `--base-branch` saves the base branch for a new task and does not change an existing task.
+- Import never queues or runs the task. It never posts to GitHub. A failed import leaves no partial task. If you opt in to [write-back](notifications-and-webhooks.md#reporting-back-to-the-issue-tracker-write-back), a later run can post an outcome comment on this issue.
+
+In text mode, a new import prints `Created 012-fix-login from GitHub issue owner/name#12`. A repeat prints `Already imported owner/name#12 as 012-fix-login`. Both end with `Next: cli.js queue 012-fix-login (with serve running) or cli.js run 012-fix-login`.
+
+With `--json`, stdout is one line:
+
+```json
+{"specId":"012-fix-login","result":"created","forge":"github","repo":"owner/name","issueNumber":12,"status":"backlog"}
+```
+
+A repeat reports `"result":"already_imported"` and the task's current status. The exit code is 0 for either result. On error, the CLI exits 1, prints a message to stderr and leaves stdout empty.
+
+When ready, use `queue <spec>` with `serve` running, or use `run <spec>` to run the task directly.
 
 ## Stopping one task
 

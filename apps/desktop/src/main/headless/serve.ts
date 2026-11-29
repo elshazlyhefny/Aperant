@@ -326,7 +326,12 @@ export async function runServe(options: ServeOptions): Promise<number> {
         // zeenha fork: keep the daemon's error status but measure it as a budget pause.
         const timing: TaskStatusTiming | undefined = run.stopReason === 'budget' ? { pause: 'budget' } : undefined;
         await setTaskStatus(headlessProject, taskId, status, reviewReason, taskReader.cache, timing);
-        log(`${taskId} finished: ${status}${reviewReason ? ` (${reviewReason})` : ''}${reason ? ` - ${reason}` : ''}`, taskId);
+        // zeenha fork: surface verification separately from the daemon's task status.
+        const verification = result?.verification;
+        const evidence = verification
+          ? ` verification=${verification.state}${verification.reason !== null ? `/${verification.reason}` : ''}`
+          : '';
+        log(`${taskId} finished: ${status}${reviewReason ? ` (${reviewReason})` : ''}${reason ? ` - ${reason}` : ''}${evidence}`, taskId);
       }
     } catch (error) {
       log(`Could not save the status of ${taskId}: ${error instanceof Error ? error.message : String(error)}`, taskId);
