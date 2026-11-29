@@ -314,6 +314,77 @@
       "retry": "Please try again"
     }
   },
+  "queueWait": {
+    "reasons": {
+      "dependencies": {
+        "label": "Waiting for dependencies",
+        "hint": "This task cannot start until its dependencies are marked Done."
+      },
+      "overlap_hold": {
+        "label": "Waiting for overlapping work",
+        "hint": "This task is held until the task with overlapping work finishes."
+      },
+      "scheduled": {
+        "label": "Scheduled",
+        "hint": "The schedule, not the queue, controls when this task starts."
+      },
+      "starting": {
+        "label": "Starting",
+        "hint": "The queue owner has already requested a start for this task."
+      },
+      "promotion_failed": {
+        "label": "Could not start",
+        "hint": "The queue owner could not start this task on its last attempt."
+      },
+      "account_capacity": {
+        "label": "Waiting for account capacity",
+        "hint": "The queue is paused because no account has capacity."
+      },
+      "parallel_limit": {
+        "label": "Parallel task limit reached",
+        "hint": "Wait for a slot or adjust Max Parallel Tasks in the project’s Queue Settings."
+      },
+      "awaiting_pass": {
+        "label": "Waiting for queue check",
+        "hint": "The queue owner will consider this task on a later pass."
+      },
+      "owner_unavailable": {
+        "label": "Queue diagnostics unavailable",
+        "hint": "The current queue owner has not provided diagnostics."
+      },
+      "diagnostics_stale": {
+        "label": "Queue diagnostics out of date",
+        "hint": "Wait for a fresh update from the current queue owner."
+      }
+    },
+    "retry": {
+      "known_reset": "Known reset at {{time}}",
+      "estimated_backoff": "Estimated retry around {{time}}",
+      "unavailable": "Retry time unavailable"
+    },
+    "state": {
+      "stale": "Queue diagnostics out of date",
+      "unavailable": "Queue diagnostics unavailable",
+      "notEvaluated": "Not evaluated yet",
+      "notEvaluatedHint": "This task is not in the queue owner’s latest report.",
+      "details": {
+        "no_daemon": "No queue owner could be reached.",
+        "desktop_owner": "Another desktop app instance owns this queue.",
+        "no_snapshot": "The daemon has not published a queue report yet.",
+        "token_mismatch": "The queue owner changed. Wait for its next report.",
+        "too_old": "The queue report is no longer current.",
+        "holder_stale": "The recorded queue owner is no longer active.",
+        "other_project": "The queue report does not belong to this project."
+      }
+    },
+    "parallelCount": "{{running}} of {{limit}} parallel slots in use",
+    "actionNeeded": "Action needed: resolve or remove this dependency.",
+    "blockersTitle": "Blocking tasks",
+    "ownerLabel": {
+      "desktop": "Queue owner: Desktop app",
+      "daemon": "Queue owner: Daemon"
+    }
+  },
   "execution": {
     "phases": {
       "idle": "Idle",

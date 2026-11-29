@@ -21,7 +21,7 @@ import type {
 import type { DeliveryReceipt } from '../../shared/types/delivery-receipt';
 import type { TaskVerificationEvidenceView } from '../../shared/types/verification-evidence';
 import type { TaskRunMetrics, ProjectRunMetrics } from '../../shared/types/run-metrics';
-import type { TaskQueueState, DaemonStopResultEvent } from '../../shared/types/task-queue';
+import type { TaskQueueState, DaemonStopResultEvent, QueueWaitDiagnosticsResult } from '../../shared/types/task-queue';
 
 export interface TaskAPI {
   // Task Operations
@@ -97,6 +97,8 @@ export interface TaskAPI {
 
   // Task Queue
   getTaskQueueState: (projectId: string) => Promise<IPCResult<TaskQueueState>>;
+  // zeenha fork: refresh per-task wait reasons without running a queue pass.
+  getTaskQueueDiagnostics: (projectId: string) => Promise<IPCResult<QueueWaitDiagnosticsResult>>;
   onTaskQueueStateChange: (callback: (state: TaskQueueState) => void) => () => void;
   daemonStopTask: (taskId: string) => Promise<IPCResult>;
   onDaemonStopResult: (callback: (event: DaemonStopResultEvent) => void) => () => void;
@@ -316,6 +318,10 @@ export const createTaskAPI = (): TaskAPI => ({
 
   getTaskQueueState: (projectId: string): Promise<IPCResult<TaskQueueState>> =>
     ipcRenderer.invoke(IPC_CHANNELS.TASK_QUEUE_GET_STATE, projectId),
+
+  // zeenha fork: read the active owner's diagnostics for this project.
+  getTaskQueueDiagnostics: (projectId: string): Promise<IPCResult<QueueWaitDiagnosticsResult>> =>
+    ipcRenderer.invoke(IPC_CHANNELS.TASK_QUEUE_GET_DIAGNOSTICS, projectId),
 
   onTaskQueueStateChange: (callback: (state: TaskQueueState) => void): (() => void) => {
     const handler = (_event: Electron.IpcRendererEvent, state: TaskQueueState): void => {
