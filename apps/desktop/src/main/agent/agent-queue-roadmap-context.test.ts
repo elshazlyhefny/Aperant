@@ -37,6 +37,19 @@ vi.mock('../ideation-freshness', () => ({
   checkoutUpdateLog: (u: { kind: string }) => (u.kind === 'current' ? null : `LOG ${u.kind}`),
   unpulledCommitsNote: () => 'CHECKOUT NOTE: 66 behind origin/main',
 }));
+// zeenha fork: the queue starts the progress-file write without awaiting it. Under load
+// the async write could finish after afterEach removed the project (ENOTEMPTY), so
+// write synchronously and nothing lands in the directory after the run returns.
+vi.mock('../utils/atomic-file', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../utils/atomic-file')>();
+  const fs = await import('node:fs');
+  return {
+    ...actual,
+    writeFileWithRetry: vi.fn(async (file: string, data: string) => {
+      fs.writeFileSync(file, data, 'utf-8');
+    }),
+  };
+});
 
 import { AgentQueueManager } from './agent-queue';
 
