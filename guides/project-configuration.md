@@ -18,7 +18,7 @@ The file is optional. A project without it behaves as before. Put it in the root
 
 | Key | Type | Purpose |
 |-----|------|---------|
-| `baseBranch` | string | Branch that task worktrees are based on and merged back into. |
+| `baseBranch` | string | Project default base branch for creating and merging task worktrees. |
 | `linkDependencies` | array of strings | Folders, relative to the project root, that each task worktree and each terminal worktree gets as links to the main checkout's folders. |
 
 A git worktree starts without gitignored folders such as `node_modules`. Linking the folders you list lets a task's agents run the project's tests without a full install per task. The same applies to terminal worktrees. Folders you do not list are left alone.
@@ -44,7 +44,41 @@ Terminal worktrees use the same linker as task worktrees. Only the folders liste
 
 ### Precedence
 
-A valid `baseBranch` overrides the main branch value in Settings everywhere. While the file declares one, changing the main branch in Settings has no effect, because the declared value is applied again whenever the project is loaded or its settings are saved. Remove the key from `.aperant.json` to go back to the Settings value.
+A valid `baseBranch` replaces the project default, which is the main branch value in Settings. While `.aperant.json` declares one, changing the main branch in Settings has no effect on the project default. The declared value is applied again whenever the project is loaded or its settings are saved. Remove the key from `.aperant.json` to use the Settings value again.
+
+An existing task keeps the base stored in its `task_metadata.json`. A PR target branch you choose takes priority over both the stored task base and the project default. See [Which base branch wins](#which-base-branch-wins).
+
+### Which base branch wins
+
+The desktop app uses one order for task operations and another for terminal worktrees, while headless runs use a third. The first match wins.
+
+| Step | Desktop task operations | Terminal worktrees |
+|------|-------------------------|--------------------|
+| 1 | Target branch in the PR dialog, for PR creation and PR title suggestion only. An empty field sends no target. | Branch picked in the Create Worktree dialog. Its "project default" option sends no branch. |
+| 2 | `baseBranch` in the task's `task_metadata.json`, usually in `<project>/.auto-claude/specs/<spec>/`. | Project default: the Settings main branch, replaced by a valid `.aperant.json` `baseBranch`. |
+| 3 | Project default: the Settings main branch, replaced by a valid `.aperant.json` `baseBranch`. | `DEFAULT_BRANCH` in `.auto-claude/.env`. |
+| 4 | Detected trunk: `main` if it exists, otherwise `master` if it exists. | Detected trunk: `main`, then `master`. |
+| 5 | `main`. | Current branch (`git rev-parse --abbrev-ref HEAD`). |
+| 6 | — | `main` if Git cannot determine the current branch. |
+
+The PR handlers reject invalid target names. The task resolver trims the target, strips a leading `origin/`, and ignores invalid names. It never reads `DEFAULT_BRANCH`.
+
+Task status, diff, merge, merge preview, and build start take no explicit target, so the stored task base wins when present. Terminal worktrees never read `task_metadata.json`; their base is resolved only at creation.
+
+The task wizard's "project default" option records `DEFAULT_BRANCH` from the project's `.env` (normally `.auto-claude/.env`) in `task_metadata.json` when it is set. Otherwise it records the detected default: the `.aperant.json` `baseBranch` if that branch exists, then the first existing branch among `main`, `master`, `develop`, `dev`, and `trunk`, then the branch pointed to by `origin/HEAD` if available, then the first branch found. If no branch resolves, the wizard stores no base and the task follows the project default.
+
+The wizard does not read the Settings main branch directly. The two defaults usually agree because picking a branch in project Settings writes both `settings.mainBranch` and `DEFAULT_BRANCH`.
+
+Headless `cli.js` runs use their own order, documented under [Checking readiness before a run](CLI-USAGE.md#checking-readiness-before-a-run).
+
+For example, if `.aperant.json` does not declare a `baseBranch`:
+
+1. Set the project default to `release/1` in project Settings. Create task A with "project default" selected. The wizard writes `"baseBranch": "release/1"` to task A's `task_metadata.json`.
+2. Change the default to `release/2` in project Settings. This updates both the Settings main branch and `DEFAULT_BRANCH`.
+3. Task A's status, diff, merge, and merge preview still use `release/1` because the stored base comes before the project default. A PR from task A also targets `release/1` unless you enter another target branch in the PR dialog.
+4. A new task created with "project default" records `release/2`. A new terminal worktree created with "project default" starts from `release/2`. A task with no stored `baseBranch`, such as an older or imported task, follows the project default and uses `release/2`.
+
+> **Note:** If you change the project default to `release/2` only in `.aperant.json` and `.env` still has `DEFAULT_BRANCH=release/1`, new terminal worktrees use `release/2` with "project default" selected, but the task wizard still shows and records `release/1` for that option. Update or clear `DEFAULT_BRANCH` too, or check the branch name shown in the wizard's "project default" option.
 
 ### Troubleshooting
 
@@ -67,7 +101,7 @@ The last column says whether the Settings UI also writes the key. Every key belo
 | Key | Purpose or example | Settings UI writes it |
 |-----|--------------------|-----------------------|
 | `AUTO_BUILD_MODEL` | Model override, for example `claude-opus-4-6` | Yes |
-| `DEFAULT_BRANCH` | Default base branch for worktree creation, for example `main`. If unset, the app detects main or master, or falls back to the current branch. | Yes |
+| `DEFAULT_BRANCH` | Fallback base branch for terminal worktrees, for example `main`, when the Settings main branch is unset. If this is unset too, terminal worktree creation looks for `main`, then `master`, then falls back to the current branch. The task wizard's "project default" option records this value as the new task's base when set. Status, diff, merge, and PR do not read it. Picking a branch in project Settings writes this key too. See [Which base branch wins](#which-base-branch-wins). | Yes |
 | `ENABLE_FANCY_UI` | `true` or `false`. Only `false` turns the fancy UI off. | Yes |
 
 ### Linear
