@@ -20,6 +20,7 @@ import type {
 } from '../shared/types/schedule';
 import { advancePast, computeNextRun } from '../shared/utils/schedule-time';
 import { budgetTokens } from '../shared/utils/token-budget';
+import type { ScheduleTrigger } from './schedule-occurrence';
 
 /** Same default as the renderer queue (renderer/stores/task-store.ts). */
 const DEFAULT_MAX_PARALLEL_TASKS = 3;
@@ -42,8 +43,20 @@ export interface ScheduleServiceDeps {
   ): Promise<boolean>;
   getProject(projectId: string): Project | undefined;
   listTasks(projectId: string): Task[];
-  /** Create the spec in status 'queue'; returns the new task id. */
-  createTask(projectId: string, template: ScheduleTemplate, scheduleId: string, scheduledFor: number): Promise<string>;
+  /** Look up an automatic occurrence; taskId is the spec id. */
+  findOccurrenceTask(
+    projectId: string,
+    scheduleId: string,
+    scheduledFor: number
+  ): { taskId: string; state: 'usable' | 'partial' } | undefined;
+  /** Create a queued spec or reuse a committed automatic occurrence; returns its task id. */
+  createTask(
+    projectId: string,
+    template: ScheduleTemplate,
+    scheduleId: string,
+    scheduledFor: number,
+    trigger: ScheduleTrigger
+  ): Promise<string>;
   startTask(taskId: string): Promise<void>;
   isRunning(taskId: string): boolean;
   notifyChanged(projectId: string): void;
@@ -102,7 +115,7 @@ export function describeScheduleRecord(schedule: RecurringSchedule, entry: Sched
   const missed = `missed ${count} ${count === 1 ? 'run' : 'runs'}`;
   switch (entry.kind) {
     case 'started':
-      return `${prefix} created task ${entry.taskId}${manual}`;
+      return `${prefix} created task ${entry.taskId}${entry.detail === 'recovered' ? ' (recovered)' : manual}`;
     case 'missed':
       return `${prefix} ${missed}, created one catch-up task`;
     case 'skipped_missed': {
@@ -175,9 +188,17 @@ export function createScheduleService(deps: ScheduleServiceDeps): ScheduleServic
     records: ScheduleRunRecord[],
     bookkeeping?: (current: Readonly<RecurringSchedule>) => RunBookkeeping
   ): Promise<boolean> {
+    return appendRunRecordsWith(id, () => records, bookkeeping);
+  }
+
+  function appendRunRecordsWith(
+    id: string,
+    buildRecords: (current: Readonly<RecurringSchedule>) => ScheduleRunRecord[],
+    bookkeeping?: (current: Readonly<RecurringSchedule>) => RunBookkeeping
+  ): Promise<boolean> {
     return deps.updateSchedule(id, (current) => ({
       ...bookkeeping?.(current),
-      history: [...current.history, ...records],
+      history: [...current.history, ...buildRecords(current)],
     }));
   }
 
@@ -202,6 +223,33 @@ export function createScheduleService(deps: ScheduleServiceDeps): ScheduleServic
     const { dueCount, nextRunAt } = advancePast(schedule.cadence, firstDue, now);
     if (dueCount === 0) return false;
 
+    // zeenha fork: adopt committed tasks before policy can skip or duplicate the dispatch.
+    let found: ReturnType<ScheduleServiceDeps['findOccurrenceTask']>;
+    try {
+      found = deps.findOccurrenceTask(project.id, schedule.id, firstDue);
+    } catch {
+      // Automatic creation checks the occurrence again under the spec-numbering lock.
+      found = undefined;
+    }
+
+    // Only advance the occurrence we processed, not a concurrent reschedule.
+    const advanceIfCurrent = (current: Readonly<RecurringSchedule>): RunBookkeeping =>
+      current.enabled && current.nextRunAt === firstDue && sameCadence(schedule.cadence, current.cadence)
+        ? { nextRunAt }
+        : {};
+
+    if (found?.state === 'usable') {
+      const { taskId } = found;
+      return appendRunRecordsWith(
+        schedule.id,
+        (current) =>
+          current.history.some((r) => r.kind === 'started' && r.taskId === taskId)
+            ? []
+            : [record('started', now, { taskId, detail: 'recovered' })],
+        (current) => ({ lastRunAt: now, lastTaskId: taskId, ...advanceIfCurrent(current) })
+      );
+    }
+
     const records: ScheduleRunRecord[] = [];
     let taskId: string | undefined;
     if (isUnfinished(project.id, schedule.lastTaskId)) {
@@ -216,7 +264,7 @@ export function createScheduleService(deps: ScheduleServiceDeps): ScheduleServic
       } else {
         if (missedWindow) records.push(record('missed', now, missedWindow));
         try {
-          taskId = await deps.createTask(project.id, schedule.template, schedule.id, firstDue);
+          taskId = await deps.createTask(project.id, schedule.template, schedule.id, firstDue, 'auto');
         } catch (error) {
           records.push(record('failed', now, { detail: errorMessage(error) }));
         }
@@ -226,10 +274,7 @@ export function createScheduleService(deps: ScheduleServiceDeps): ScheduleServic
 
     return appendRunRecords(schedule.id, records, (current) => ({
       ...(taskId !== undefined ? { lastRunAt: now, lastTaskId: taskId } : {}),
-      // Only advance the occurrence we processed, not a concurrent reschedule.
-      ...(current.enabled && current.nextRunAt === firstDue && sameCadence(schedule.cadence, current.cadence)
-        ? { nextRunAt }
-        : {}),
+      ...advanceIfCurrent(current),
     }));
   }
 
@@ -414,7 +459,7 @@ export function createScheduleService(deps: ScheduleServiceDeps): ScheduleServic
         result = { started: false, reason: 'unfinished', taskId: schedule.lastTaskId };
       } else {
         try {
-          const taskId = await deps.createTask(project.id, schedule.template, schedule.id, now);
+          const taskId = await deps.createTask(project.id, schedule.template, schedule.id, now, 'manual');
           entry = record('started', now, { taskId, detail: 'manual' });
           result = { started: true, taskId };
         } catch (error) {

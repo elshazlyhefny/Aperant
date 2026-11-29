@@ -1,16 +1,18 @@
 /**
  * zeenha fork: schedule IPC handlers and their real-store run interleavings.
  */
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { IPC_CHANNELS } from '../../shared/constants';
+import { AUTO_BUILD_PATHS, getSpecsDir, IPC_CHANNELS } from '../../shared/constants';
 import type { RecurringSchedule, ScheduleInput } from '../../shared/types/schedule';
 import { registerScheduleHandlers } from '../ipc-handlers/schedule-handlers';
 import { createTaskSpec } from '../ipc-handlers/task/create-task';
 import { applyTaskStatusUpdate } from '../ipc-handlers/task/execution-handlers';
+import { projectStore } from '../project-store';
 import { createScheduleFileStore, type ScheduleGuard, type ScheduleMutator } from '../schedule-file-store';
+import { createScheduleService } from '../schedule-service';
 
 // biome-ignore lint/suspicious/noExplicitAny: handler results are loosely typed in tests
 const handlers = new Map<string, (...args: unknown[]) => Promise<any>>();
@@ -61,12 +63,17 @@ vi.mock('../schedule-store', async (importOriginal) => {
   };
 });
 
+vi.mock('../schedule-service', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../schedule-service')>();
+  return { ...real, createScheduleService: vi.fn(real.createScheduleService) };
+});
+
 vi.mock('../desktop-queue-lock', () => ({ ensureQueueLock: () => ({ ok: true }) }));
 
 vi.mock('../project-store', () => ({
   projectStore: {
-    getProject: (id: string) => (id === 'p1' ? { id: 'p1', path: '/repo' } : undefined),
-    getTasks: () => [],
+    getProject: (id: string) => (id === 'p1' ? { id: 'p1', path: userDataDir ?? '/repo' } : undefined),
+    getTasks: vi.fn(() => []),
     invalidateTasksCache: vi.fn(),
   },
 }));
@@ -445,7 +452,11 @@ describe('schedule handler interleavings with a real file', () => {
       await run;
     }
     expect(await run).toEqual({ success: true, data: { started: true, taskId } });
-    expect(createTaskSpec).toHaveBeenCalledTimes(1);
+    expect(createTaskSpec).toHaveBeenCalledExactlyOnceWith(
+      'p1', 'Update deps', 'Update all',
+      { sourceType: 'schedule', scheduleId: id, scheduledFor: expect.any(Number), tokenBudget: 1000 },
+      { scheduleOccurrence: { trigger: 'manual', scheduleId: id, scheduledFor: expect.any(Number) } }
+    );
     expect(applyTaskStatusUpdate).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.any(Function), taskId, 'queue');
     return committed;
   }
@@ -525,5 +536,86 @@ describe('schedule handler interleavings with a real file', () => {
 
     expect(disk.listSchedules()).toEqual([]);
     expect(send).toHaveBeenCalledExactlyOnceWith(IPC_CHANNELS.SCHEDULE_CHANGED, { projectId });
+  });
+});
+
+describe('desktop schedule dispatch dependencies', () => {
+  const scheduledFor = 123;
+  const scheduleId = 'schedule-1';
+  const taskId = '001-update-deps';
+  const template = input().template;
+  const getDeps = () => {
+    registerHandlers();
+    return vi.mocked(createScheduleService).mock.lastCall![0];
+  };
+  function mockCreated(outcome: 'created' | 'reused' | 'repaired') {
+    vi.mocked(createTaskSpec).mockResolvedValueOnce({
+      success: true,
+      outcome,
+      data: {
+        id: taskId, specId: taskId, projectId: 'p1', title: template.title, description: template.description,
+        status: outcome === 'reused' ? 'in_progress' : 'queue',
+        subtasks: [], logs: [], createdAt: new Date(), updatedAt: new Date(),
+      },
+    });
+  }
+
+  beforeEach(() => {
+    handlers.clear();
+    vi.clearAllMocks();
+    vi.mocked(applyTaskStatusUpdate).mockReset();
+    userDataDir = mkdtempSync(join(tmpdir(), 'schedule-dispatch-'));
+  });
+
+  afterEach(() => {
+    if (userDataDir) rmSync(userDataDir, { recursive: true, force: true });
+    userDataDir = undefined;
+  });
+
+  it('passes the auto trigger through and never re-queues a reused task', async () => {
+    mockCreated('reused');
+    await expect(getDeps().createTask('p1', template, scheduleId, scheduledFor, 'auto')).resolves.toBe(taskId);
+    expect(createTaskSpec).toHaveBeenCalledExactlyOnceWith('p1', template.title, template.description,
+      { sourceType: 'schedule', scheduleId, scheduledFor, tokenBudget: template.tokenBudget },
+      { scheduleOccurrence: { trigger: 'auto', scheduleId, scheduledFor } });
+    expect(projectStore.invalidateTasksCache).toHaveBeenCalledExactlyOnceWith('p1');
+    expect(applyTaskStatusUpdate).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('records a started dispatch when queue notification fails (throws: %s)', async (throws) => {
+    const store = createScheduleFileStore(join(userDataDir!, 'schedules.json'));
+    const service = registerHandlers();
+    const { data: schedule } = await call(IPC_CHANNELS.SCHEDULE_CREATE, 'p1', input());
+    await store.updateSchedule(schedule.id, () => ({ nextRunAt: Date.now() }));
+    mockCreated(throws ? 'repaired' : 'created');
+    if (throws) {
+      vi.mocked(applyTaskStatusUpdate).mockRejectedValueOnce(new Error('queue notification failed'));
+    } else {
+      vi.mocked(applyTaskStatusUpdate).mockResolvedValueOnce({ success: false, error: 'queue notification failed' });
+    }
+
+    await service.tick();
+
+    expect(applyTaskStatusUpdate).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.any(Function), taskId, 'queue');
+    expect(store.getSchedule(schedule.id)).toMatchObject({
+      lastTaskId: taskId,
+      history: [{ kind: 'started', taskId }],
+    });
+  });
+
+  it('finds a disk occurrence without reading cached tasks and invalidates on a hit', () => {
+    const deps = getDeps();
+    const specDir = join(userDataDir!, getSpecsDir(undefined), taskId);
+    mkdirSync(specDir, { recursive: true });
+    writeFileSync(join(specDir, 'task_metadata.json'), JSON.stringify({ scheduleId, scheduledFor, scheduleTrigger: 'auto' }));
+    writeFileSync(join(specDir, AUTO_BUILD_PATHS.REQUIREMENTS), '{}');
+    writeFileSync(join(specDir, AUTO_BUILD_PATHS.IMPLEMENTATION_PLAN), JSON.stringify({ status: 'queue' }));
+
+    expect(deps.findOccurrenceTask('unknown', scheduleId, scheduledFor)).toBeUndefined();
+    expect(deps.findOccurrenceTask('p1', scheduleId, scheduledFor + 1)).toBeUndefined();
+    expect(projectStore.invalidateTasksCache).not.toHaveBeenCalled();
+    expect(deps.findOccurrenceTask('p1', scheduleId, scheduledFor)).toEqual({ taskId, state: 'usable' });
+    expect(projectStore.invalidateTasksCache).toHaveBeenCalledExactlyOnceWith('p1');
+    expect(projectStore.getTasks).not.toHaveBeenCalled();
   });
 });
