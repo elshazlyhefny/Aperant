@@ -17,6 +17,11 @@ const MAX_LOG_ENTRIES = 500;
 
 const generationTimeoutIds = new Map<string, ReturnType<typeof setTimeout>>();
 
+// zeenha fork: activation distinguishes A -> B -> A switches; the load ID
+// orders overlapping requests within the same activation.
+let activeActivation = 0;
+let latestLoadId = 0;
+
 function clearGenerationTimeout(projectId: string): void {
   const timeoutId = generationTimeoutIds.get(projectId);
   if (timeoutId) {
@@ -90,7 +95,7 @@ const initialTypeStates: Record<IdeationType, IdeationTypeState> = {
   seo_improvements: 'pending'
 };
 
-export const useIdeationStore = create<IdeationState>((set) => ({
+export const useIdeationStore = create<IdeationState>((set, get) => ({
   // Initial state
   currentProjectId: null,
   session: null,
@@ -102,7 +107,9 @@ export const useIdeationStore = create<IdeationState>((set) => ({
   isGenerating: false,
 
   // Actions
-  setCurrentProjectId: (projectId) =>
+  setCurrentProjectId: (projectId) => {
+    // zeenha fork: a same-project load does not start a new activation.
+    if (get().currentProjectId !== projectId) ++activeActivation;
     set((state) => {
       // If switching to a different project, clear the state
       if (state.currentProjectId !== projectId) {
@@ -117,7 +124,8 @@ export const useIdeationStore = create<IdeationState>((set) => ({
         };
       }
       return { currentProjectId: projectId };
-    }),
+    });
+  },
 
   setSession: (session) => set({ session }),
 
@@ -372,22 +380,48 @@ export const useIdeationStore = create<IdeationState>((set) => ({
     })
 }));
 
+// zeenha fork: a continuation may only write to the project activation that started it.
+export function captureIdeationOwner(projectId: string): () => boolean {
+  const activation = activeActivation;
+  const wasCurrent = useIdeationStore.getState().currentProjectId === projectId;
+  return () =>
+    wasCurrent &&
+    activation === activeActivation &&
+    useIdeationStore.getState().currentProjectId === projectId;
+}
+
+// zeenha fork: Zustand subscribers run synchronously, so a write can switch
+// projects before the next step in the same continuation.
+function commitIfOwner(
+  isOwner: () => boolean,
+  ...writes: Array<(store: IdeationState) => void>
+): void {
+  for (const write of writes) {
+    if (!isOwner()) return;
+    write(useIdeationStore.getState());
+  }
+}
+
 export async function loadIdeation(projectId: string): Promise<void> {
-  const store = useIdeationStore.getState();
-
   // Set the current project ID (this clears state if switching projects)
-  store.setCurrentProjectId(projectId);
+  useIdeationStore.getState().setCurrentProjectId(projectId);
 
-  if (store.isGenerating) {
+  // zeenha fork: snapshot the new activation and advance the load order after switching.
+  const activation = activeActivation;
+  const requestId = ++latestLoadId;
+  if (useIdeationStore.getState().isGenerating) {
     return;
   }
 
   const result = await window.electronAPI.getIdeation(projectId);
 
-  // Check again after async operation to handle race condition
   const currentState = useIdeationStore.getState();
-  if (currentState.isGenerating || currentState.currentProjectId !== projectId) {
-    // Project changed during async operation, ignore result
+  if (
+    requestId !== latestLoadId ||
+    activation !== activeActivation ||
+    currentState.currentProjectId !== projectId ||
+    currentState.isGenerating
+  ) {
     return;
   }
 
@@ -401,6 +435,7 @@ export async function loadIdeation(projectId: string): Promise<void> {
 export function generateIdeation(projectId: string): void {
   const store = useIdeationStore.getState();
   const config = store.config;
+  const activation = activeActivation;
 
   if (window.DEBUG) {
     debugLog('[Ideation] Starting generation:', {
@@ -425,13 +460,20 @@ export function generateIdeation(projectId: string): void {
     message: `Generating ${config.enabledTypes.length} ideation types in parallel...`
   });
 
+  // zeenha fork: a timer owns only its map entry and its initiating project activation.
   const timeoutId = setTimeout(() => {
+    if (generationTimeoutIds.get(projectId) !== timeoutId) return;
+    generationTimeoutIds.delete(projectId);
+
     const currentState = useIdeationStore.getState();
-    if (currentState.generationStatus.phase === 'generating') {
+    if (
+      activation === activeActivation &&
+      currentState.currentProjectId === projectId &&
+      currentState.generationStatus.phase === 'generating'
+    ) {
       if (window.DEBUG) {
-        console.warn('[Ideation] Generation timed out after', GENERATION_TIMEOUT_MS, 'ms');
+        debugLog('[Ideation] Generation timed out after', GENERATION_TIMEOUT_MS, 'ms');
       }
-      clearGenerationTimeout(projectId);
       currentState.setIsGenerating(false);
       currentState.resetGeneratingTypes('failed');
       currentState.setGenerationStatus({
@@ -450,6 +492,8 @@ export function generateIdeation(projectId: string): void {
 
 export async function stopIdeation(projectId: string): Promise<boolean> {
   const store = useIdeationStore.getState();
+  // zeenha fork: only this activation should see the stop result.
+  const isOwner = captureIdeationOwner(projectId);
 
   // Debug logging
   if (window.DEBUG) {
@@ -471,72 +515,88 @@ export async function stopIdeation(projectId: string): Promise<boolean> {
     debugLog('[Ideation] Stop result:', { projectId, success: result.success });
   }
 
-  if (!result.success) {
-    // Backend couldn't find/stop the process (likely already finished/crashed)
-    store.addLog('Process already stopped');
-  } else {
-    store.addLog('Ideation generation stopped');
+  if (isOwner()) {
+    useIdeationStore.getState().addLog(
+      result.success ? 'Ideation generation stopped' : 'Process already stopped'
+    );
   }
 
   return result.success;
 }
 
 export async function refreshIdeation(projectId: string): Promise<void> {
-  const store = useIdeationStore.getState();
-  const config = store.config;
+  const config = useIdeationStore.getState().config;
+  const isOwner = captureIdeationOwner(projectId);
 
   await window.electronAPI.stopIdeation(projectId);
 
-  store.clearLogs();
-  store.clearSession();
-  store.setIsGenerating(true);
-  store.initializeTypeStates(config.enabledTypes);
-  store.addLog('Refreshing ideation in parallel...');
-  store.setGenerationStatus({
-    phase: 'generating',
-    progress: 0,
-    message: `Refreshing ${config.enabledTypes.length} ideation types in parallel...`
-  });
+  // zeenha fork: guard the visible reset without dropping the original refresh.
+  commitIfOwner(
+    isOwner,
+    (store) => store.clearLogs(),
+    (store) => store.clearSession(),
+    (store) => store.setIsGenerating(true),
+    (store) => store.initializeTypeStates(config.enabledTypes),
+    (store) => store.addLog('Refreshing ideation in parallel...'),
+    (store) => store.setGenerationStatus({
+      phase: 'generating',
+      progress: 0,
+      message: `Refreshing ${config.enabledTypes.length} ideation types in parallel...`
+    })
+  );
   window.electronAPI.refreshIdeation(projectId, config);
 }
 
+// zeenha fork: keep project-scoped IPC results even when the visible activation changes.
 export async function dismissAllIdeasForProject(projectId: string): Promise<boolean> {
-  const store = useIdeationStore.getState();
+  const isOwner = captureIdeationOwner(projectId);
   const result = await window.electronAPI.dismissAllIdeas(projectId);
   if (result.success) {
-    store.dismissAllIdeas();
-    store.addLog('All ideas dismissed');
+    commitIfOwner(
+      isOwner,
+      (store) => store.dismissAllIdeas(),
+      (store) => store.addLog('All ideas dismissed')
+    );
   }
   return result.success;
 }
 
 export async function archiveIdeaForProject(projectId: string, ideaId: string): Promise<boolean> {
-  const store = useIdeationStore.getState();
+  const isOwner = captureIdeationOwner(projectId);
   const result = await window.electronAPI.archiveIdea(projectId, ideaId);
   if (result.success) {
-    store.archiveIdea(ideaId);
-    store.addLog('Idea archived');
+    commitIfOwner(
+      isOwner,
+      (store) => store.archiveIdea(ideaId),
+      (store) => store.addLog('Idea archived')
+    );
   }
   return result.success;
 }
 
 export async function deleteIdeaForProject(projectId: string, ideaId: string): Promise<boolean> {
-  const store = useIdeationStore.getState();
+  const isOwner = captureIdeationOwner(projectId);
   const result = await window.electronAPI.deleteIdea(projectId, ideaId);
   if (result.success) {
-    store.deleteIdea(ideaId);
-    store.addLog('Idea deleted');
+    commitIfOwner(
+      isOwner,
+      (store) => store.deleteIdea(ideaId),
+      (store) => store.addLog('Idea deleted')
+    );
   }
   return result.success;
 }
 
 export async function deleteMultipleIdeasForProject(projectId: string, ideaIds: string[]): Promise<boolean> {
-  const store = useIdeationStore.getState();
+  const isOwner = captureIdeationOwner(projectId);
   const result = await window.electronAPI.deleteMultipleIdeas(projectId, ideaIds);
   if (result.success) {
-    store.deleteMultipleIdeas(ideaIds);
-    store.clearSelection();
-    store.addLog(`${ideaIds.length} ideas deleted`);
+    commitIfOwner(
+      isOwner,
+      (store) => store.deleteMultipleIdeas(ideaIds),
+      (store) => store.clearSelection(),
+      (store) => store.addLog(`${ideaIds.length} ideas deleted`)
+    );
   }
   return result.success;
 }

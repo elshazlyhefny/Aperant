@@ -67,6 +67,69 @@ describe('progress reporter', () => {
     r.summary({ kind: 'success', exitCode: 0 }, { tokenBudget });
     expect(out.map((line) => JSON.parse(line))).toEqual([{ type: 'result', kind: 'success', exitCode: 0, tokenBudget }]);
   });
+  // zeenha fork: the CLI emits only the public evidence fields, with redaction.
+  it('projects verification in the json result with short SHAs and redacted strings', () => {
+    const secret = 'test-sensitive-value';
+    const { r, out } = setup({ json: true, redact: [secret] });
+    const taskHead = 'a'.repeat(40);
+    const testedTree = 'b'.repeat(40);
+    const baseCommit = 'c'.repeat(64);
+    const startedAt = '2026-06-10T09:00:00.000Z';
+    const finishedAt = '2026-06-10T09:00:01.000Z';
+    const configFingerprint = 'd'.repeat(64);
+    r.summary({ kind: 'success', exitCode: 0 }, {
+      verification: {
+        state: 'fallback', reason: 'fetch_failed', runState: 'passed', taskHead, testedTree, baseCommit,
+        baseRef: `refs/heads/${secret}`, fetchSucceeded: false, baseMode: 'local_merged',
+        fallbackReason: 'fetch_failed', dirtyAtRun: false, configFingerprint, startedAt, finishedAt,
+      },
+    });
+    expect(JSON.parse(out[0])).toEqual({
+      type: 'result', kind: 'success', exitCode: 0,
+      verification: {
+        state: 'fallback', reason: 'fetch_failed', taskHead, taskHeadShort: 'a'.repeat(12),
+        testedTree, testedTreeShort: 'b'.repeat(12), baseCommit, baseCommitShort: 'c'.repeat(12),
+        baseRef: 'refs/heads/[REDACTED]', fetchSucceeded: false, baseMode: 'local_merged',
+        fallbackReason: 'fetch_failed', dirtyAtRun: false, configFingerprint, startedAt, finishedAt,
+      },
+    });
+    expect(out[0]).not.toContain(secret);
+  });
+  it('does not leak a secret that crosses the SHA preview boundary', () => {
+    const { r, out } = setup({ json: true, redact: ['abcdef'] });
+    const taskHead = `${'0'.repeat(10)}abcdef${'0'.repeat(24)}`;
+    r.summary({ kind: 'success', exitCode: 0 }, {
+      verification: { state: 'verified_fresh', reason: null, taskHead },
+    });
+    expect(JSON.parse(out[0]).verification).toEqual({
+      state: 'verified_fresh', reason: null, taskHead: `${'0'.repeat(10)}[REDACTED]${'0'.repeat(24)}`,
+      taskHeadShort: '[REDACTED]',
+    });
+  });
+  it('preserves null verification facts without adding short SHAs for them', () => {
+    const { r, out } = setup({ json: true });
+    const verification = {
+      state: 'fallback', reason: 'temp_worktree_failed', testedTree: null,
+      baseRef: null, baseCommit: null, dirtyAtRun: null,
+    } as const;
+    r.summary({ kind: 'success', exitCode: 0 }, { verification });
+    expect(JSON.parse(out[0]).verification).toEqual(verification);
+  });
+  it('adds text verification tokens and omits a null reason', () => {
+    const { r, out } = setup();
+    const outcome = { kind: 'success', exitCode: 0 } as const;
+    r.summary(outcome, { verification: { state: 'unavailable', reason: 'missing' } });
+    r.summary(outcome, { verification: { state: 'verified_fresh', reason: null } });
+    expect(out).toEqual([
+      'RESULT success exit=0 verification=unavailable verification_reason=missing\n',
+      'RESULT success exit=0 verification=verified_fresh\n',
+    ]);
+  });
+  it('omits the json verification key when no view was supplied', () => {
+    const { r, out } = setup({ json: true });
+    r.summary({ kind: 'error', exitCode: 1 });
+    expect(JSON.parse(out[0])).not.toHaveProperty('verification');
+  });
   it('formats delivery receipts independently of the result', () => {
     const receipt: DeliveryReceipt = { id: 'r', createdAt: '2026-06-10T09:00:00.000Z',
       operation: 'issue_transition', event: 'review_ready', provider: 'jira', status: 'unknown', reason: 'unconfirmed' };
