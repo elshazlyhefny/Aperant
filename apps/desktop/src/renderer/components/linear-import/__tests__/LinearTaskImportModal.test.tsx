@@ -22,6 +22,14 @@ vi.mock('react-i18next', () => ({
 import { LinearTaskImportModalRefactored } from '../LinearTaskImportModalRefactored';
 import { IssueCard } from '../components/IssueCard';
 
+// zeenha fork: the first modal render (Radix Dialog + Select, then the chained
+// teams -> issues loads) takes over 1s even run alone, which is the default
+// findBy/waitFor window, and a loaded full-suite run pushed it past both that
+// window and the 5s test timeout. Widen the async wait and the test timeout;
+// the assertions are unchanged.
+vi.setConfig({ testTimeout: 20000 });
+const ASYNC = { timeout: 10000 };
+
 function makeIssue(id: string, overrides: Partial<LinearIssue> = {}): LinearIssue {
   return {
     id,
@@ -130,7 +138,7 @@ describe('LinearTaskImportModalRefactored', () => {
 
   it('renders translation keys and imports the selected issue', async () => {
     renderModal();
-    expect(await screen.findByText('Title 1')).toBeTruthy();
+    expect(await screen.findByText('Title 1', {}, ASYNC)).toBeTruthy();
     expect(screen.getByText('import.title')).toBeTruthy();
     expect(screen.getByPlaceholderText('import.searchPlaceholder')).toBeTruthy();
     expect(screen.getByText('import.selectAll')).toBeTruthy();
@@ -145,20 +153,20 @@ describe('LinearTaskImportModalRefactored', () => {
     expect((updated as HTMLButtonElement).disabled).toBe(false);
 
     fireEvent.click(updated);
-    await waitFor(() => expect(api.importLinearIssues).toHaveBeenCalledWith('p1', ['1']));
+    await waitFor(() => expect(api.importLinearIssues).toHaveBeenCalledWith('p1', ['1']), ASYNC);
   });
 
   it('shows a translated error code, not raw server text, for failed team load', async () => {
     api.getLinearTeams.mockResolvedValue({ success: false, error: 'raw English server text' });
     renderModal();
-    expect(await screen.findByText('import.errors.loadTeams')).toBeTruthy();
+    expect(await screen.findByText('import.errors.loadTeams', {}, ASYNC)).toBeTruthy();
     expect(screen.queryByText('raw English server text')).toBeNull();
   });
 
   it('shows the unknown error code when loading issues rejects', async () => {
     api.getLinearIssues.mockRejectedValue(new Error('raw English failure'));
     renderModal();
-    expect(await screen.findByText('import.errors.unknown')).toBeTruthy();
+    expect(await screen.findByText('import.errors.unknown', {}, ASYNC)).toBeTruthy();
     expect(screen.queryByText('raw English failure')).toBeNull();
   });
 });

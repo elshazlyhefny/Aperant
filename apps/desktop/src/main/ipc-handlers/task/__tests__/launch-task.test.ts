@@ -23,6 +23,17 @@ vi.mock('../../../worktree-paths', () => ({ findTaskWorktree: worktree.find }));
 const settings = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
 vi.mock('../../../settings-utils', () => ({ readSettingsFile: () => settings.value }));
 
+// zeenha fork: with no project mainBranch, resolveBaseBranch falls through to
+// detectTrunkBranch, whose first getToolPath('git') ran the real
+// cli-tool-manager git discovery (probing candidate paths with
+// `git --version`). That alone took over 5s and timed the test out, even
+// run on its own. Resolve git from PATH; the trunk probe still runs real git.
+vi.mock('../../../cli-tool-manager', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../cli-tool-manager')>()),
+  getToolPath: (tool: string) => tool,
+  getToolPathAsync: async (tool: string) => tool,
+}));
+
 import {
   buildExecutionOptions,
   launchTask,

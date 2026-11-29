@@ -24,6 +24,16 @@ vi.mock('electron', () => ({
   app: { getPath: () => os.tmpdir(), isPackaged: false, on: vi.fn() },
 }));
 
+// zeenha fork: past the guard, the merge handler's first getToolPath('git')
+// ran the real cli-tool-manager git discovery (probing candidate paths with
+// `git --version`), about 2s on its own and over the 5s timeout in a loaded
+// full-suite run. Resolve git from PATH; the handler still runs real git.
+vi.mock('../../../cli-tool-manager', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../cli-tool-manager')>()),
+  getToolPath: (tool: string) => tool,
+  getToolPathAsync: async (tool: string) => tool,
+}));
+
 const ref = vi.hoisted(() => ({ settings: {} as Record<string, unknown>, path: '' }));
 vi.mock('../shared', () => ({
   findTaskAndProject: () => ({

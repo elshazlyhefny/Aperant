@@ -53,6 +53,17 @@ Object.defineProperty(global, 'localStorage', {
   value: localStorageMock
 });
 
+// zeenha fork: Testing Library's findBy*/waitFor give up after 1s by default.
+// On a loaded machine (the verify gate runs while other task worktrees build)
+// a first jsdom render with Radix dialogs and chained mocked IPC loads took
+// longer than that, so async queries failed at random. Give them 5s, inside
+// the 30s test timeout in vitest.config.ts. Only DOM test files load
+// Testing Library, so node-environment tests do not pay for the import.
+if (typeof document !== 'undefined') {
+  const { configure } = await import('@testing-library/dom');
+  configure({ asyncUtilTimeout: 5000 });
+}
+
 // Mock scrollIntoView for Radix Select in jsdom
 if (typeof HTMLElement !== 'undefined' && !HTMLElement.prototype.scrollIntoView) {
   Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
