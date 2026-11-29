@@ -46,7 +46,8 @@ import {
   createEvidenceRecordingGate,
   filterVerifyCommands,
 } from '../orchestration/verification-evidence';
-import { readVerifyTaskHead, runVerifyGate, type VerifyGateResult } from '../orchestration/verify-gate';
+import { readTaskHead } from '../orchestration/verification-facts';
+import { runVerifyGate, type VerifyGateResult } from '../orchestration/verify-gate';
 import { readProjectRepoConfig } from '../worktree/project-repo-config';
 import { SpecOrchestrator } from '../orchestration/spec-orchestrator';
 import type { SpecPhase } from '../orchestration/spec-orchestrator';
@@ -408,7 +409,6 @@ async function assemblePrompt(
 /**
  * zeenha fork: the QA verify gate for this task. Commands come from the main
  * checkout's `.aperant.json`, read when the gate runs; none means "skipped".
- * Record the verdict and tested tree for Create PR in both spec directories.
  */
 function createVerifyGate(
   session: SerializableSessionConfig,
@@ -416,28 +416,28 @@ function createVerifyGate(
 ): (signal?: AbortSignal) => Promise<VerifyGateResult> {
   return (signal) => {
     const projectPath = session.mainProjectDir ?? session.projectDir;
-    const repoConfig = readProjectRepoConfig(projectPath);
-    const base = (session.baseBranch ?? repoConfig.baseBranch ?? 'main').trim().replace(/^origin\//, '');
-    if (repoConfig.verifyCommands) {
-      postLog(`Running the QA verify gate: ${repoConfig.verifyCommands.join(' ; ')}`);
+    const { baseBranch: configuredBase, verifyCommands: commands } = readProjectRepoConfig(projectPath);
+    const baseBranch = session.baseBranch ?? configuredBase ?? 'main';
+    if (commands) {
+      postLog(`Running the QA verify gate: ${commands.join(' ; ')}`);
     }
-    return createEvidenceRecordingGate(
-      (gateSignal) => runVerifyGate({
-        worktreePath: session.projectDir,
-        projectPath,
-        baseBranch: base,
-        commands: repoConfig.verifyCommands,
-        signal: gateSignal,
-        env: buildChildEnv(process.env, { passthrough: securityProfile.envPassthrough }),
-      }),
-      {
-        specDirs: [session.specDir, session.sourceSpecDir],
-        configFingerprint: computeVerificationConfigFingerprint({ commands: repoConfig.verifyCommands, baseBranch: base }),
-        commandCount: filterVerifyCommands(repoConfig.verifyCommands).length,
-        readTaskHead: () => readVerifyTaskHead(session.projectDir),
-        log: postLog,
-      },
-    )(signal);
+    const inner = (gateSignal?: AbortSignal) => runVerifyGate({
+      worktreePath: session.projectDir,
+      projectPath,
+      baseBranch,
+      commands,
+      signal: gateSignal,
+      env: buildChildEnv(process.env, { passthrough: securityProfile.envPassthrough }),
+    });
+    return createEvidenceRecordingGate(inner, {
+      // zeenha fork: desktop QA-only has no sourceSpecDir, so it writes only
+      // the worktree copy. Readers look in both spec dirs.
+      specDirs: [session.specDir, session.sourceSpecDir],
+      configFingerprint: computeVerificationConfigFingerprint({ commands, baseBranch }),
+      commandCount: filterVerifyCommands(commands).length,
+      readTaskHead: () => readTaskHead(session.projectDir),
+      log: postLog,
+    })(signal);
   };
 }
 

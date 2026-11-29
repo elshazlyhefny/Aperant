@@ -17,6 +17,7 @@ import { registerWorktreeHandlers } from './worktree-handlers';
 import { registerWorktreeToolHandlers } from './tool-handlers';
 import { registerTaskLogsHandlers } from './logs-handlers';
 import { registerTaskDeliveryReceiptsHandlers } from './delivery-receipts-handlers';
+import { registerTaskVerificationEvidenceHandlers } from './verification-evidence-handlers';
 import { registerProjectRunMetricsHandlers } from './project-run-metrics-handlers';
 import { registerTaskArchiveHandlers } from './archive-handlers';
 import { registerMergedCleanupHandlers } from './merged-cleanup-handlers';
@@ -46,6 +47,9 @@ export function registerTaskHandlers(
 
   // zeenha fork: read-only delivery history, separate from task logs and status.
   registerTaskDeliveryReceiptsHandlers();
+
+  // zeenha fork: read QA verification evidence without updating the task or repository.
+  registerTaskVerificationEvidenceHandlers();
 
   // zeenha fork: project-wide delivery and token metrics
   registerProjectRunMetricsHandlers();

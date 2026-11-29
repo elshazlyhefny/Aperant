@@ -50,7 +50,9 @@ import { TaskUsage } from './TaskUsage';
 import { TaskDeliveryReceipts } from './TaskDeliveryReceipts';
 import { TokenBudgetBanner } from './TokenBudgetBanner';
 import { TaskReview } from './TaskReview';
+import { TaskVerificationEvidence } from './TaskVerificationEvidence';
 import { FailedTaskPanel } from './FailedTaskPanel';
+import { selectExecutionAction, type ExecutionAction } from './execution-action';
 import type { Task, WorktreeCreatePROptions } from '../../../shared/types';
 
 interface TaskDetailModalProps {
@@ -102,6 +104,15 @@ function TaskDetailModalContent({ open, task, onOpenChange, onSwitchToTerminals,
   const daemonStop = useDaemonStop(task);
   const { isDaemonRun } = daemonStop;
   const isStuck = state.isStuck && !isDaemonRun;
+  // zeenha fork: render and dispatch the same action so daemon ownership wins over stale local state.
+  const executionAction = selectExecutionAction({
+    status: task.status,
+    reviewReason: task.reviewReason,
+    isDaemonRun,
+    isRunning: state.isRunning,
+    isStuck,
+    isIncomplete: state.isIncomplete,
+  });
   const daemonStopError = daemonStop.error
     ? t(`tasks:daemonStop.errors.${DAEMON_STOP_ERROR_KEYS[daemonStop.error] ?? 'generic'}`)
     : undefined;
@@ -116,37 +127,18 @@ function TaskDetailModalContent({ open, task, onOpenChange, onSwitchToTerminals,
   const totalSubtasks = task.subtasks.length;
 
   // Event Handlers
-  const handleStartStop = async () => {
-    if (isDaemonRun) {
-      daemonStop.stop();
-    } else if (state.isRunning && !isStuck) {
-      stopTask(task.id);
-    } else {
-      // If task is incomplete, validate and reload plan before starting
-      if (state.isIncomplete) {
-        const isValid = await state.reloadPlanForIncompleteTask();
-        if (!isValid) {
-          toast({
-            title: 'Cannot Resume Task',
-            description: 'Failed to load implementation plan. Please try again or check the task files.',
-            variant: 'destructive',
-            duration: 5000,
-          });
-          return;
-        }
-      }
-      const result = await startTaskOrQueue(task.id);
-      if (!result.success) {
-        toast({
-          title: t('tasks:wizard.errors.startFailed'),
-          description: result.error,
-          variant: 'destructive',
-        });
-      } else if (result.action === 'held') {
-        toast({ title: t('tasks:overlap.heldToast', { title: task.title }) });
-      } else if (result.action === 'queued') {
-        toast({ title: t('tasks:queue.movedToQueue') });
-      }
+  const startLocally = async () => {
+    const result = await startTaskOrQueue(task.id);
+    if (!result.success) {
+      toast({
+        title: t('tasks:wizard.errors.startFailed'),
+        description: result.error,
+        variant: 'destructive',
+      });
+    } else if (result.action === 'held') {
+      toast({ title: t('tasks:overlap.heldToast', { title: task.title }) });
+    } else if (result.action === 'queued') {
+      toast({ title: t('tasks:queue.movedToQueue') });
     }
   };
 
@@ -158,6 +150,45 @@ function TaskDetailModalContent({ open, task, onOpenChange, onSwitchToTerminals,
       state.setHasCheckedRunning(false);
     }
     state.setIsRecovering(false);
+  };
+
+  const executeAction = async (action: ExecutionAction) => {
+    switch (action.kind) {
+      case 'daemon_stop':
+        daemonStop.stop();
+        return;
+      case 'recover':
+        await handleRecover();
+        return;
+      case 'resume':
+        // If task is incomplete, validate and reload plan before starting
+        if (state.isIncomplete) {
+          const isValid = await state.reloadPlanForIncompleteTask();
+          if (!isValid) {
+            toast({
+              title: 'Cannot Resume Task',
+              description: 'Failed to load implementation plan. Please try again or check the task files.',
+              variant: 'destructive',
+              duration: 5000,
+            });
+            return;
+          }
+        }
+        await startLocally();
+        return;
+      case 'local_start':
+        await startLocally();
+        return;
+      case 'local_stop':
+        stopTask(task.id);
+        return;
+      case 'none':
+        return;
+      default: {
+        const exhaustive: never = action;
+        return exhaustive;
+      }
+    }
   };
 
   const handleReject = async () => {
@@ -276,96 +307,91 @@ function TaskDetailModalContent({ open, task, onOpenChange, onSwitchToTerminals,
     }
   };
 
-  // Render primary action button based on state
   const renderPrimaryAction = () => {
-    if (isStuck) {
-      return (
-        <Button
-          variant="warning"
-          onClick={handleRecover}
-          disabled={state.isRecovering}
-        >
-          {state.isRecovering ? (
-            <>
-              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-              Recovering...
-            </>
-          ) : (
-            <>
-              <RotateCcw className="mr-2 h-4 w-4" />
-              Recover Task
-            </>
-          )}
-        </Button>
-      );
-    }
-
-    if (state.isIncomplete || task.reviewReason === 'account_required') {
-      return (
-        <Button variant="default" onClick={handleStartStop} disabled={state.isLoadingPlan}>
-          {state.isLoadingPlan ? (
-            <>
-              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-              Loading Plan...
-            </>
-          ) : (
-            <>
-              <Play className="mr-2 h-4 w-4" />
-              Resume Task
-            </>
-          )}
-        </Button>
-      );
-    }
-
-    if (isDaemonRun) {
-      return (
-        <div className="flex flex-col items-end gap-1">
+    switch (executionAction.kind) {
+      case 'daemon_stop':
+        return (
+          <div className="flex flex-col items-end gap-1">
+            <Button
+              variant="destructive"
+              onClick={() => executeAction(executionAction)}
+              disabled={daemonStop.isPending}
+              title={daemonStop.isPending ? t('tasks:daemonStop.pendingHint') : undefined}
+              data-testid="task-detail-daemon-stop"
+            >
+              {daemonStop.isPending ? (
+                <>
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  {t('tasks:daemonStop.stopping')}
+                </>
+              ) : (
+                <>
+                  <Square className="mr-2 h-4 w-4" />
+                  {t('tasks:daemonStop.stopOnDaemon')}
+                </>
+              )}
+            </Button>
+            {daemonStopError && (
+              <p role="alert" className="text-xs text-destructive">{daemonStopError}</p>
+            )}
+          </div>
+        );
+      case 'recover':
+        return (
           <Button
-            variant="destructive"
-            onClick={handleStartStop}
-            disabled={daemonStop.isPending}
-            title={daemonStop.isPending ? t('tasks:daemonStop.pendingHint') : undefined}
-            data-testid="task-detail-daemon-stop"
+            variant="warning"
+            onClick={() => executeAction(executionAction)}
+            disabled={state.isRecovering}
           >
-            {daemonStop.isPending ? (
+            {state.isRecovering ? (
               <>
                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                {t('tasks:daemonStop.stopping')}
+                Recovering...
               </>
             ) : (
               <>
-                <Square className="mr-2 h-4 w-4" />
-                {t('tasks:daemonStop.stopOnDaemon')}
+                <RotateCcw className="mr-2 h-4 w-4" />
+                Recover Task
               </>
             )}
           </Button>
-          {daemonStopError && (
-            <p role="alert" className="text-xs text-destructive">{daemonStopError}</p>
-          )}
-        </div>
-      );
-    }
-
-    if (task.status === 'backlog' || task.status === 'in_progress') {
-      return (
-        <Button
-          variant={state.isRunning ? 'destructive' : 'default'}
-          onClick={handleStartStop}
-        >
-          {state.isRunning ? (
-            <>
-              <Square className="mr-2 h-4 w-4" />
-              Stop Task
-            </>
-          ) : (
-            <>
-              <Play className="mr-2 h-4 w-4" />
-              Start Task
-            </>
-          )}
-        </Button>
-      );
+        );
+      case 'resume':
+        return (
+          <Button variant="default" onClick={() => executeAction(executionAction)} disabled={state.isLoadingPlan}>
+            {state.isLoadingPlan ? (
+              <>
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                Loading Plan...
+              </>
+            ) : (
+              <>
+                <Play className="mr-2 h-4 w-4" />
+                Resume Task
+              </>
+            )}
+          </Button>
+        );
+      case 'local_stop':
+        return (
+          <Button variant="destructive" onClick={() => executeAction(executionAction)}>
+            <Square className="mr-2 h-4 w-4" />
+            Stop Task
+          </Button>
+        );
+      case 'local_start':
+        return (
+          <Button variant="default" onClick={() => executeAction(executionAction)}>
+            <Play className="mr-2 h-4 w-4" />
+            Start Task
+          </Button>
+        );
+      case 'none':
+        break; // Completion UI is not an execution action.
+      default: {
+        const exhaustive: never = executionAction;
+        return exhaustive;
+      }
     }
 
     if (task.status === 'done' && task.metadata?.prUrl) {
@@ -544,7 +570,8 @@ function TaskDetailModalContent({ open, task, onOpenChange, onSwitchToTerminals,
                     isRecovering={state.isRecovering}
                     taskProgress={state.taskProgress}
                     onRecover={handleRecover}
-                    onResume={handleStartStop}
+                    onResume={() => executeAction(executionAction)}
+                    showResumeAction={executionAction.kind === 'resume'}
                   />
                 </div>
               )}
@@ -658,6 +685,8 @@ function TaskDetailModalContent({ open, task, onOpenChange, onSwitchToTerminals,
                             onShowPRDialog={state.setShowPRDialog}
                             onCreatePR={handleCreatePR}
                           />
+                          <Separator />
+                          <TaskVerificationEvidence task={task} open={open} />
                         </>
                       )}
                       <Separator />

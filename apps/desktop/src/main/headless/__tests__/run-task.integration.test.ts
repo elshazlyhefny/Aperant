@@ -367,6 +367,67 @@ describe('headless delivery receipt history', () => {
     expect(readFileSync(receiptFile(), 'utf8')).toBe(persisted);
   }, 30000);
 
+  // zeenha fork: a rejected Linear move is a delivery failure, not a build failure.
+  it('records a rejected Linear transition separately without changing a successful build', async () => {
+    const endpoint = 'https://api.linear.app/graphql';
+    const token = 'fixture-linear-private-key';
+    const issueId = 'fixture-issue-1';
+    const stateId = 'fixture-review-state';
+    const title = 'Fixture private Linear spec title';
+    const stateName = 'In Review';
+    writeFileSync(specFile('spec.md'), `# ${title}\n`);
+    writeFileSync(specFile('task_metadata.json'), JSON.stringify({ sourceType: 'linear', linearIssueId: issueId }));
+    writeFileSync(path.join(projectDir, '.auto-claude', '.env'), `LINEAR_API_KEY=${token}\n`);
+
+    const fetchMock = vi.mocked(fetch)
+      .mockResolvedValueOnce(Response.json({ data: { commentCreate: { success: true } } }))
+      .mockResolvedValueOnce(Response.json({ data: {
+        issue: { team: { states: { nodes: [{ id: stateId, name: stateName }] } } },
+      } }))
+      .mockResolvedValueOnce(Response.json({ data: { issueUpdate: { success: false } } }));
+    expect(await run('pass', {
+      json: true,
+      config: {
+        writeback: { linear: { enabled: true, transitionOnReview: true, transitionStateName: stateName } },
+        memory: { enabled: false },
+      },
+    })).toBe(0);
+    expect(fetchMock.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([
+      [endpoint, 'POST'], [endpoint, 'POST'], [endpoint, 'POST'],
+    ]);
+    expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
+      { query: expect.stringContaining('commentCreate'), variables: { input: { issueId, body: expect.stringContaining(title) } } },
+      { query: expect.stringMatching(/issue\(id: \$id\)\s*\{\s*team\s*\{\s*states/), variables: { id: issueId } },
+      { query: expect.stringContaining('issueUpdate'), variables: { id: issueId, input: { stateId } } },
+    ]);
+
+    const stdout = out.join('');
+    const records = readNdjson(stdout);
+    const receiptEvent = records.at(-2);
+    expect(records.at(-1)).toMatchObject({ type: 'result', kind: 'success', exitCode: 0, spec: SPEC });
+    expect(receiptEvent).toMatchObject({ type: 'delivery-receipts', spec: SPEC });
+    expect(receiptEvent.receipts).toHaveLength(2);
+    expect(receiptEvent.receipts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ operation: 'issue_comment', provider: 'linear', event: 'review_ready', status: 'delivered' }),
+      expect.objectContaining({ operation: 'issue_transition', provider: 'linear', event: 'review_ready', status: 'failed', reason: 'rejected' }),
+    ]));
+
+    const persisted = readFileSync(receiptFile(), 'utf8');
+    // CLI history reads the persisted receipts rather than the run’s in-memory snapshot.
+    const jsonHistory = await cliHistory(true);
+    expect(JSON.parse(jsonHistory)).toEqual(receiptEvent);
+    const textHistory = await cliHistory();
+    expect(textHistory).toContain('issue_comment review_ready delivered provider=linear');
+    expect(textHistory).toContain('issue_transition review_ready failed provider=linear reason=rejected');
+    for (const surface of [persisted, stdout, err.join(''), jsonHistory, textHistory]) {
+      for (const value of [token, issueId, stateId, title, endpoint]) {
+        expect(surface).not.toContain(value);
+      }
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(readFileSync(receiptFile(), 'utf8')).toBe(persisted);
+  }, 30000);
+
   it('does not record anything for a build with delivery opted out', async () => {
     expect(await run('pass', { json: true })).toBe(0);
     expect(out.join('')).not.toContain('delivery-receipts');

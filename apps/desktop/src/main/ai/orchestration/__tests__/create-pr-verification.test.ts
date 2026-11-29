@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { checkCreatePRVerification, classifyRefreshVerification } from '../create-pr-verification';
 import type { EvidenceReadResult, VerificationEvidenceRecord } from '../verification-evidence';
-import { describeVerifyGateResult, type VerifyGateResult } from '../verify-gate';
+import { describeVerifyGateResult, type VerifyGateFacts, type VerifyGateResult } from '../verify-gate';
 
 const startedAt = '2026-11-28T12:00:00.000Z';
 const finishedAt = '2026-11-28T12:00:01.000Z';
@@ -130,7 +130,15 @@ describe('checkCreatePRVerification', () => {
 });
 
 describe('classifyRefreshVerification', () => {
-  const passedGate = { status: 'passed', base: 'origin/main', baseMerged: true, notes: [] } as const satisfies VerifyGateResult;
+  // The gate's own facts do not affect classification; the persisted record does.
+  const gateFacts: VerifyGateFacts = {
+    taskHead: passed.taskHead, testedTree: passed.testedTree, baseRef: passed.baseRef, baseCommit: passed.baseCommit,
+    fetchSucceeded: true, fetchedCommit: passed.baseCommit, baseMode: passed.baseMode, fallbackReason: null,
+    dirtyAtRun: false, snapshot: true,
+  };
+  const passedGate = {
+    status: 'passed', base: 'origin/main', baseMerged: true, notes: [], facts: gateFacts,
+  } as const satisfies VerifyGateResult;
 
   it.each(['2026-11-28T11:59:59.999Z', startedAt])('reports fresh evidence started on or after %s', (notBefore) => {
     expect(classifyRefreshVerification(passedGate, evidence(), { notBefore })).toEqual({
@@ -162,9 +170,13 @@ describe('classifyRefreshVerification', () => {
       reason: 'command_failed',
       command: 'npm test',
       outputTail: 'raw command output',
+      failedCommandIndex: 0,
+      timedOut: false,
+      aborted: false,
       base: null,
       baseMerged: false,
       notes: [],
+      facts: gateFacts,
     } as const satisfies VerifyGateResult;
     const classified = classifyRefreshVerification(failedGate, evidence(), { notBefore: startedAt });
     expect(classified).toEqual({ state: 'failed', description: describeVerifyGateResult(failedGate) });

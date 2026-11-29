@@ -1,10 +1,11 @@
-/** zeenha fork: persist the checks' tested Git state without changing gate verdicts. */
+/** zeenha fork: persist observational QA evidence without changing gate verdicts. */
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, open, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import {
+  type TaskVerificationEvidenceView,
   VERIFICATION_BASE_MODES,
   VERIFICATION_EVIDENCE_SCHEMA_VERSION,
   VERIFICATION_FAILURE_KINDS,
@@ -22,9 +23,9 @@ export function isSafeEvidenceRef(ref: string): boolean {
   if (!prefix) return false;
   const name = ref.slice(prefix.length);
   return name.length >= 1 && name.length <= 200 &&
-    !/[\s\p{Cc}~^:?*[\\]/u.test(name) && !name.includes('..') && !name.includes('@{') &&
-    !name.endsWith('.') &&
-    !name.split('/').some((part) => !part || part.startsWith('-') || part.startsWith('.') || part.endsWith('.lock'));
+    !/[\s\p{Cc}~^:?*[\\]/u.test(name) && !name.includes('..') &&
+    !name.split('/').some((component) => component.startsWith('-')) &&
+    !name.endsWith('/') && !name.endsWith('.lock');
 }
 
 function isFreshBase(mode: VerificationBaseMode): boolean {
@@ -67,6 +68,7 @@ export const verificationEvidenceSchema = z.discriminatedUnion('state', [
   z.strictObject({ ...commonFields, state: z.literal('skipped'), finishedAt: timestamp }),
 ]).superRefine((record, ctx) => {
   if (record.state === 'started' || record.state === 'skipped') return;
+  // Unmerged is never fresh, so this also requires a fallback reason for it.
   if ((record.fallbackReason === null) !== (isFreshBase(record.baseMode) && record.snapshot)) {
     ctx.addIssue({ code: 'custom', path: ['fallbackReason'], message: 'Inconsistent fallback reason' });
   }
@@ -95,6 +97,9 @@ export function filterVerifyCommands(commands: readonly string[] | undefined): s
   return (commands ?? []).map((command) => command.trim()).filter(Boolean);
 }
 
+// zeenha fork: desktop base resolution ignores .aperant.json's baseBranch while
+// headless honours it. Overrides can differ too; a mismatch is config_changed,
+// not a claim that the old record is current.
 export function computeVerificationConfigFingerprint({ commands, baseBranch }: {
   commands?: readonly string[];
   baseBranch: string;
@@ -142,6 +147,7 @@ export async function writeVerificationEvidence(
         results.push({ specDir, success: false });
         continue;
       }
+      // Enforce the same field allowlist on write, including for untyped callers.
       const safeRecord = verificationEvidenceSchema.parse(record);
       const tempPath = path.join(specDir, `.verification_evidence.${randomUUID()}.tmp`);
       const handle = await open(tempPath, 'wx', 0o600);
@@ -170,18 +176,17 @@ export async function readVerificationEvidence(specDir: string): Promise<Evidenc
     const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
     try {
       const opened = await handle.stat();
-      if (!opened.isFile() || opened.size > MAX_FILE_BYTES ||
-          (!constants.O_NOFOLLOW && (opened.dev !== entry.dev || opened.ino !== entry.ino))) {
+      if (!opened.isFile() || (!constants.O_NOFOLLOW && (opened.dev !== entry.dev || opened.ino !== entry.ino))) {
         return { kind: 'corrupt' };
       }
-      const buffer = Buffer.alloc(MAX_FILE_BYTES);
+      const buffer = Buffer.alloc(MAX_FILE_BYTES + 1);
       let length = 0;
       while (length < buffer.length) {
         const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length);
         if (!bytesRead) break;
         length += bytesRead;
       }
-      if (length === MAX_FILE_BYTES && (await handle.stat()).size > MAX_FILE_BYTES) return { kind: 'corrupt' };
+      if (length > MAX_FILE_BYTES) return { kind: 'corrupt' };
       const data: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, length)));
       if (data && typeof data === 'object' && 'schemaVersion' in data &&
           typeof data.schemaVersion === 'number' && data.schemaVersion !== VERIFICATION_EVIDENCE_SCHEMA_VERSION) {
@@ -209,19 +214,6 @@ export function selectEvidenceCopy(worktreeRead: EvidenceReadResult, mainRead: E
 type StartedRecord = Extract<VerificationEvidenceRecord, { state: 'started' }>;
 type FinishedRecord = Exclude<VerificationEvidenceRecord, StartedRecord>;
 type EvidenceMeta = Omit<StartedRecord, 'state' | 'schemaVersion'>;
-type TestedFacts = Pick<Extract<FinishedRecord, { state: 'passed' }>, 'taskHead' | keyof typeof testedFields>;
-
-// The snapshot facts are optional until the gate supplies them. Never infer a
-// tested tree from a legacy verdict; without facts, leave the started marker.
-type RecordableGateResult = Extract<VerifyGateResult, { status: 'skipped' }> | (
-  Exclude<VerifyGateResult, { status: 'skipped' }> & {
-    facts?: TestedFacts & { fetchedCommit?: string | null };
-    failedCommandIndex?: number;
-    timedOut?: boolean;
-    aborted?: boolean;
-  }
-);
-type VerifyGate = (signal?: AbortSignal) => Promise<RecordableGateResult>;
 
 export function startedEvidence(meta: EvidenceMeta): StartedRecord {
   return {
@@ -236,75 +228,155 @@ export function startedEvidence(meta: EvidenceMeta): StartedRecord {
 }
 
 export function evidenceFromGateResult(
-  result: RecordableGateResult,
-  { runId, startedAt, finishedAt, configFingerprint, commandCount, taskHead }: EvidenceMeta & { finishedAt: string },
+  result: VerifyGateResult,
+  meta: EvidenceMeta & { finishedAt: string },
 ): FinishedRecord | undefined {
-  const common = { schemaVersion: VERIFICATION_EVIDENCE_SCHEMA_VERSION, runId, startedAt, finishedAt, configFingerprint, commandCount } as const;
-  if (result.status === 'skipped') return { ...common, state: 'skipped', taskHead };
-  if (result.aborted || !result.facts) return;
+  if (wasAborted(result)) return undefined;
+  const fields = {
+    schemaVersion: VERIFICATION_EVIDENCE_SCHEMA_VERSION,
+    runId: meta.runId,
+    startedAt: meta.startedAt,
+    finishedAt: meta.finishedAt,
+    configFingerprint: meta.configFingerprint,
+    commandCount: meta.commandCount,
+  } as const;
+  if (result.status === 'skipped') return { ...fields, state: 'skipped', taskHead: meta.taskHead };
 
-  // Allowlist persisted facts: do not write the fetched ref's observation,
-  // command text, paths, notes or command output to the spec directories.
-  const { taskHead: testedHead, testedTree, baseCommit, baseRef, fetchSucceeded, snapshot, dirtyAtRun, baseMode, fallbackReason } = result.facts;
-  const tested = { ...common, taskHead: testedHead, testedTree, baseRef, baseCommit, fetchSucceeded, snapshot, dirtyAtRun, baseMode, fallbackReason };
-  if (result.status === 'passed') return { ...tested, state: 'passed' };
+  // Only these facts are safe to persist. Gate result diagnostics belong to QA, not evidence.
+  const facts = {
+    taskHead: result.facts.taskHead,
+    testedTree: result.facts.testedTree,
+    baseCommit: result.facts.baseCommit,
+    baseRef: result.facts.baseRef,
+    fetchSucceeded: result.facts.fetchSucceeded,
+    snapshot: result.facts.snapshot,
+    dirtyAtRun: result.facts.dirtyAtRun,
+    baseMode: result.facts.baseMode,
+    fallbackReason: result.facts.fallbackReason,
+  };
+  if (result.status === 'passed') return { ...fields, ...facts, state: 'passed' };
   return {
-    ...tested,
+    ...fields,
+    ...facts,
     state: 'failed',
-    failureKind: result.reason === 'base_conflict' ? 'base_conflict' : result.timedOut ? 'timed_out' : 'command_failed',
-    failedCommandIndex: result.reason === 'command_failed' ? result.failedCommandIndex ?? null : null,
+    failureKind: result.reason === 'command_failed' && result.timedOut ? 'timed_out' : result.reason,
+    failedCommandIndex: result.reason === 'command_failed' ? result.failedCommandIndex : null,
     conflictedFileCount: result.reason === 'base_conflict' ? result.files.length : null,
   };
 }
 
-interface EvidenceRecordingOptions {
+interface CurrentFacts {
+  taskHead: string | null;
+  worktreeDirty: boolean | null;
+  baseCommit: string | null;
+  configFingerprint: string | null;
+}
+
+export function classifyVerificationEvidence(
+  read: EvidenceReadResult,
+  current: CurrentFacts,
+  { legacySignoff }: { legacySignoff: boolean },
+): TaskVerificationEvidenceView {
+  if (read.kind !== 'ok') {
+    const reason = read.kind === 'corrupt' ? 'corrupt' :
+      read.kind === 'unknown_version' || legacySignoff ? 'legacy' : 'missing';
+    return { state: 'unavailable', reason };
+  }
+
+  const { state: runState, runId: _runId, schemaVersion: _schemaVersion, ...fields } = read.record;
+  const view = { ...fields, runState };
+  function unavailable(reason: 'interrupted' | 'unknown' | 'config_changed' | 'task_changed' | 'base_changed'):
+    TaskVerificationEvidenceView {
+    return { ...view, state: 'unavailable', reason };
+  }
+
+  if (runState === 'started') return unavailable('interrupted');
+  if (current.configFingerprint === null) return unavailable('unknown');
+  if (current.configFingerprint !== read.record.configFingerprint) return unavailable('config_changed');
+  if (runState === 'skipped') return { ...view, state: 'skipped', reason: null };
+
+  if (current.taskHead === null || current.worktreeDirty === null) return unavailable('unknown');
+  if (current.taskHead !== read.record.taskHead || current.worktreeDirty) return unavailable('task_changed');
+  if (read.record.baseRef !== null) {
+    if (current.baseCommit === null) return unavailable('unknown');
+    if (current.baseCommit !== read.record.baseCommit) return unavailable('base_changed');
+  }
+  if (runState === 'failed') return { ...view, state: 'failed', reason: read.record.failureKind };
+  const { baseMode, snapshot, testedTree, fetchSucceeded, fallbackReason } = read.record;
+  if (isFreshBase(baseMode) && snapshot && testedTree !== null && fetchSucceeded && fallbackReason === null) {
+    return { ...view, state: 'verified_fresh', reason: null };
+  }
+  // A fallback always names its reason. A pass that is neither fresh nor a
+  // recorded fallback (for example, write-tree failed) is not provable.
+  if (fallbackReason === null) return unavailable('unknown');
+  return { ...view, state: 'fallback', reason: fallbackReason };
+}
+
+type VerifyGate = (signal?: AbortSignal) => Promise<VerifyGateResult>;
+interface RecordingDeps {
   specDirs: readonly (string | undefined)[];
   configFingerprint: string;
   commandCount: number;
   readTaskHead: () => Promise<string | null>;
+  write?: (
+    specDirs: readonly (string | undefined)[],
+    record: VerificationEvidenceRecord,
+  ) => Promise<readonly EvidenceWriteResult[] | void>;
   log: (message: string) => void;
-  write?: typeof writeVerificationEvidence;
   now?: () => Date;
   randomUUID?: () => string;
+}
+
+function wasAborted(result: VerifyGateResult): boolean {
+  return result.status === 'failed' && result.reason === 'command_failed' && result.aborted;
 }
 
 export function createEvidenceRecordingGate(gate: VerifyGate, {
   specDirs, configFingerprint, commandCount, readTaskHead, log,
   write = writeVerificationEvidence, now = () => new Date(), randomUUID: newRunId = randomUUID,
-}: EvidenceRecordingOptions): (signal?: AbortSignal) => Promise<VerifyGateResult> {
+}: RecordingDeps): VerifyGate {
   return async (signal) => {
     let warned = false;
-    const warn = () => {
+    function warn(): void {
       if (warned) return;
       warned = true;
       try {
         log(WRITE_WARNING);
       } catch {
-        // Recording and reporting are both best effort.
+        // Observational logging must not affect the gate either.
       }
-    };
-    const persist = async (record: VerificationEvidenceRecord) => {
+    }
+
+    async function save(record: VerificationEvidenceRecord): Promise<void> {
+      const results = await write(specDirs, record);
+      if (results?.some(({ success }) => !success)) warn();
+    }
+
+    let meta: EvidenceMeta | undefined;
+    try {
+      const runId = newRunId();
+      const startedAt = now().toISOString();
+      let taskHead: string | null = null;
       try {
-        if ((await write(specDirs, record)).some(({ success }) => !success)) warn();
+        taskHead = await readTaskHead();
       } catch {
         warn();
       }
-    };
-
-    const runId = newRunId();
-    const startedAt = now().toISOString();
-    let taskHead: string | null = null;
-    try {
-      taskHead = await readTaskHead();
+      meta = { runId, startedAt, configFingerprint, commandCount, taskHead };
+      await save(startedEvidence(meta));
     } catch {
       warn();
     }
-    const meta = { runId, startedAt, taskHead, configFingerprint, commandCount };
-    await persist(startedEvidence(meta));
+
+    // A throw or abort deliberately leaves the started marker in place.
     const result = await gate(signal);
-    if (!signal?.aborted) {
-      const final = evidenceFromGateResult(result, { ...meta, finishedAt: now().toISOString() });
-      if (final) await persist(final);
+    if (meta && !signal?.aborted && !wasAborted(result)) {
+      try {
+        const record = evidenceFromGateResult(result, { ...meta, finishedAt: now().toISOString() });
+        if (record) await save(record);
+      } catch {
+        warn();
+      }
     }
     return result;
   };

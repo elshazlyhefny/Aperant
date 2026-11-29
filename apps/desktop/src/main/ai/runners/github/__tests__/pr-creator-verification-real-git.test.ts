@@ -17,7 +17,8 @@ import {
   VERIFICATION_EVIDENCE_FILE,
   type VerificationEvidenceRecord,
 } from '../../../orchestration/verification-evidence';
-import { readVerifyTaskHead, runVerifyGate } from '../../../orchestration/verify-gate';
+import { readTaskHead } from '../../../orchestration/verification-facts';
+import { runVerifyGate } from '../../../orchestration/verify-gate';
 import { prepareBranch, pushBranch, refreshBranchOntoBase } from '../pr-creator';
 
 vi.mock('../../../../env-utils', () => ({
@@ -330,7 +331,7 @@ describe('Create PR verification (real git)', { timeout: GIT_TIMEOUT_MS }, () =>
         specDirs: [specDir],
         configFingerprint: fingerprint(),
         commandCount: commands.length,
-        readTaskHead: () => readVerifyTaskHead(worktree),
+        readTaskHead: () => readTaskHead(worktree),
         log,
       },
     );
