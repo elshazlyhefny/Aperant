@@ -736,5 +736,80 @@
       "timeout": "The daemon did not stop the task in time. Try again.",
       "generic": "Could not stop the task on the daemon. Try again."
     }
+  },
+  "readiness": {
+    "title": "Project readiness",
+    "description": "A local, read-only check of this project's Git state, phase accounts and Bash isolation. It changes nothing.",
+    "open": "Open readiness check",
+    "openFirstTask": "Check project readiness before your first task",
+    "openFirstTaskDescription": "Make sure Git, the phase accounts and the isolation mode are set up before the agents start.",
+    "headerButton": "Project readiness",
+    "rerun": "Rerun",
+    "checking": "Checking...",
+    "ready": "Ready",
+    "notReady": "Not ready",
+    "loadError": "The readiness check failed: {{error}}",
+    "retry": "Retry",
+    "checkedAt": "Checked at {{time}}",
+    "status": {
+      "valid": "OK",
+      "unavailable": "Failed",
+      "unverified": "Not verified with provider",
+      "warning": "Warning",
+      "not_applicable": "Not applicable"
+    },
+    "checks": {
+      "gitRepository": "Git repository",
+      "gitCommit": "Initial commit",
+      "gitBaseRef": "Base branch",
+      "credentialsSpec": "Spec phase account",
+      "credentialsPlanning": "Planning phase account",
+      "credentialsCoding": "Coding phase account",
+      "credentialsQa": "QA phase account",
+      "credentialsRemote": "Key validity and quota",
+      "sandboxMode": "Bash isolation mode"
+    },
+    "sources": {
+      "project": "project settings",
+      "aperantJson": ".aperant.json",
+      "detected": "detected",
+      "default": "default",
+      "defaultTaskAgent": "default task agent",
+      "mixedProfile": "active mixed profile",
+      "legacy": "default account order"
+    },
+    "messages": {
+      "gitNoRepository": "This folder is not inside a Git repository.",
+      "gitRepository": "The project is a Git repository.",
+      "gitNoCommit": "HEAD does not resolve to a commit.",
+      "gitCommit": "HEAD resolves to a commit.",
+      "baseRefMissing": "No local or origin-tracking branch was found for the base branch {{base}} (from {{source}}).",
+      "baseRefFound": "Base branch {{base}} resolves to {{ref}} (from {{source}}).",
+      "credentialsValid": "{{provider}} account \"{{account}}\" is configured (from {{source}}).",
+      "credentialsOauthUnverified": "{{provider}} account \"{{account}}\" signs in with OAuth (from {{source}}). Its token was not checked.",
+      "credentialsMissing": "No usable {{provider}} account is configured for this phase.",
+      "credentialsNoProvider": "No provider is assigned to this phase (from {{source}}).",
+      "remoteNotVerified": "Key validity, scopes and quota are not checked: that would need a request to the provider.",
+      "sandboxOff": "Bash isolation is off for this project.",
+      "sandboxActive": "Bash isolation mode {{mode}} can run here with {{tool}}.",
+      "sandboxUnavailable": "Bash isolation mode {{mode}} cannot run on this machine, so agent shell commands will be refused.",
+      "notApplicable": "Skipped because there is no Git repository."
+    },
+    "guidance": {
+      "gitInit": "Run git init in the project folder, or add a project that is already a Git repository.",
+      "gitInitialCommit": "Make an initial commit so tasks have a commit to branch from.",
+      "baseRef": "Create or fetch the base branch, or pick an existing branch in the project settings.",
+      "credentialsMissing": "Add an account for this provider in Accounts. This check does not count the legacy signed-in Claude profile or environment variables.",
+      "credentialsNoProvider": "Choose a provider for this phase in the agent settings.",
+      "sandboxToolMissing": "Install {{installHint}} so {{tool}} can be found, or choose another isolation mode.",
+      "sandboxModeUnsupported": "This operating system does not support the {{mode}} mode. Choose another mode or turn isolation off.",
+      "sandboxUnsupported": "Bash isolation is not available on this operating system. Turn it off for this project."
+    },
+    "fix": {
+      "accounts": "Fix in Accounts settings",
+      "agent": "Fix in Agent settings",
+      "general": "Fix in project settings",
+      "security": "Fix in Security settings"
+    }
   }
 }
