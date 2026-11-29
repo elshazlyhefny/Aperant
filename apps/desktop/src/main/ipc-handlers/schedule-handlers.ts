@@ -12,6 +12,7 @@ import { computeNextRun, validateCadence } from '../../shared/utils/schedule-tim
 import type { AgentManager } from '../agent/agent-manager';
 import { ensureQueueLock } from '../desktop-queue-lock';
 import { projectStore } from '../project-store';
+import { findOccurrenceSpec } from '../schedule-occurrence';
 import { createScheduleService, readTaskTokensFromDisk, type ScheduleService } from '../schedule-service';
 import * as scheduleStore from '../schedule-store';
 import { createTaskSpec } from './task/create-task';
@@ -73,7 +74,16 @@ export function registerScheduleHandlers(
     updateSchedule: async (id, mutator) => (await scheduleStore.updateSchedule(id, mutator)) !== undefined,
     getProject: (projectId) => projectStore.getProject(projectId),
     listTasks: (projectId) => projectStore.getTasks(projectId),
-    createTask: async (projectId, template, scheduleId, scheduledFor) => {
+    // zeenha fork: bypass the task cache for recovery after another process wrote the spec.
+    findOccurrenceTask: (projectId, scheduleId, scheduledFor) => {
+      const project = projectStore.getProject(projectId);
+      if (!project) return undefined;
+      const found = findOccurrenceSpec(project, { scheduleId, scheduledFor });
+      if (!found) return undefined;
+      projectStore.invalidateTasksCache(projectId);
+      return { taskId: found.specId, state: found.state };
+    },
+    createTask: async (projectId, template, scheduleId, scheduledFor, trigger) => {
       const created = await createTaskSpec(projectId, template.title, template.description, {
         sourceType: 'schedule',
         scheduleId,
@@ -82,12 +92,20 @@ export function registerScheduleHandlers(
         ...(template.category ? { category: template.category } : {}),
         ...(template.model ? { model: template.model } : {}),
         ...(template.thinkingLevel ? { thinkingLevel: template.thinkingLevel } : {}),
-      });
+      }, { scheduleOccurrence: { trigger, scheduleId, scheduledFor } });
       if (!created.success || !created.data) throw new Error(created.error ?? 'Failed to create task');
-      const queued = await applyTaskStatusUpdate(agentManager, getMainWindow, created.data.id, 'queue');
-      if (!queued.success) throw new Error(queued.error ?? 'Failed to queue task');
-      projectStore.invalidateTasksCache(projectId);
-      return created.data.id;
+      const { id } = created.data;
+      // zeenha fork: the plan is already queued. Notify best-effort, and never
+      // reset a reused task to queue since that can kill a running agent.
+      try {
+        projectStore.invalidateTasksCache(projectId);
+        if (created.outcome !== 'reused') {
+          await applyTaskStatusUpdate(agentManager, getMainWindow, id, 'queue');
+        }
+      } catch {
+        // A notification failure cannot undo the committed dispatch.
+      }
+      return id;
     },
     startTask: async (taskId) => {
       const result = await applyTaskStatusUpdate(agentManager, getMainWindow, taskId, 'in_progress');
