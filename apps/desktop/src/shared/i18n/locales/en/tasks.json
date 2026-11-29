@@ -6,6 +6,10 @@
     "empty": "No delivery history recorded for this task.",
     "error": "Could not read delivery history.",
     "unknownHint": "An unconfirmed delivery may still be underway or may have been interrupted.",
+    "latestTitle": "Latest results",
+    "viewFullHistory": "View full history ({{count}})",
+    "hideFullHistory": "Hide full history",
+    "fullHistoryLabel": "Full delivery history",
     "operations": {
       "webhook": "Webhook notification",
       "issue_comment": "Issue comment",
