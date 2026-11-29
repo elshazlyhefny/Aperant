@@ -23,6 +23,14 @@ vi.mock('electron', () => ({
   }
 }));
 
+// zeenha fork: each test calls vi.resetModules(), so the real cli-tool-manager
+// re-ran its git discovery (probing several candidate paths with
+// `git --version`) on the first getToolPath('git') of every test. That cost
+// ~2s per test and pushed tests past the 5s timeout under full-suite load.
+// Resolve git from PATH, as other main-process tests do; the store still runs
+// real git commands against the temp project.
+vi.mock('../cli-tool-manager', () => ({ getToolPath: (tool: string) => tool }));
+
 // Setup test directories with unique secure temp dir
 function setupTestDirs(): void {
   // Create a unique, secure temporary directory
