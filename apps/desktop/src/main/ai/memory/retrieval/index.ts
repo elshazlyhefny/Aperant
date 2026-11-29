@@ -8,8 +8,8 @@ export type { QueryType } from './query-classifier';
 export { searchBM25 } from './bm25-search';
 export type { BM25Result } from './bm25-search';
 
-export { searchDense } from './dense-search';
-export type { DenseResult } from './dense-search';
+export { searchDense, searchDenseWithQueryEmbedding } from './dense-search';
+export type { DenseResult, DenseSearchOutput } from './dense-search';
 
 export { searchGraph } from './graph-search';
 export type { GraphSearchResult } from './graph-search';

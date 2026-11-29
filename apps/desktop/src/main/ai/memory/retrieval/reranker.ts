@@ -80,6 +80,16 @@ export class Reranker {
     return this.provider;
   }
 
+  // zeenha fork: the pipeline uses this to skip preparation that rerank() would discard.
+  /** True when rerank() will use options.queryEmbedding and candidate embeddings (ollama cosine path). */
+  needsRerankInputs(candidateCount: number, topK: number): boolean {
+    return this.provider === 'ollama' && !this.isPassthrough(candidateCount, topK);
+  }
+
+  private isPassthrough(candidateCount: number, topK: number): boolean {
+    return this.provider === 'none' || candidateCount <= topK;
+  }
+
   /**
    * Rerank candidates.
    * - 'ollama': cosine similarity between options.queryEmbedding and each
@@ -100,7 +110,7 @@ export class Reranker {
     topK: number = 8,
     options?: RerankOptions,
   ): Promise<RerankerResult[]> {
-    if (this.provider === 'none' || candidates.length <= topK) {
+    if (this.isPassthrough(candidates.length, topK)) {
       return this.passthroughRerank(candidates, topK);
     }
 

@@ -153,6 +153,10 @@ describe('EmbeddingService (none / degraded fallback)', () => {
     expect(service.getProvider()).toBe('none');
   });
 
+  it('does not derive query embeddings for the degraded provider', () => {
+    expect(service.deriveQueryEmbedding(Array(1024).fill(0.1), 256)).toBeNull();
+  });
+
   it('embed returns a number array matching the requested dimension', async () => {
     const embedding = await service.embed('test text');
     expect(Array.isArray(embedding)).toBe(true);
@@ -275,8 +279,10 @@ describe('EmbeddingService caching', () => {
 describe('EmbeddingService (Ollama provider)', () => {
   let client: Client;
   let service: EmbeddingService;
+  let rawDims: number;
 
   beforeEach(async () => {
+    rawDims = 1024;
     // Mock Ollama responses
     mockFetch.mockImplementation((url: string, opts?: RequestInit) => {
       if (url.includes('/api/tags')) {
@@ -300,7 +306,7 @@ describe('EmbeddingService (Ollama provider)', () => {
         });
       }
       if (url.endsWith('/api/embeddings')) {
-        const embedding = Array.from({ length: 1024 }, (_, i) => (i % 10) / 10);
+        const embedding = Array.from({ length: rawDims }, (_, i) => Math.sin(i + 1));
         return Promise.resolve({
           ok: true,
           json: () => Promise.resolve({ embedding }),
@@ -332,6 +338,48 @@ describe('EmbeddingService (Ollama provider)', () => {
   it('returns 256-dim embedding when dims=256 requested (MRL truncation)', async () => {
     const embedding = await service.embed('test text', 256);
     expect(embedding.length).toBe(256);
+  });
+
+  it.each([1024, 2560])('derives the same 256-dim vector as a cold embed from %i dims', async (dims) => {
+    rawDims = dims;
+    const query = 'query embedding parity';
+    const full = await service.embed(query, 1024);
+    expect(full).toHaveLength(dims);
+    const countEmbedRequests = () =>
+      mockFetch.mock.calls.filter(([url]) => (url as string).endsWith('/api/embeddings')).length;
+    expect(countEmbedRequests()).toBe(1);
+
+    const execute = vi.spyOn(client, 'execute');
+    const derived = service.deriveQueryEmbedding(full, 256);
+    expect(execute).not.toHaveBeenCalled();
+    execute.mockRestore();
+    expect(countEmbedRequests()).toBe(1);
+    if (!derived) throw new Error('Expected a derived query embedding');
+    expect(derived).toHaveLength(256);
+    expect(Math.hypot(...derived)).toBeCloseTo(1, 6);
+
+    const coldClient = await getInMemoryClient();
+    try {
+      const coldService = new EmbeddingService(coldClient);
+      await coldService.initialize();
+      const cold = await coldService.embed(query, 256);
+      expect(countEmbedRequests()).toBe(2);
+      expect(cold).toHaveLength(256);
+      cold.forEach((value, i) => expect(derived[i]).toBeCloseTo(value, 6));
+    } finally {
+      coldClient.close();
+    }
+  });
+
+  it('does not derive query embeddings from missing or too-short vectors', () => {
+    expect(service.deriveQueryEmbedding(undefined, 256)).toBeNull();
+    expect(service.deriveQueryEmbedding([], 256)).toBeNull();
+    expect(service.deriveQueryEmbedding(Array(100).fill(0.1), 256)).toBeNull();
+  });
+
+  it('preserves a vector already at the target dimension', () => {
+    const embedding = Array(256).fill(0.1);
+    expect(service.deriveQueryEmbedding(embedding, 256)).toBe(embedding);
   });
 
   it('calls Ollama API with correct model and prompt', async () => {
@@ -509,6 +557,28 @@ describe('EmbeddingService (Ollama generic embedding model)', () => {
 });
 
 // ============================================================
+// UNIT TESTS — Providers with native dimension support
+// ============================================================
+
+describe('EmbeddingService (native reduced dimensions)', () => {
+  it.each([
+    ['openai', { provider: 'openai', openaiApiKey: 'x' }],
+    ['azure', { provider: 'azure_openai', azureApiKey: 'x', azureDeployment: 'test' }],
+    ['google', { provider: 'google', googleApiKey: 'x' }],
+  ] as const)('does not derive query embeddings for %s', async (provider, config) => {
+    const client = await getInMemoryClient();
+    try {
+      const service = new EmbeddingService(client, config);
+      await service.initialize();
+      expect(service.getProvider()).toBe(provider);
+      expect(service.deriveQueryEmbedding(Array(1024).fill(0.1), 256)).toBeNull();
+    } finally {
+      client.close();
+    }
+  });
+});
+
+// ============================================================
 // UNIT TESTS — initialize idempotence
 // ============================================================
 
@@ -526,6 +596,10 @@ describe('EmbeddingService.initialize idempotence', () => {
   afterEach(() => {
     client.close();
     vi.clearAllMocks();
+  });
+
+  it('does not derive query embeddings before initialization', () => {
+    expect(service.deriveQueryEmbedding(Array(1024).fill(0.1), 256)).toBeNull();
   });
 
   it('can be called multiple times without error', async () => {
