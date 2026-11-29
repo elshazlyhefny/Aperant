@@ -100,11 +100,18 @@ function timingEvents(id: string) {
   return JSON.parse(readFileSync(path.join(specDir(id), DELIVERY_TIMING_FILE), 'utf-8')).events;
 }
 
+function baseConfig(limit = 2) {
+  return {
+    project: { maxParallelTasks: limit },
+    webhook: { enabled: true, url: 'https://example.com/hook', events: { reviewReady: true, failed: true, blocked: true, prOpened: false } },
+  };
+}
+
 function serve(overrides: Partial<ServeOptions> = {}, limit = 2) {
   return runServe({
     projectPath: projectDir,
     workerPath: '/fake/worker.js',
-    config: { project: { maxParallelTasks: limit }, webhook: { enabled: true, url: 'https://example.com/hook', events: { reviewReady: true, failed: true, blocked: true, prOpened: false } } },
+    config: baseConfig(limit),
     createBridge: () => {
       const b = new FakeBridge();
       bridges.push(b);
@@ -291,13 +298,20 @@ describe('runServe queue', () => {
     expect(await p).toBe(0);
     const records = out.join('').trim().split('\n').map((line) => JSON.parse(line));
     expect(records).toEqual(expect.arrayContaining([
-      expect.objectContaining({ type: 'daemon-log', taskId: '001-a' }),
-      expect.objectContaining({ type: 'result', taskId: '001-a', exitCode: 0 }),
+      // zeenha fork: verification is visible without changing the completion status.
+      expect.objectContaining({
+        type: 'daemon-log', taskId: '001-a',
+        message: '001-a finished: human_review (completed) verification=unavailable/missing',
+      }),
+      expect.objectContaining({
+        type: 'result', taskId: '001-a', kind: 'success', exitCode: 0,
+        verification: { state: 'unavailable', reason: 'missing' },
+      }),
     ]));
     expect(records.filter((record) => record.type === 'delivery-receipts')).toMatchObject([
       { taskId: '001-a', spec: '001-a', receipts: [{ operation: 'webhook', status: 'delivered' }] },
     ]);
-    expect(plan('001-a').status).toBe('human_review');
+    expect(plan('001-a')).toMatchObject({ status: 'human_review', reviewReason: 'completed' });
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
@@ -1084,6 +1098,12 @@ function lstatSyncOrNull(file: string): boolean {
 }
 
 describe('runServe source write-back', () => {
+  // zeenha fork: exercise the outcome gates with Linear state changes explicitly enabled.
+  const linearConfig = {
+    ...baseConfig(),
+    writeback: { linear: { enabled: true, transitionOnReview: true, transitionStateName: 'In Review' } },
+  };
+
   it('writes back once from settle with the event and spec dirs, and the runner does not', async () => {
     makeSpec('001-a');
     const p = serve({ config: { writeback: { github: true } } });
@@ -1099,41 +1119,127 @@ describe('runServe source write-back', () => {
     expect(writeback).toHaveBeenCalledTimes(1);
   });
 
-  it('maps success to review_ready and an error to failed', async () => {
+  it('passes the Linear transition settings for a review-ready task', async () => {
     makeSpec('001-a');
-    makeSpec('002-b');
-    const p = serve();
-    await vi.waitFor(() => expect(spawned()).toHaveLength(2));
-    const byTask = (id: string) => spawned().find((b) => b.taskId === id) as FakeBridge;
-    byTask('001-a').finish([{ type: 'QA_PASSED' }]);
-    byTask('002-b').finish([{ type: 'CODING_FAILED', error: 'x' }]);
-    await vi.waitFor(() => expect(writeback).toHaveBeenCalledTimes(2));
-    const events = writeback.mock.calls.map((c) => [c[0].title, c[0].event]);
-    expect(events).toContainEqual(['001-a', 'review_ready']);
-    expect(events).toContainEqual(['002-b', 'failed']);
-    await stop(p);
+    const p = serve({ config: linearConfig });
+    try {
+      await vi.waitFor(() => expect(spawned()).toHaveLength(1));
+      spawned()[0].finish([{ type: 'QA_PASSED' }]);
+      await vi.waitFor(() => expect(writeback).toHaveBeenCalledOnce());
+    } finally {
+      await stop(p);
+    }
+    expect(writeback).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      title: '001-a',
+      event: 'review_ready',
+      settings: expect.objectContaining({
+        issue: expect.objectContaining({
+          linear: true,
+          linearTransitionOnReview: true,
+          linearTransitionStateName: 'In Review',
+        }),
+      }),
+    }));
+  });
+
+  it.each([
+    ['CODING_FAILED', 'failed'],
+    ['QA_MAX_ITERATIONS', 'blocked'],
+  ])('dispatches %s as %s with Linear transitions enabled', async (type, event) => {
+    makeSpec('001-a');
+    const p = serve({ config: linearConfig });
+    try {
+      await vi.waitFor(() => expect(spawned()).toHaveLength(1));
+      spawned()[0].finish([{ type }]);
+      await vi.waitFor(() => expect(writeback).toHaveBeenCalledOnce());
+    } finally {
+      await stop(p);
+    }
+    expect(writeback).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ event, title: '001-a' }));
   });
 
   it('reports an account pause to the webhook as account_required and does not write it back', async () => {
     makeSpec('001-a');
-    const p = serve();
-    await vi.waitFor(() => expect(spawned()).toHaveLength(1));
-    spawned()[0].finish([{ type: 'PHASE_ACCOUNT_UNAVAILABLE', error: 'no account for openai' }], 3);
-    await vi.waitFor(() => expect(webhook).toHaveBeenCalledTimes(1));
+    const p = serve({ config: linearConfig });
+    try {
+      await vi.waitFor(() => expect(spawned()).toHaveLength(1));
+      spawned()[0].finish([{ type: 'PHASE_ACCOUNT_UNAVAILABLE', error: 'no account for openai' }], 3);
+      await vi.waitFor(() => expect(webhook).toHaveBeenCalledOnce());
+    } finally {
+      await stop(p);
+    }
     expect(plan('001-a').status).toBe('human_review');
     expect(plan('001-a').reviewReason).toBe('account_required');
     expect(webhook.mock.calls[0][1]).toMatchObject({ status: 'human_review', reviewReason: 'account_required' });
-    await stop(p);
     expect(writeback).not.toHaveBeenCalled();
   });
 
   it('does not write back for an interrupted run', async () => {
     makeSpec('001-a');
-    const p = serve();
-    await vi.waitFor(() => expect(spawned()).toHaveLength(1));
-    signalHandler?.('SIGTERM');
-    await p;
+    const p = serve({ config: linearConfig });
+    try {
+      await vi.waitFor(() => {
+        expect(signalHandler).toBeDefined();
+        expect(spawned()).toHaveLength(1);
+      });
+    } finally {
+      await stop(p);
+    }
+    expect(bridges[0].terminate).toHaveBeenCalledOnce();
+    expect(plan('001-a').status).toBe('queue');
     expect(writeback).not.toHaveBeenCalled();
+  });
+
+  it('refuses to start with a blank Linear state name', async () => {
+    makeSpec('001-a');
+    const configPath = path.join(projectDir, 'headless-config.json');
+    writeFileSync(configPath, JSON.stringify({
+      writeback: { linear: { ...linearConfig.writeback.linear, transitionStateName: '' } },
+    }));
+
+    await expect(serve({ config: undefined, configPath })).resolves.toBe(EXIT_ERROR);
+    expect(err.join('')).toContain('writeback.linear.transitionStateName');
+    expect(bridges).toHaveLength(0);
+    expect(writeback).not.toHaveBeenCalled();
+  });
+
+  it('delivers a Linear comment then a state change and reports separate receipts', async () => {
+    const specId = '001-linear';
+    const issueId = 'fixture-issue';
+    const stateId = 'fixture-state';
+    makeSpec(specId, 'queue', {}, { sourceType: 'linear', linearIssueId: issueId });
+    writeFileSync(path.join(projectDir, '.auto-claude', '.env'), 'LINEAR_API_KEY=fixture-key\n');
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ data: { commentCreate: { success: true } } }))
+      .mockResolvedValueOnce(Response.json({ data: {
+        issue: { team: { states: { nodes: [{ id: stateId, name: 'In Review' }] } } },
+      } }))
+      .mockResolvedValueOnce(Response.json({ data: { issueUpdate: { success: true } } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const p = serve({ config: linearConfig, dispatchWriteback: undefined, json: true });
+    try {
+      await vi.waitFor(() => expect(spawned()).toHaveLength(1));
+      spawned()[0].finish([{ type: 'QA_PASSED' }]);
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    } finally {
+      await stop(p);
+    }
+
+    expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))).toMatchObject([
+      { query: expect.stringContaining('commentCreate'), variables: { input: { issueId } } },
+      { query: expect.stringMatching(/issue\(id: \$id\)\s*\{\s*team\s*\{\s*states/), variables: { id: issueId } },
+      { query: expect.stringContaining('issueUpdate'), variables: { id: issueId, input: { stateId } } },
+    ]);
+    const records = out.join('').trim().split('\n').map((line) => JSON.parse(line));
+    const deliveries = records.filter((record) => record.type === 'delivery-receipts');
+    expect(deliveries).toMatchObject([{ taskId: specId, spec: specId }]);
+    const { receipts } = deliveries[0];
+    expect(receipts).toHaveLength(2);
+    expect(receipts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ provider: 'linear', operation: 'issue_comment', status: 'delivered' }),
+      expect.objectContaining({ provider: 'linear', operation: 'issue_transition', status: 'delivered' }),
+    ]));
   });
 
   it('still sends the webhook when write-back throws', async () => {
