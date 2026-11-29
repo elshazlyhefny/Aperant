@@ -8,6 +8,7 @@ import { useTaskQueueStore } from './task-queue-store';
 import { useTaskLogsStore, MAX_LOG_ENTRIES } from './task-logs-store';
 
 import { DEFAULT_MAX_PARALLEL_TASKS } from '../../shared/constants/queue';
+import { PROJECT_DEFAULT_BRANCH } from '../../shared/constants/task';
 
 // Re-exported so existing imports keep working (value lives in shared/constants/queue)
 export { DEFAULT_MAX_PARALLEL_TASKS };
@@ -1181,7 +1182,7 @@ export function hasDraft(projectId: string): boolean {
 }
 
 /**
- * Check if a draft has any meaningful content (title, description, or images)
+ * Check whether a draft has any meaningful content.
  */
 export function isDraftEmpty(draft: TaskDraft | null): boolean {
   if (!draft) return true;
@@ -1192,7 +1193,10 @@ export function isDraftEmpty(draft: TaskDraft | null): boolean {
     !draft.category &&
     !draft.priority &&
     !draft.complexity &&
-    !draft.impact
+    !draft.impact &&
+    // zeenha fork: Keep drafts with an explicit base branch or prerequisites, even without a brief.
+    (draft.taskDependencies?.length ?? 0) === 0 &&
+    (!draft.baseBranch || draft.baseBranch === PROJECT_DEFAULT_BRANCH)
   );
 }
 

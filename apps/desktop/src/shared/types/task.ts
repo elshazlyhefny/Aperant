@@ -160,6 +160,8 @@ export interface TaskDraft {
   requireReviewBeforeCoding?: boolean;
   fastMode?: boolean;
   pushNewBranches?: boolean;
+  baseBranch?: string;  // '__project_default__' when inherited, never the resolved branch name
+  taskDependencies?: string[];  // Prerequisite task IDs (metadata.taskDependencies)
   tokenBudget?: number;  // Per-task token budget override (0 = no limit, undefined = inherit)
   savedAt: Date;
 }

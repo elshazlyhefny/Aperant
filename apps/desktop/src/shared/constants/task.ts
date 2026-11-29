@@ -5,6 +5,9 @@
 
 import type { ExecutionPhase, TaskStatus } from '@shared/types/task';
 
+// zeenha fork: The New Task wizard and draft helpers share a sentinel for inherited base branches.
+export const PROJECT_DEFAULT_BRANCH = '__project_default__';
+
 // ============================================
 // Task Status (Kanban columns)
 // ============================================
