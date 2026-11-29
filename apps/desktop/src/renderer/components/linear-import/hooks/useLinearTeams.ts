@@ -11,27 +11,33 @@ export function useLinearTeams(projectId: string, open: boolean) {
   const [error, setError] = useState<LinearImportErrorCode | null>(null);
 
   useEffect(() => {
-    const loadTeams = async () => {
-      if (!open) return;
+    if (!open) return;
 
+    // zeenha fork: Ignore responses from a previous modal session or app project.
+    let cancelled = false;
+    const loadTeams = async () => {
       setIsLoadingTeams(true);
       setError(null);
 
       try {
         const result = await window.electronAPI.getLinearTeams(projectId);
+        if (cancelled) return;
         if (result.success && result.data) {
           setTeams(result.data);
         } else {
           setError('loadTeams');
         }
-      } catch (err) {
-        setError('unknown');
+      } catch {
+        if (!cancelled) setError('unknown');
       } finally {
-        setIsLoadingTeams(false);
+        if (!cancelled) setIsLoadingTeams(false);
       }
     };
 
     loadTeams();
+    return () => {
+      cancelled = true;
+    };
   }, [open, projectId]);
 
   return { teams, isLoadingTeams, error, setError };

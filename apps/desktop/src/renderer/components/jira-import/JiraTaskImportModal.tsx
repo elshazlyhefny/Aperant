@@ -231,10 +231,7 @@ export function JiraTaskImportModal({
             {done ? t('import.done') : t('import.cancel')}
           </Button>
           {!done && (
-            <Button
-              onClick={jira.handleImport}
-              disabled={selectedKeys.size === 0 || jira.isImporting}
-            >
+            <Button onClick={jira.handleImport} disabled={!jira.canImport}>
               {jira.isImporting ? (
                 <>
                   <Loader2 className="mr-2 h-4 w-4 animate-spin" />

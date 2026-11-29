@@ -92,7 +92,13 @@ import { useLinearTeams, useLinearIssues } from './linear-import/hooks';
 
 function MyCustomComponent() {
   const { teams, isLoadingTeams } = useLinearTeams(projectId, true);
-  const { issues, isLoadingIssues } = useLinearIssues(projectId, teamId, '');
+  const { issues, isLoadingIssues } = useLinearIssues({
+    projectId,
+    open: true,
+    teamId,
+    linearProjectId: '',
+    refreshGeneration: 0
+  });
 
   // Your custom logic here
 }
