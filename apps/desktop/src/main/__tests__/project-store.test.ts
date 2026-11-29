@@ -35,6 +35,7 @@ vi.mock('electron', () => ({
 vi.mock('../cli-tool-manager', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../cli-tool-manager')>()),
   getToolPath: (tool: string) => tool,
+  getToolPathAsync: async (tool: string) => tool,
 }));
 
 // Setup test directories with unique secure temp dir

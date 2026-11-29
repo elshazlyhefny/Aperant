@@ -2,7 +2,7 @@
  * Unit tests for IPC handlers
  * Tests all IPC communication patterns between main and renderer processes
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from "vitest";
 import { EventEmitter } from "events";
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync, existsSync } from "fs";
 import { tmpdir } from "os";
@@ -187,6 +187,14 @@ describe("IPC Handlers", { timeout: 60000 }, () => {
     resize: ReturnType<typeof vi.fn>;
     killAll: ReturnType<typeof vi.fn>;
   };
+
+  // zeenha fork: the first test's cold import of the full handler graph took ~15s on its
+  // own and exceeded the 30s test timeout on a loaded full-suite run. Warm the transform
+  // cache once here, under a hook timeout; each test still re-imports after resetModules.
+  beforeAll(async () => {
+    await import("../ipc-handlers");
+  }, 120_000);
+
   beforeEach(async () => {
     cleanupTestDirs();
     setupTestProject();

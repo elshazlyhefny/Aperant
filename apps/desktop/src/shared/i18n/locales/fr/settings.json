@@ -642,6 +642,8 @@
       "integrationTitle": "Mémoire",
       "integrationDescription": "Ce que les agents apprennent en travaillant, enregistré et recherché d'une session à l'autre",
       "syncDescription": "Configurer la mémoire persistante",
+      "legacyOpenRouterOption": "OpenRouter (n’est plus pris en charge)",
+      "legacyOpenRouterNotice": "Les embeddings OpenRouter ne sont pas pris en charge. La mémoire utilise Ollama ou la recherche par mots-clés à la place. Les mémoires enregistrées restent inchangées.",
       "agent": {
         "title": "Mémoire des agents",
         "state": {

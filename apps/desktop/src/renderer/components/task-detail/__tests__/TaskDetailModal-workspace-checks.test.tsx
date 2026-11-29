@@ -5,9 +5,10 @@
  * from confirmed absence and retries only the failed check.
  */
 import '@testing-library/jest-dom/vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppSettings, Task, WorktreeStatus } from '../../../../shared/types';
+import { submitReview } from '../../../stores/task-store';
 import { TaskDetailModal } from '../TaskDetailModal';
 
 // zeenha fork: these tests do heavy setup (module imports, full renders); give them headroom
@@ -85,6 +86,7 @@ function mockElectronAPI() {
           summary: '1 file changed',
         },
       }),
+    discardWorktree: vi.fn<typeof window.electronAPI.discardWorktree>(),
     onMergeProgress: vi.fn(() => vi.fn()),
     getTaskLogs: vi.fn().mockResolvedValue({ success: false }),
     watchTaskLogs: vi.fn(),
@@ -161,5 +163,69 @@ describe('TaskDetailModal workspace checks', () => {
     expect(screen.queryByTestId('retry-workspace-diff')).not.toBeInTheDocument();
     expect(api.getWorktreeStatus).toHaveBeenCalledTimes(1);
     expect(api.getWorktreeDiff).toHaveBeenCalledTimes(2);
+  });
+});
+
+// zeenha fork: verify failed review mutations leave the modal usable for retry.
+describe('TaskDetailModal review actions', () => {
+  const mockSubmitReview = vi.mocked(submitReview);
+  let api: ReturnType<typeof mockElectronAPI>;
+
+  beforeEach(() => {
+    mockSubmitReview.mockReset();
+    api = mockElectronAPI();
+    vi.stubGlobal('electronAPI', api);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('keeps feedback and shows an alert on failure, then clears both on a successful retry', async () => {
+    renderReview();
+
+    const text = 'Fix the review issues';
+    const textarea = await screen.findByPlaceholderText('feedback.placeholder');
+    const submit = screen.getByRole('button', { name: 'feedback.requestChanges' });
+    fireEvent.change(textarea, { target: { value: text } });
+
+    mockSubmitReview.mockResolvedValueOnce(false);
+    fireEvent.click(submit);
+
+    const message = await screen.findByText('feedback.submitFailed');
+    expect(message.closest('[role="alert"]')).not.toBeNull();
+    expect(textarea).toHaveValue(text);
+    expect(submit).toBeEnabled();
+    expect(mockSubmitReview).toHaveBeenNthCalledWith(1, task.id, false, text, []);
+
+    mockSubmitReview.mockResolvedValueOnce(true);
+    fireEvent.click(submit);
+
+    await waitFor(() => {
+      expect(textarea).toHaveValue('');
+      expect(screen.queryByText('feedback.submitFailed')).not.toBeInTheDocument();
+    });
+    expect(mockSubmitReview).toHaveBeenNthCalledWith(2, task.id, false, text, []);
+  });
+
+  it('keeps the discard dialog open and re-enables both buttons after a rejection', async () => {
+    const onOpenChange = vi.fn();
+    render(<TaskDetailModal open task={task} onOpenChange={onOpenChange} />);
+
+    await screen.findByRole('heading', { name: 'Build Ready for Review' });
+    fireEvent.click(screen.getByTitle('taskReview:merge.status.discardBuild'));
+
+    const dialog = await screen.findByRole('alertdialog');
+    const dialogQueries = within(dialog);
+    api.discardWorktree.mockRejectedValueOnce(new Error('ipc down'));
+    fireEvent.click(dialogQueries.getByRole('button', { name: 'Discard Build' }));
+
+    expect(await dialogQueries.findByText('ipc down')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(dialogQueries.getByRole('button', { name: 'Cancel' })).toBeEnabled();
+      expect(dialogQueries.getByRole('button', { name: 'Discard Build' })).toBeEnabled();
+    });
+    expect(api.discardWorktree).toHaveBeenCalledWith(task.id);
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
   });
 });

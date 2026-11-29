@@ -1,9 +1,9 @@
 /** zeenha fork: behaviour tests for every `aperant check` readiness check. */
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { getQueueLockPath } from '../../utils/project-queue-lock';
 import {
   PREFLIGHT_CHECK_CODES,
@@ -153,7 +153,7 @@ describe('runPreflight: git', () => {
 
 describe('runPreflight: config', () => {
   const dependents = [
-    'config.values', 'config.webhook', 'sandbox.tools',
+    'config.values', 'config.webhook', 'sandbox.tools', 'memory.retrieval',
     'credentials.default', 'credentials.planning', 'credentials.coding', 'credentials.qa', 'credentials.remote',
   ];
 
@@ -231,6 +231,25 @@ describe('runPreflight: sandbox.tools', () => {
       findTool: () => { throw new Error('should not look for a tool'); }, platformName: 'linux',
     });
     expect(find(report, 'sandbox.tools')).toMatchObject({ status: 'valid', blocking: false });
+  });
+});
+
+describe('runPreflight: memory.retrieval', () => {
+  it.each([undefined, true, false])('reports enabled=%s without starting memory', async (enabled) => {
+    const projectPath = makeRepo();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Check must stay offline'));
+    try {
+      const configPath = enabled === undefined ? undefined : writeConfig({ memory: { enabled } });
+      const report = await preflight({ projectPath, configPath, env: READY_ENV });
+      expect(find(report, 'memory.retrieval')).toMatchObject(enabled === false
+        ? { status: 'not_applicable', blocking: false, details: { mode: 'disabled' } }
+        : { status: 'valid', blocking: false, details: { mode: 'not_detected', hostedEmbeddings: false } });
+      expect(report.ok).toBe(true);
+      expect(existsSync(path.join(projectPath, '.auto-claude', 'memory.db'))).toBe(false);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });
 

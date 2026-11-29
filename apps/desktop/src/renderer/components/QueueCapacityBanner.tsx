@@ -2,20 +2,13 @@
 // (every usable account is rate limited, or a task just paused for an account).
 import { Hourglass } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { formatUntil } from '../lib/format-queue-time';
 
 interface QueueCapacityBannerProps {
   /** ms timestamp until which the queue starts no task */
   until: number;
   /** true when `until` is a backoff guess rather than a known reset time */
   estimated?: boolean;
-}
-
-function formatUntil(until: number, locale: string): string {
-  const date = new Date(until);
-  const sameDay = date.toDateString() === new Date().toDateString();
-  return sameDay
-    ? date.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })
-    : date.toLocaleString(locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
 export function QueueCapacityBanner({ until, estimated }: QueueCapacityBannerProps) {

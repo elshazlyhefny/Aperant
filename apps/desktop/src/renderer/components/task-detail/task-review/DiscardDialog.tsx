@@ -16,6 +16,7 @@ interface DiscardDialogProps {
   task: Task;
   worktreeStatus: WorktreeStatus | null;
   isDiscarding: boolean;
+  error?: string | null;
   onOpenChange: (open: boolean) => void;
   onDiscard: () => void;
 }
@@ -28,6 +29,7 @@ export function DiscardDialog({
   task,
   worktreeStatus,
   isDiscarding,
+  error,
   onOpenChange,
   onDiscard
 }: DiscardDialogProps) {
@@ -64,6 +66,12 @@ export function DiscardDialog({
             </div>
           </AlertDialogDescription>
         </AlertDialogHeader>
+        {/* zeenha fork: keep discard failures visible above the dialog overlay. */}
+        {error && (
+          <div role="alert" className="flex items-start gap-2 rounded-lg bg-destructive/10 border border-destructive/30 p-2 text-sm text-destructive mb-2">
+            {error}
+          </div>
+        )}
         <AlertDialogFooter>
           <AlertDialogCancel disabled={isDiscarding}>Cancel</AlertDialogCancel>
           <AlertDialogAction

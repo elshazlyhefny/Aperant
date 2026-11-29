@@ -30,6 +30,7 @@ vi.mock('electron', () => ({
 vi.mock('../../../cli-tool-manager', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../cli-tool-manager')>()),
   getToolPath: (tool: string) => tool,
+  getToolPathAsync: async (tool: string) => tool,
 }));
 
 const ref = vi.hoisted(() => ({ settings: {} as Record<string, unknown>, path: '' }));

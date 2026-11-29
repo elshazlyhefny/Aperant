@@ -43,7 +43,7 @@ export interface ProjectAPI {
   // Context Operations
   getProjectContext: (projectId: string) => Promise<IPCResult<unknown>>;
   refreshProjectIndex: (projectId: string) => Promise<IPCResult<unknown>>;
-  getMemoryStatus: (projectId: string) => Promise<IPCResult<unknown>>;
+  getMemoryStatus: (projectId: string, options?: { detect?: boolean }) => Promise<IPCResult<unknown>>;
   getOllamaContainerStatus: () => Promise<IPCResult<unknown>>;
   startOllamaContainer: () => Promise<IPCResult<unknown>>;
   searchMemories: (projectId: string, query: string) => Promise<IPCResult<unknown>>;
@@ -183,8 +183,8 @@ export const createProjectAPI = (): ProjectAPI => ({
   refreshProjectIndex: (projectId: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.CONTEXT_REFRESH_INDEX, projectId),
 
-  getMemoryStatus: (projectId: string) =>
-    ipcRenderer.invoke(IPC_CHANNELS.CONTEXT_MEMORY_STATUS, projectId),
+  getMemoryStatus: (projectId: string, options?: { detect?: boolean }) =>
+    ipcRenderer.invoke(IPC_CHANNELS.CONTEXT_MEMORY_STATUS, projectId, options),
 
   getOllamaContainerStatus: () =>
     ipcRenderer.invoke(IPC_CHANNELS.OLLAMA_CONTAINER_STATUS),
