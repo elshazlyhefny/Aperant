@@ -68,6 +68,18 @@ let npmGlobalPrefixCachePromise: Promise<string | null> | null = null;
  * @returns npm global binaries directory, or null if npm not available or path doesn't exist
  */
 function getNpmGlobalPrefix(): string | null {
+  // zeenha fork: share the session cache with getNpmGlobalPrefixAsync. Without it every
+  // getAugmentedEnv() call (each CLI version probe) blocked on a fresh `npm config get
+  // prefix` subprocess, which made git detection take seconds on a loaded machine.
+  if (npmGlobalPrefixCache !== undefined) {
+    return npmGlobalPrefixCache;
+  }
+  const prefix = readNpmGlobalPrefixSync();
+  npmGlobalPrefixCache = prefix;
+  return prefix;
+}
+
+function readNpmGlobalPrefixSync(): string | null {
   try {
     // Use platform module helper for npm command name
     const npmCommand = getNpmCommand();

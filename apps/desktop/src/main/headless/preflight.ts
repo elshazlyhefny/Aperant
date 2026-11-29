@@ -34,6 +34,7 @@ export const PREFLIGHT_CHECK_CODES = [
   'config.values',
   'config.webhook',
   'sandbox.tools',
+  'memory.retrieval',
   'queue.owner',
   'spec.found',
   'spec.metadata',
@@ -192,6 +193,22 @@ function checkSandbox(mode: ReturnType<typeof parseSandboxMode>, options: Prefli
   };
 }
 
+// zeenha fork: report the config only; check must not open memory.db or probe Ollama.
+function checkMemoryRetrieval(config: HeadlessConfig): PreflightCheck {
+  const code = 'memory.retrieval';
+  if (config.memory?.enabled === false) {
+    return { ...skip(code, 'Agent memory is disabled'), details: { mode: 'disabled' } };
+  }
+  return {
+    code,
+    status: 'valid',
+    blocking: false,
+    message: 'Agent memory is enabled; retrieval mode is detected when a run starts memory',
+    details: { mode: 'not_detected', hostedEmbeddings: false },
+    guidance: 'The run log reports it as "memory: retrieval mode <mode>".'
+  };
+}
+
 function checkQueueOwner(root: string | null, options: PreflightOptions): PreflightCheck {
   const code = 'queue.owner';
   if (!options.daemon) return skip(code, 'Only serve needs to own the queue');
@@ -347,9 +364,14 @@ export async function runPreflight(options: PreflightOptions): Promise<Preflight
   checks.push(checkBaseRef(root, options.baseBranch, config, env), configFile);
   if (config) {
     const mode = parseSandboxMode(config.project?.bashSandbox);
-    checks.push(checkConfigValues(config, mode), checkWebhook(config, env, Boolean(options.daemon)), checkSandbox(mode, options));
+    checks.push(
+      checkConfigValues(config, mode),
+      checkWebhook(config, env, Boolean(options.daemon)),
+      checkSandbox(mode, options),
+      checkMemoryRetrieval(config)
+    );
   } else {
-    for (const code of ['config.values', 'config.webhook', 'sandbox.tools'] as const) {
+    for (const code of ['config.values', 'config.webhook', 'sandbox.tools', 'memory.retrieval'] as const) {
       checks.push(skip(code, CONFIG_UNREADABLE));
     }
   }

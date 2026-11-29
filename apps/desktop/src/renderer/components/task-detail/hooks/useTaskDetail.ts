@@ -3,7 +3,7 @@ import { useState, useRef, useEffect, useLayoutEffect, useCallback } from 'react
 import { useProjectStore } from '../../../stores/project-store';
 import { useSettingsStore } from '../../../stores/settings-store';
 import { checkTaskRunning, isIncompleteHumanReview, getTaskProgress, useTaskStore, loadTasks, hasRecentActivity } from '../../../stores/task-store';
-import type { Task, TaskLogs, TaskLogPhase, WorktreeStatus, WorktreeDiff, MergeConflict, MergeStats, GitConflictInfo, ImageAttachment, IPCResult } from '../../../../shared/types';
+import type { Task, TaskLogs, TaskLogPhase, WorktreeStatus, WorktreeDiff, MergeConflict, MergeStats, GitConflictInfo, IPCResult } from '../../../../shared/types';
 import { applyLogsDelta } from './applyLogsDelta';
 
 /**
@@ -83,9 +83,6 @@ async function requestWorkspaceCheck<T>(request: () => Promise<IPCResult<T>>, fa
 }
 
 export function useTaskDetail({ task }: UseTaskDetailOptions) {
-  const [feedback, setFeedback] = useState('');
-  const [feedbackImages, setFeedbackImages] = useState<ImageAttachment[]>([]);
-  const [isSubmitting, setIsSubmitting] = useState(false);
   const [activeTab, setActiveTab] = useState('overview');
   const [isUserScrolledUp, setIsUserScrolledUp] = useState(false);
   const [isStuck, setIsStuck] = useState(false);
@@ -103,15 +100,9 @@ export function useTaskDetail({ task }: UseTaskDetailOptions) {
   const statusRequestSeqRef = useRef(0);
   const diffRequestSeqRef = useRef(0);
   const previewRequestSeqRef = useRef(0);
-  const [isMerging, setIsMerging] = useState(false);
-  const [isDiscarding, setIsDiscarding] = useState(false);
   const [showDiscardDialog, setShowDiscardDialog] = useState(false);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const [showDiffDialog, setShowDiffDialog] = useState(false);
-  const [stageOnly, setStageOnly] = useState(false); // Default to full merge for proper cleanup (fixes #243)
-  const [stagedSuccess, setStagedSuccess] = useState<string | null>(null);
-  const [stagedProjectPath, setStagedProjectPath] = useState<string | undefined>(undefined);
-  const [suggestedCommitMessage, setSuggestedCommitMessage] = useState<string | undefined>(undefined);
   const [phaseLogs, setPhaseLogs] = useState<TaskLogs | null>(null);
   const [isLoadingLogs, setIsLoadingLogs] = useState(false);
   const [expandedPhases, setExpandedPhases] = useState<Set<TaskLogPhase>>(new Set());
@@ -129,7 +120,6 @@ export function useTaskDetail({ task }: UseTaskDetailOptions) {
   const [isLoadingPreview, setIsLoadingPreview] = useState(false);
   const [showConflictDialog, setShowConflictDialog] = useState(false);
   const [showPRDialog, setShowPRDialog] = useState(false);
-  const [isCreatingPR, setIsCreatingPR] = useState(false);
 
   const currentProject = useProjectStore((state) => {
     const currentProjectId = state.activeProjectId || state.selectedProjectId;
@@ -232,11 +222,6 @@ export function useTaskDetail({ task }: UseTaskDetailOptions) {
       setIsUserScrolledUp(false);
     }
   }, [activeTab]);
-
-  // Reset feedback images when task changes to prevent image leakage between tasks
-  useEffect(() => {
-    setFeedbackImages([]);
-  }, []);
 
   // zeenha fork: Only the latest request for each check can publish for the active task.
   const runStatusCheck = useCallback(async (preserveOnError = false) => {
@@ -397,26 +382,6 @@ export function useTaskDetail({ task }: UseTaskDetailOptions) {
     });
   }, []);
 
-  // Add a feedback image
-  const addFeedbackImage = useCallback((image: ImageAttachment) => {
-    setFeedbackImages(prev => [...prev, image]);
-  }, []);
-
-  // Add multiple feedback images at once
-  const addFeedbackImages = useCallback((images: ImageAttachment[]) => {
-    setFeedbackImages(prev => [...prev, ...images]);
-  }, []);
-
-  // Remove a feedback image by ID
-  const removeFeedbackImage = useCallback((imageId: string) => {
-    setFeedbackImages(prev => prev.filter(img => img.id !== imageId));
-  }, []);
-
-  // Clear all feedback images
-  const clearFeedbackImages = useCallback(() => {
-    setFeedbackImages([]);
-  }, []);
-
   // zeenha fork: Refresh status through the same guard used by the initial check and retries.
   const loadMergePreview = useCallback(async () => {
     const taskId = task.id;
@@ -444,11 +409,6 @@ export function useTaskDetail({ task }: UseTaskDetailOptions) {
   // Handle "Review Again" - clears staged state and reloads worktree info
   const handleReviewAgain = useCallback(async () => {
     if (activeTaskIdRef.current !== task.id) return;
-
-    // Clear staged success state if it was set in this session
-    setStagedSuccess(null);
-    setStagedProjectPath(undefined);
-    setSuggestedCommitMessage(undefined);
 
     // Reset merge preview to force re-check
     previewRequestSeqRef.current++;
@@ -555,9 +515,6 @@ export function useTaskDetail({ task }: UseTaskDetailOptions) {
 
   return {
     // State
-    feedback,
-    feedbackImages,
-    isSubmitting,
     activeTab,
     isUserScrolledUp,
     isStuck,
@@ -575,15 +532,9 @@ export function useTaskDetail({ task }: UseTaskDetailOptions) {
     worktreeDiffCheck,
     isLoadingWorktree: worktreeStatusCheck.state === 'loading',
     isLoadingWorktreeDiff: worktreeDiffCheck.state === 'loading',
-    isMerging,
-    isDiscarding,
     showDiscardDialog,
     workspaceError,
     showDiffDialog,
-    stageOnly,
-    stagedSuccess,
-    stagedProjectPath,
-    suggestedCommitMessage,
     phaseLogs,
     isLoadingLogs,
     expandedPhases,
@@ -600,13 +551,9 @@ export function useTaskDetail({ task }: UseTaskDetailOptions) {
     isLoadingPreview,
     showConflictDialog,
     showPRDialog,
-    isCreatingPR,
     isLoadingPlan,
 
     // Setters
-    setFeedback,
-    setFeedbackImages,
-    setIsSubmitting,
     setActiveTab,
     setIsUserScrolledUp,
     setIsStuck,
@@ -618,15 +565,9 @@ export function useTaskDetail({ task }: UseTaskDetailOptions) {
     setWorktreeChangesInfo,
     setIsCheckingChanges,
     setIsEditDialogOpen,
-    setIsMerging,
-    setIsDiscarding,
     setShowDiscardDialog,
     setWorkspaceError,
     setShowDiffDialog,
-    setStageOnly,
-    setStagedSuccess,
-    setStagedProjectPath,
-    setSuggestedCommitMessage,
     setPhaseLogs,
     setIsLoadingLogs,
     setExpandedPhases,
@@ -634,7 +575,6 @@ export function useTaskDetail({ task }: UseTaskDetailOptions) {
     setIsLoadingPreview,
     setShowConflictDialog,
     setShowPRDialog,
-    setIsCreatingPR,
 
     // Handlers
     handleLogsScroll,
@@ -643,10 +583,6 @@ export function useTaskDetail({ task }: UseTaskDetailOptions) {
     loadMergePreview,
     retryWorktreeStatus,
     retryWorktreeDiff,
-    addFeedbackImage,
-    addFeedbackImages,
-    removeFeedbackImage,
-    clearFeedbackImages,
     handleReviewAgain,
     reloadPlanForIncompleteTask,
   };

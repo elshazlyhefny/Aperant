@@ -177,14 +177,18 @@ The command never reads the desktop app's settings. Credentials come from the en
   "writeback": {
     "github": true,
     "gitlab": false,
-    "linear": false,
+    "linear": { "enabled": true, "transitionOnReview": true, "transitionStateName": "In Review" },
     "jira": { "enabled": false, "comment": true, "transitionOnReview": false, "transitionStatusName": "In Review" },
     "azureBoards": { "enabled": false, "transitionOnReview": false, "transitionStateName": "Resolved" }
   }
 }
 ```
 
-Setting `linear` to `true` enables comments only; moving a Linear issue to another workflow state is desktop-only.
+- Omit `linear` or set it to `false` to turn off Linear write-back. Set it to `true` to post comments only, as before.
+- In the object form, `enabled: true` enables comments. With `transitionOnReview: true` as well, the issue moves only on a `review_ready` outcome. Failed, blocked, paused and stopped runs never move the issue.
+- Whenever `transitionOnReview` is `true`, `transitionStateName` is required. It must be non-blank, at most 100 characters and free of control characters. The name is checked when the config loads: an invalid name makes `run` exit with code 1 and prevents `serve` from starting.
+- The name is matched only against workflow states in the issue's own team, ignoring case and surrounding spaces. `LINEAR_API_KEY` must have permission to update issues.
+- The move has its own [`issue_transition` delivery receipt](#delivery-receipts), separate from the comment receipt. Reasons can include `state_unavailable`, `rejected` or `lookup_failed`. The move result never changes the task status or exit code.
 
 See [notifications-and-webhooks.md](notifications-and-webhooks.md#reporting-back-to-the-issue-tracker-write-back) for the credentials, CI fallbacks and rules.
 
@@ -236,9 +240,23 @@ These match the app:
 
 Differences from the app:
 
-- Memory is on, as in the app, but it lives in a separate file per project, `.auto-claude/memory.db` in the main checkout, not in the app's data folder. Memories recorded by the CLI are not shown in the app, and the CLI does not see the app's memories. Embeddings use a local Ollama model when one is running and an offline fallback otherwise; the app's hosted embedding settings are not read. Set `"memory": { "enabled": false }` in the `--config` file to turn memory off.
+- Memory is on, as in the app, but it lives in a separate file per project, `.auto-claude/memory.db` in the main checkout, not in the app's data folder. Memories recorded by the CLI are not shown in the app, and the CLI does not see the app's memories. Retrieval uses a local Ollama embedding model when one is available, or keyword search otherwise. Headless runs do not read the app's hosted embedding settings or use hosted embeddings. Set `"memory": { "enabled": false }` in the `--config` file to turn memory off.
 - No desktop notifications.
 - The task's status is not shown in the Kanban board.
+
+To see the memory mode in the run log, use `--verbose` for text output or look
+for `type: "log"` events in `--json` output. When memory first initializes, the
+log shows `memory: retrieval mode <mode>` with ` (reason: <code>)` appended if
+there is a fallback reason. For example:
+
+```text
+memory: retrieval mode local_embeddings
+memory: retrieval mode keyword (reason: ollama_unreachable)
+```
+
+The mode is logged once per database per process, so `serve` does not repeat
+it when later tasks reuse the same database. When memory is off, each run logs
+`memory: disabled` instead.
 
 ### GitHub Actions example
 
@@ -373,6 +391,7 @@ Pass a spec id or a path to a spec directory inside the selected checkout's `.au
 | `config.values` | Project settings such as `bashSandbox` and `webFetchProvider` are recognized. |
 | `config.webhook` | The webhook is checked locally, without sending anything. Invalid URLs warn for `run` and can block `serve`. |
 | `sandbox.tools` | The configured Bash sandbox mode is off or supported with its required tool available. |
+| `memory.retrieval` | Non-blocking, based on config only. Enabled memory reports `valid` with `details: { "mode": "not_detected", "hostedEmbeddings": false }`. Disabled memory reports `not_applicable` with `details: { "mode": "disabled" }`. The check does not open or create `memory.db` or probe Ollama. |
 | `queue.owner` | In daemon mode, checks whether another process holds the project queue lock. |
 | `spec.found` | The requested spec has a `spec.md` file. |
 | `spec.metadata` | `task_metadata.json` is readable and parses as JSON, or defaults are used. |
@@ -453,6 +472,68 @@ npm run cli -- queue <spec> ...
 - `new "<description>" --queue` does the same for a newly created spec, as an alternative to `--run`.
 - [`import github <issue-number>`](#importing-a-github-issue) creates a backlog task from one issue or finds the existing task. It does not queue the task.
 - Exit codes: 0 (ok) and 1 (error, such as an unknown spec or a task that is not in the backlog).
+
+## Why is a task waiting?
+
+```bash
+node apps/desktop/out/main/cli.js why [<spec>] [--project <dir>] [--json]
+
+# or, from apps/desktop
+npm run cli -- why 001-my-spec --json
+```
+
+`why` reads the current [`serve` daemon's](#running-the-queue-and-schedules-as-a-daemon) last queue snapshot. It does not start a worker, take the lock, change the queue, or contact a provider. Omit `<spec>` to see all tasks in the snapshot, or use an exact spec ID or unique prefix to inspect one task. If the task is not queued, the report gives its status (`queued: false` in JSON). If a queued task is missing from a fresh snapshot, `why` says it has not been evaluated yet (`evaluated: false`), not that it is ready.
+
+| Reason code | Meaning |
+|-------------|---------|
+| `dependencies` | One or more prerequisite tasks have not satisfied their dependency rules. |
+| `overlap_hold` | The queue is holding the task behind another task because of overlapping files. |
+| `scheduled` | The scheduler, not the normal queue, starts this task. |
+| `starting` | The queue owner is already starting the task. |
+| `promotion_failed` | The last attempt to start this task failed. |
+| `account_capacity` | No usable account capacity is available for the queue to proceed. |
+| `parallel_limit` | All configured parallel task slots are in use. |
+| `awaiting_pass` | The task is waiting for another queue pass; this does not promise a start. |
+| `owner_unavailable` | No readable diagnostics from the current queue owner. |
+| `diagnostics_stale` | The saved diagnostics no longer reflect the current queue owner. |
+
+For an account-capacity wait, `retryKind` describes the time:
+
+| Retry kind | Meaning |
+|------------|---------|
+| `known_reset` | A reported account reset time. |
+| `estimated_backoff` | A queue retry estimate, including retries scheduled before a distant reported reset. |
+| `unavailable` | No retry time is known. |
+
+`--json` prints one JSON line. Here it is formatted for readability; `evaluatedAt` and `retryAt` are Unix timestamps in milliseconds:
+
+```json
+{
+  "version": 1,
+  "projectId": "headless:/srv/my-project",
+  "state": "ok",
+  "specId": "001-my-spec",
+  "status": "queue",
+  "owner": { "kind": "daemon", "label": "daemon (pid 1234 on host build-01, since 2026-11-27T10:00:00.000Z)" },
+  "evaluatedAt": 1795773600000,
+  "maxParallelTasks": 3,
+  "inProgressCount": 1,
+  "tasks": [
+    {
+      "projectId": "headless:/srv/my-project",
+      "taskId": "001-my-spec",
+      "primary": "account_capacity",
+      "reasons": ["account_capacity"],
+      "retryKind": "estimated_backoff",
+      "retryAt": 1795773660000
+    }
+  ]
+}
+```
+
+The report is `owner_unavailable` if there is no readable queue lock, a live desktop owner holds it (see the board instead), or the daemon has not published a readable snapshot. The report is `diagnostics_stale` if the lock holder is stale, the snapshot belongs to a different owner or project, or it falls outside the freshness window (normally two minutes). In both cases `tasks` is empty; `why` never falls back to guesses from an inactive queue.
+
+Exit codes: 0 when a report was printed, including stale or unavailable diagnostics; 1 for errors such as an unknown or ambiguous spec or bad arguments.
 
 ## Importing a GitHub issue
 
@@ -554,6 +635,7 @@ Use [`check --daemon`](#checking-readiness-before-a-run) to report a conflicting
 
 - **The banner.** When another process holds a project's queue lock, that project's Kanban board shows "Queue is run by `<holder>`". The holder looks like `daemon (pid 1234 on host build-01, since 2026-11-27T10:00:00.000Z)` or `desktop app (...)` if another app instance holds the lock. The second line reads "The desktop queue and schedules are paused for it until it stops." The app takes the lock at startup. If the app holds it first, `serve` exits with code 3 (see [The lock](#the-lock)). The daemon banner appears when `serve` took the lock first and still holds it.
 - **What is paused in the app.** The app does not start queued tasks for this project. The daemon starts them instead, including tasks you queue from the app or with `queue <spec>`. The app's schedules do not create tasks, and **Run now** is refused. A due run stays due until the lock is released. The next schedule check applies the usual rules, including creating one catch-up task for [missed runs](recurring-tasks.md#missed-runs). The daemon runs schedules from [its own schedules file](#the-schedules-file), not the app's. Other projects are unaffected.
+- **Waiting tasks.** The board shows the daemon's per-task wait reasons while it owns the queue, using the same diagnostics as [`cli.js why`](#why-is-a-task-waiting).
 - **Opening a daemon-run task.** When the daemon holds the lock, the banner shows "Running in the daemon:" if any tasks in `.auto-claude/.locks/serve-running.json` are still **In Progress** on the board. Each listed task has a button. Click its name to open the task's detail dialog. Tasks that have left **In Progress** are not listed.
 - **Stop on daemon.** This replaces **Stop** on the task card and in the detail dialog footer, but only for tasks that are **In Progress** and listed by the daemon. Desktop-run tasks keep the normal **Stop**. The button writes the same request file as [`cli.js stop <spec>`](#stopping-one-task). There is no network port.
 - **Why it stays pending.** The button is disabled and reads "Stopping on daemon..." with the tooltip "Waiting for the daemon to stop this task". The daemon reads requests on its 30-second safety interval, so it can take about 30 seconds to pick up the request. The app checks every 2 seconds, for up to 3 minutes. It treats the task leaving **In Progress** as confirmation.

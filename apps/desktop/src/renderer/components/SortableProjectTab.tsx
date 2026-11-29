@@ -35,9 +35,9 @@ export function SortableProjectTab({
   const shortcutHint = tabIndex < 9 ? `${modKey}${tabIndex + 1}` : '';
   const closeShortcut = `${modKey}W`;
   const {
-    attributes,
     listeners,
     setNodeRef,
+    setActivatorNodeRef,
     transform,
     transition,
     isDragging
@@ -61,21 +61,39 @@ export function SortableProjectTab({
           ? 'max-w-[180px] sm:max-w-[220px] md:max-w-[280px]'
           : 'max-w-[120px] sm:max-w-[160px] md:max-w-[200px]',
         'border-r border-border last:border-r-0',
-        'touch-none transition-all duration-200',
+        'transition-all duration-200',
         isDragging && 'opacity-60 scale-[0.98] shadow-lg'
       )}
-      {...attributes}
     >
+      {/* zeenha fork: App.tsx registers only a PointerSensor, so the drag handle is pointer-only. */}
+      <div
+        ref={setActivatorNodeRef}
+        {...listeners}
+        aria-hidden="true"
+        className={cn(
+          'hidden sm:flex items-center self-stretch pl-1.5 pr-0.5 flex-shrink-0',
+          'cursor-grab active:cursor-grabbing touch-none'
+        )}
+      >
+        <div className="w-1 h-4 bg-muted-foreground rounded-full opacity-0 group-hover:opacity-60 transition-opacity" />
+      </div>
+
+      {/* zeenha fork: Use a native selector button for keyboard and screen-reader project navigation (task 008). */}
       <Tooltip delayDuration={200}>
         <TooltipTrigger asChild>
-          <div
+          <button
+            type="button"
+            onClick={onSelect}
+            data-project-selector={project.id}
+            aria-current={isActive ? 'true' : undefined}
             className={cn(
               'flex-1 flex items-center gap-1 sm:gap-2',
               // Responsive padding: tighter on mobile, normal on desktop
-              'px-2 sm:px-3 md:px-4 py-2 sm:py-2.5',
+              'pl-2 pr-2 sm:pl-1.5 sm:pr-3 md:pl-2 md:pr-4 py-2 sm:py-2.5',
               'text-xs sm:text-sm',
-              'min-w-0 truncate hover:bg-muted/50 transition-colors',
+              'text-left min-w-0 truncate hover:bg-muted/50 transition-colors',
               'border-b-2 border-transparent cursor-pointer',
+              'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
               isActive && [
                 'bg-background border-b-primary text-foreground',
                 'hover:bg-background'
@@ -85,22 +103,9 @@ export function SortableProjectTab({
                 'hover:text-foreground'
               ]
             )}
-            onClick={onSelect}
           >
-            {/* Drag handle - visible on hover, hidden on mobile */}
-            <div
-              {...listeners}
-              className={cn(
-                'hidden sm:block',
-                'opacity-0 group-hover:opacity-60 transition-opacity',
-                'cursor-grab active:cursor-grabbing',
-                'w-1 h-4 bg-muted-foreground rounded-full flex-shrink-0'
-              )}
-            />
-            <span className="truncate font-medium">
-              {project.name}
-            </span>
-          </div>
+            <span className="truncate font-medium">{project.name}</span>
+          </button>
         </TooltipTrigger>
         <TooltipContent side="bottom" className="flex items-center gap-2">
           <span>{project.name}</span>
@@ -152,7 +157,7 @@ export function SortableProjectTab({
               type="button"
               className={cn(
                 'h-5 w-5 sm:h-6 sm:w-6 p-0 mr-0.5 sm:mr-1',
-                'opacity-0 group-hover:opacity-100 focus-visible:opacity-100',
+                'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100',
                 'transition-opacity duration-200 rounded flex-shrink-0',
                 'hover:bg-destructive hover:text-destructive-foreground',
                 'flex items-center justify-center',

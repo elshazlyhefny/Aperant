@@ -15,10 +15,9 @@ const envConfig = {
   customMcpServerTrust: { evil: { approved: false, hash: 'abc123' } },
 };
 
-// Async lookups get the same headroom as the test (the Testing Library default is 1s).
-const WAIT = { timeout: 10_000 };
-
-describe('AgentTools approval UI', () => {
+// zeenha fork: rendering the full AgentTools tree in jsdom takes ~4s on its own, so the
+// 5s default timed out on a loaded full-suite run. The assertions are unchanged.
+describe('AgentTools approval UI', { timeout: 15_000 }, () => {
   beforeEach(() => {
     useProjectStore.setState({
       projects: [{ id: 'p1', name: 'P', path: '/p', autoBuildPath: '.auto-claude' }] as never,
@@ -39,21 +38,17 @@ describe('AgentTools approval UI', () => {
     expect(formatLaunchLine('npx', ['-y', 'a b'])).toBe('npx -y "a b"');
   });
 
-  // zeenha fork: this renders the full AgentTools panel (every agent row, Radix
-  // selects) and then opens the approval dialog in jsdom. That takes about 1s on an
-  // idle machine but passed the 5s default during the full parallel test:unit run,
-  // which made the verify gate fail. The assertions stay the same; only the time
-  // budget is larger, like other heavy tests here (engine.test.ts uses 15_000).
-  it('shows badge, exact command, and approves with the hash', { timeout: 20_000 }, async () => {
+  it('shows badge, exact command, and approves with the hash', async () => {
     render(<AgentTools />);
-    expect(await screen.findByTestId('mcp-not-approved-evil', {}, WAIT)).toBeTruthy();
+    expect(await screen.findByTestId('mcp-not-approved-evil')).toBeTruthy();
     fireEvent.click(screen.getByTestId('mcp-approve-evil'));
-    const line = await screen.findByTestId('mcp-approve-launch-line', {}, WAIT);
+    const line = await screen.findByTestId('mcp-approve-launch-line');
     expect(line.textContent).toBe('npx -y pkg "--flag=a b"');
     fireEvent.click(screen.getByTestId('mcp-approve-confirm'));
     await waitFor(() =>
-      expect((window as any).electronAPI.approveMcpServer).toHaveBeenCalledWith('p1', 'evil', 'abc123'),
-      WAIT
+      expect((window as any).electronAPI.approveMcpServer).toHaveBeenCalledWith('p1', 'evil', 'abc123')
     );
-  });
+    // zeenha fork: the first jsdom render of the full AgentTools page takes
+    // about 2s alone and passed 5s when the full suite ran on a loaded machine.
+  }, 15000);
 });

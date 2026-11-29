@@ -1,8 +1,8 @@
 /**
  * @vitest-environment jsdom
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import '../../../shared/i18n';
 import { AgentTools } from '../AgentTools';
 import { Toaster } from '../ui/toaster';
@@ -44,10 +44,22 @@ vi.setConfig({ testTimeout: 30000 });
 
 describe('AgentTools custom MCP delete confirmation', () => {
   beforeEach(() => {
+    // zeenha fork: Radix Toast starts a 5s auto-close timer and never clears it
+    // on unmount. Left pending, it fired after jsdom was torn down and threw
+    // "document is not defined" as an unhandled error, failing the whole run.
+    // Fake timers that still advance with real time let findBy/waitFor work,
+    // and afterEach drops whatever timer is left.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     useProjectStore.setState({
       projects: [{ id: 'p1', name: 'P', path: '/p', autoBuildPath: '.auto-claude' }] as never,
       selectedProjectId: 'p1',
     });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllTimers();
+    vi.useRealTimers();
   });
 
   it('opens a dialog naming the server and agent without deleting', async () => {

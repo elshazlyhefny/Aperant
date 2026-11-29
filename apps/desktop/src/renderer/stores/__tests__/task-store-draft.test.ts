@@ -79,4 +79,14 @@ describe('task draft persistence', () => {
     expect(loaded?.useWorktree).toBeUndefined();
     expect(loaded?.taskDependencies).toBeUndefined();
   });
+
+  it('loads legacy JSON without requiring branch or prerequisite fields', () => {
+    const legacyDraft = { ...base, title: 'Legacy draft' };
+    localStorage.setItem('task-creation-draft-p', JSON.stringify(legacyDraft));
+
+    const restoredDraft = loadDraft('p');
+
+    expect(restoredDraft).toEqual(legacyDraft);
+    expect(isDraftEmpty(restoredDraft)).toBe(false);
+  });
 });
