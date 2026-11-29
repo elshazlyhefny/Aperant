@@ -53,7 +53,12 @@ export interface HeadlessWebhookConfig {
 export interface HeadlessWritebackConfig {
   github?: boolean;
   gitlab?: boolean;
-  linear?: boolean;
+  /** Legacy `true` means comments only; the object form adds an opt-in review-state move. */
+  linear?: boolean | {
+    enabled?: boolean;
+    transitionOnReview?: boolean;
+    transitionStateName?: string;
+  };
   jira?: {
     enabled?: boolean;
     comment?: boolean;
@@ -101,6 +106,18 @@ export interface HeadlessProjectSettings {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Return why a Linear review-state target is unusable, or null if it is valid. */
+export function linearTransitionStateNameProblem(name: unknown): string | null {
+  if (name === undefined) return 'must be a non-blank state name';
+  if (typeof name !== 'string') return 'must be a string';
+  const trimmed = name.trim();
+  if (!trimmed) return 'must be a non-blank state name';
+  if (trimmed.length > 100) return 'must be at most 100 characters';
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: reject even controls that trimming would remove
+  if (/[\u0000-\u001f\u007f]/.test(name)) return 'must not contain control characters';
+  return null;
 }
 
 /** Load the optional --config file. Missing path = defaults; a bad explicit file throws. */
@@ -218,13 +235,48 @@ export function loadHeadlessConfig(configPath?: string): HeadlessConfig {
       throw new Error(`Config file ${configPath}: writeback must be an object`);
     }
     const writeback: HeadlessWritebackConfig = {};
-    for (const key of ['github', 'gitlab', 'linear'] as const) {
+    for (const key of ['github', 'gitlab'] as const) {
       const value = raw.writeback[key];
       if (value === undefined) continue;
       if (typeof value !== 'boolean') {
         throw new Error(`Config file ${configPath}: writeback.${key} must be a boolean`);
       }
       writeback[key] = value;
+    }
+    const linear = raw.writeback.linear;
+    if (typeof linear === 'boolean') {
+      writeback.linear = linear;
+    } else if (linear !== undefined) {
+      if (!isRecord(linear)) {
+        throw new Error(`Config file ${configPath}: writeback.linear must be a boolean or an object`);
+      }
+      const parsed: Exclude<HeadlessWritebackConfig['linear'], boolean | undefined> = {};
+      for (const key of ['enabled', 'transitionOnReview'] as const) {
+        const value = linear[key];
+        if (value === undefined) continue;
+        if (typeof value !== 'boolean') {
+          throw new Error(`Config file ${configPath}: writeback.linear.${key} must be a boolean`);
+        }
+        parsed[key] = value;
+      }
+      const { transitionStateName } = linear;
+      if (transitionStateName !== undefined && typeof transitionStateName !== 'string') {
+        throw new Error(`Config file ${configPath}: writeback.linear.transitionStateName must be a string`);
+      }
+      // zeenha fork: the move is opt-in. Reject unsafe names rather than letting
+      // normalization silently change the target or substitute 'In Review'.
+      if (parsed.transitionOnReview === true) {
+        const problem = linearTransitionStateNameProblem(transitionStateName);
+        if (problem !== null) {
+          throw new Error(
+            `Config file ${configPath}: writeback.linear.transitionStateName ${problem} when transitionOnReview is true`,
+          );
+        }
+      }
+      if (transitionStateName !== undefined) {
+        parsed.transitionStateName = parsed.transitionOnReview === true ? transitionStateName.trim() : transitionStateName;
+      }
+      writeback.linear = parsed;
     }
     const jira = raw.writeback.jira;
     if (jira !== undefined) {
