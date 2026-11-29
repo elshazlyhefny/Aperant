@@ -10,6 +10,14 @@ vi.mock('electron', () => ({
   BrowserWindow: vi.fn(),
 }));
 
+// A cold getToolPath('git') runs the full CLI tool detection (several
+// synchronous spawns), which on a loaded full-suite run pushed this test past
+// its 5s timeout. The test already runs git by name, so resolve it the same way.
+vi.mock('../../cli-tool-manager', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../cli-tool-manager')>()),
+  getToolPath: (tool: string) => tool,
+}));
+
 import { projectStore } from '../../project-store';
 import { AgentManager } from '../agent-manager';
 import { getTaskWorktreePath } from '../../worktree-paths';

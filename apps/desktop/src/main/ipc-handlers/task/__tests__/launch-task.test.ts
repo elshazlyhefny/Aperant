@@ -20,6 +20,15 @@ vi.mock('../../../claude-profile-manager', () => ({ initializeClaudeProfileManag
 const worktree = vi.hoisted(() => ({ find: vi.fn((): string | null => null) }));
 vi.mock('../../../worktree-paths', () => ({ findTaskWorktree: worktree.find }));
 
+// resolveBaseBranch falls back to git trunk detection when nothing else names a
+// branch. A cold getToolPath('git') runs the full CLI tool detection (several
+// synchronous spawns), which on a loaded full-suite run pushed that test past
+// its 5s timeout. Resolve git by name, as the system PATH would.
+vi.mock('../../../cli-tool-manager', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../cli-tool-manager')>()),
+  getToolPath: (tool: string) => tool,
+}));
+
 const settings = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
 vi.mock('../../../settings-utils', () => ({ readSettingsFile: () => settings.value }));
 

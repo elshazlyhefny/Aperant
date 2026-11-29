@@ -23,6 +23,15 @@ vi.mock('electron', () => ({
   }
 }));
 
+// vi.resetModules() below drops the CLI tool cache before every test, so each
+// getTasks() redid a cold getToolPath('git') detection (several synchronous
+// spawns). That made every test take seconds and pushed many past their 5s
+// timeout on a loaded full-suite run. Resolve git by name, as PATH would.
+vi.mock('../cli-tool-manager', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../cli-tool-manager')>()),
+  getToolPath: (tool: string) => tool,
+}));
+
 // Setup test directories with unique secure temp dir
 function setupTestDirs(): void {
   // Create a unique, secure temporary directory

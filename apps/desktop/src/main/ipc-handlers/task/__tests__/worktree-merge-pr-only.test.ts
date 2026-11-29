@@ -24,6 +24,15 @@ vi.mock('electron', () => ({
   app: { getPath: () => os.tmpdir(), isPackaged: false, on: vi.fn() },
 }));
 
+// Past the guard the handler runs git. A cold getToolPath('git') runs the full
+// CLI tool detection (several synchronous spawns), which on a loaded
+// full-suite run pushed the positive control past its 5s timeout. Resolve git
+// by name, as the system PATH would; the guard under test does not use it.
+vi.mock('../../../cli-tool-manager', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../cli-tool-manager')>()),
+  getToolPath: (tool: string) => tool,
+}));
+
 const ref = vi.hoisted(() => ({ settings: {} as Record<string, unknown>, path: '' }));
 vi.mock('../shared', () => ({
   findTaskAndProject: () => ({
