@@ -196,6 +196,8 @@ export interface TaskMetadata {
   sourceType?: 'ideation' | 'manual' | 'imported' | 'insights' | 'roadmap' | 'linear' | 'github' | 'gitlab' | 'jira' | 'azure_boards' | 'schedule';
   scheduleId?: string;  // Recurring schedule that created this task
   scheduledFor?: number;  // Epoch ms of the schedule occurrence
+  // zeenha fork: Run now tasks must never satisfy or block an automatic occurrence.
+  scheduleTrigger?: 'auto' | 'manual';
   ideationType?: string;  // e.g., 'code_improvements', 'security_hardening'
   ideaId?: string;  // Reference to original idea if converted
   featureId?: string;  // Reference to roadmap feature if from roadmap
