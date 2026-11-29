@@ -86,4 +86,19 @@ describe('isQueueAtCapacity with running AI review tasks', () => {
     expect(result).toEqual({ action: 'queued', success: true });
     expect(mockStartTask).not.toHaveBeenCalled();
   });
+
+  // zeenha fork: an in_progress card left over from a previous app run frees its slot
+  it('does not count an in_progress task the queue reports as idle', async () => {
+    const { useTaskQueueStore } = await import('../task-queue-store');
+    useTaskQueueStore.getState().setState({
+      projectId: 'p1',
+      maxParallelTasks: 2,
+      inProgressCount: 1,
+      idleInProgressTaskIds: ['left'],
+      queuedTaskIds: [],
+      skippedTaskIds: [],
+    });
+    mod.useTaskStore.setState({ tasks: [makeTask('left', 'in_progress'), makeTask('code', 'in_progress')] });
+    expect(mod.isQueueAtCapacity()).toBe(false);
+  });
 });
