@@ -892,6 +892,11 @@ export class AgentManager extends EventEmitter {
     return this.state.hasProcess(taskId);
   }
 
+  /** zeenha fork: whether an agent ran for the task since the app started. */
+  hasRunThisSession(taskId: string): boolean {
+    return this.state.hasStartedThisSession(taskId);
+  }
+
   /**
    * Get all running task IDs
    */
