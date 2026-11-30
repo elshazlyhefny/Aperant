@@ -133,7 +133,10 @@ export function classifySpecRun(input: RunInput): RunOutcome {
     return { kind: 'error', exitCode: EXIT_ERROR, reason: `aborted by ${abortSignal}` };
   }
 
-  const failed = events.find((e) => e.type === 'PLANNING_FAILED' || e.type === 'PHASE_ACCOUNT_UNAVAILABLE');
+  const pause = events.find((e) => e.type === 'PHASE_ACCOUNT_UNAVAILABLE');
+  if (pause) return { kind: 'error', exitCode: EXIT_ERROR, accountPaused: true, reason: field(pause, 'error') };
+
+  const failed = events.find((e) => e.type === 'PLANNING_FAILED');
   if (failed) {
     return { kind: 'error', exitCode: EXIT_ERROR, reason: field(failed, 'error') ?? 'planning failed' };
   }

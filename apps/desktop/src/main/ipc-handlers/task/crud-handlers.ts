@@ -233,8 +233,8 @@ export function registerTaskCRUDHandlers(agentManager: AgentManager): void {
         let finalTitle = updates.title;
         if (updates.title !== undefined && !updates.title.trim()) {
           const descriptionToUse = updates.description ?? task.description;
-          console.warn('[TASK_UPDATE] Title is empty, generating with Claude AI...');
-          finalTitle = await generateTitleWithFallback(descriptionToUse, 'TASK_UPDATE', taskId);
+          const mode = updates.metadata?.taskAgentMode ?? task.metadata?.taskAgentMode;
+          finalTitle = await generateTitleWithFallback(descriptionToUse, 'TASK_UPDATE', mode, taskId);
         }
 
         // Update implementation_plan.json

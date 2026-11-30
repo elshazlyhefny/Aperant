@@ -6,6 +6,7 @@ import { AUTO_BUILD_PATHS, getSpecsDir } from '../../../../shared/constants';
 import type { TaskMetadata } from '../../../../shared/types';
 import { mapStatusToPlanStatus } from '../../../../shared/utils/plan-status';
 import type { ScheduleTrigger } from '../../../schedule-occurrence';
+import { titleGenerator } from '../../../title-generator';
 import { createTaskSpec } from '../create-task';
 
 let projectPath: string;
@@ -52,6 +53,14 @@ function snapshot(dir: string) {
 }
 
 describe('desktop scheduled task creation', () => {
+  it('uses Codex naming for an untitled task when Codex is the default agent', async () => {
+    vi.mocked(titleGenerator.generateTitle).mockResolvedValueOnce('Refresh dependencies');
+    const result = await createTaskSpec('p1', '', description, metadata);
+
+    expect(titleGenerator.generateTitle).toHaveBeenCalledWith(description, 'openai');
+    expect(result.data).toMatchObject({ title: 'Refresh dependencies', metadata: { taskAgentMode: 'codex' } });
+  });
+
   it('commits prepared metadata, requirements and a queued plan, then reuses without rewriting', async () => {
     const created = await createScheduled('auto');
     expect(created).toMatchObject({ success: true, outcome: 'created', data: { status: 'queue' } });

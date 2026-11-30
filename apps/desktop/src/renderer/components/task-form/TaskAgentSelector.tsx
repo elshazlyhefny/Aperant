@@ -26,16 +26,25 @@ export function TaskAgentSelector({ value, onChange, isDefault, allowProfile = t
           }}>
           {allowProfile && <option value="profile">{t('taskAgent.profile')}</option>}
           <option value="claude">{t('taskAgent.claude')}</option>
-          <option value="codex">{t('taskAgent.codex')}</option>
+          <option value="codex">{t('taskAgent.codexOnly')}</option>
           <option value="both">{t('taskAgent.both')}</option>
         </select>
       </label>
+      {value?.mode === 'codex' && (
+        <p className="text-xs text-muted-foreground">{t('taskAgent.codexPhases')}</p>
+      )}
       {value && (
         <details>
           <summary className="cursor-pointer text-sm text-muted-foreground">{t('taskAgent.customize')}</summary>
           <div className="pt-3">
             <PhaseEditor config={value.phases} mode={value.mode}
               onChange={phases => onChange({ mode: value.mode, phases })} />
+            {isDefault && value.mode === 'codex' && (
+              <button type="button" className="mt-4 text-sm font-medium text-primary hover:underline"
+                onClick={() => onChange(taskAgentPreset('codex', settings))}>
+                {t('taskAgent.resetCodexPhases')}
+              </button>
+            )}
           </div>
         </details>
       )}

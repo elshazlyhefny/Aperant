@@ -20,7 +20,7 @@ const NO_CREDENTIALS_MESSAGE =
   'OPENAI_API_KEY, GOOGLE_GENERATIVE_AI_API_KEY, MISTRAL_API_KEY, GROQ_API_KEY, XAI_API_KEY, OPENROUTER_API_KEY, ' +
   'ZHIPU_API_KEY, AZURE_OPENAI_API_KEY; or pass --config with providerAccounts.';
 
-export const PREFLIGHT_SPEC_PHASES = ['planning', 'coding', 'qa'] as const;
+export const PREFLIGHT_SPEC_PHASES = ['spec', 'planning', 'coding', 'qa'] as const;
 type Phase = (typeof PREFLIGHT_SPEC_PHASES)[number] | 'default';
 
 interface CredentialOptions {

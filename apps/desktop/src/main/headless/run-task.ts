@@ -40,13 +40,14 @@ import { classifyRun, EXIT_ERROR } from './outcome';
 import type { RunOutcome } from './outcome';
 import { createProgressReporter } from './progress';
 import type { ResultInfo } from './progress';
-import { createHeadlessSpecInDir, HeadlessSpecAbortedError, readSpecTaskDescription } from './new-spec';
+import { createHeadlessSpecInDir, HeadlessSpecAbortedError, HeadlessSpecAccountPausedError } from './new-spec';
 import { readHeadlessRateLimits, recordHeadlessRateLimit, withHeadlessRateLimits } from './rate-limit-state';
 import {
   AUTO_BUILD_PATH,
   findGitRoot,
   HeadlessSetupError,
   providerPhaseModels,
+  readSpecTaskDescription,
   resolveDeliveryReceiptRoot,
   resolveHeadlessSpec,
 } from './shared';
@@ -231,6 +232,22 @@ export async function runHeadlessTaskDetailed(options: HeadlessRunOptions): Prom
       noPush: options.noPush,
     });
 
+    const resolveConnection = phaseConnectionResolver(readTaskMetadata(specDir), () => ({
+      accounts: withHeadlessRateLimits(config.providerAccounts, readHeadlessRateLimits(projectPath)),
+      priorityOrder: config.globalPriorityOrder ?? [],
+      codexTokenFilePath: config.codexTokenFilePath,
+      fallback: resolveHeadlessPhaseFallback,
+    }));
+    const resolvePhase: AgentExecutorConfig['resolvePhaseConnection'] = resolveConnection && (async (...args) => {
+      const connection = await resolveConnection(...args);
+      if (connection.apiKey && !secrets.includes(connection.apiKey)) secrets.push(connection.apiKey);
+      return connection;
+    });
+    const recordRateLimit: NonNullable<WorkerBridgeCoreOptions['recordRateLimit']> = async (accountId, resetAt) => {
+      const reset = await recordHeadlessRateLimit(projectPath, accountId, resetAt);
+      reporter.log(`Account ${accountId} hit a rate limit; skipping it until ${reset.toISOString()}`);
+    };
+
     // zeenha fork: spec creation for a folder without spec.md, before the build.
     if (pendingSpecDescription) {
       await createHeadlessSpecInDir({
@@ -239,6 +256,8 @@ export async function runHeadlessTaskDetailed(options: HeadlessRunOptions): Prom
         specDir,
         description: pendingSpecDescription,
         config,
+        resolvePhaseConnection: resolvePhase,
+        recordRateLimit,
         settings,
         reporter,
         secrets,
@@ -256,13 +275,6 @@ export async function runHeadlessTaskDetailed(options: HeadlessRunOptions): Prom
     // (3) model and credentials, before anything is created on disk
     const modelId = await resolveTaskModelId(specDir, 'planning', providerPhaseModels(config));
     const preferredProvider = resolveTaskPhaseProvider(specDir, 'planning');
-    const resolvePhase = phaseConnectionResolver(readTaskMetadata(specDir), () => ({
-      // zeenha fork: read per phase, so an account limited earlier in this run stays skipped.
-      accounts: withHeadlessRateLimits(config.providerAccounts, readHeadlessRateLimits(projectPath)),
-      priorityOrder: config.globalPriorityOrder ?? [],
-      codexTokenFilePath: config.codexTokenFilePath,
-      fallback: resolveHeadlessPhaseFallback,
-    }));
     const resolvedAuth: HeadlessAuthResult = resolvePhase
       ? { provider: preferredProvider ?? 'anthropic', modelId, auth: {} }
       : await resolveHeadlessAuth(modelId, preferredProvider, config, projectPath);
@@ -368,10 +380,7 @@ export async function runHeadlessTaskDetailed(options: HeadlessRunOptions): Prom
       // zeenha fork: record a rate limit where headless auth reads it back
       // (rate-limit-state.ts), so the next run or daemon task skips the account
       // until its reset. Never throws.
-      recordRateLimit: async (accountId, resetAt) => {
-        const reset = await recordHeadlessRateLimit(projectPath, accountId, resetAt);
-        reporter.log(`Account ${accountId} hit a rate limit; skipping it until ${reset.toISOString()}`);
-      },
+      recordRateLimit,
     };
     const bridge = options.createBridge ? options.createBridge(bridgeOptions) : new WorkerBridgeCore(bridgeOptions);
 
@@ -414,7 +423,10 @@ export async function runHeadlessTaskDetailed(options: HeadlessRunOptions): Prom
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     reporter.error(message);
-    const outcome: RunOutcome = { kind: 'error', exitCode: EXIT_ERROR, reason: message };
+    const outcome: RunOutcome = {
+      kind: 'error', exitCode: EXIT_ERROR, reason: message,
+      ...(error instanceof HeadlessSpecAccountPausedError && { accountPaused: true }),
+    };
     // zeenha fork: an aborted spec creation counts as an aborted run (the daemon requeues it).
     result = { exitCode: EXIT_ERROR, outcome, specId, aborted: error instanceof HeadlessSpecAbortedError };
   }

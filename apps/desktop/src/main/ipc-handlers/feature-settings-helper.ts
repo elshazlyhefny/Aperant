@@ -38,10 +38,10 @@ function resolveActiveProvider(settings: Partial<AppSettings>): BuiltinProvider 
   const priorityOrder = settings.globalPriorityOrder;
   const accounts = settings.providerAccounts;
 
-  if (!priorityOrder?.length || !accounts?.length) return undefined;
+  if (!accounts?.length) return undefined;
 
   // Walk priority order, find the first account that matches
-  for (const accountId of priorityOrder) {
+  for (const accountId of priorityOrder ?? []) {
     const account = accounts.find(a => a.id === accountId);
     if (account?.provider) {
       return account.provider as BuiltinProvider;
@@ -58,7 +58,7 @@ function resolveActiveProvider(settings: Partial<AppSettings>): BuiltinProvider 
  * Reads the active provider's per-provider config first, then falls back
  * to the legacy global featureModels/featureThinking, then to defaults.
  */
-export function getActiveProviderFeatureSettings(featureKey: FeatureKey): FeatureSettings {
+export function getActiveProviderFeatureSettings(featureKey: FeatureKey, provider?: BuiltinProvider): FeatureSettings {
   const settings = readSettingsFile();
   if (!settings) {
     return {
@@ -68,7 +68,7 @@ export function getActiveProviderFeatureSettings(featureKey: FeatureKey): Featur
   }
 
   // Try per-provider config first
-  const activeProvider = resolveActiveProvider(settings);
+  const activeProvider = provider ?? resolveActiveProvider(settings);
   if (activeProvider) {
     const providerConfig = settings.providerAgentConfig?.[activeProvider];
     if (providerConfig) {

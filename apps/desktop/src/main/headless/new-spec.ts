@@ -9,13 +9,13 @@
  * exists (a scheduled task created without spec.md), for runHeadlessTask.
  */
 
-import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 import type { AgentExecutorConfig, SerializableSessionConfig } from '../ai/agent/types';
 import { WorkerBridgeCore } from '../ai/agent/worker-bridge-core';
 import type { WorkerBridgeCoreOptions } from '../ai/agent/worker-bridge-core';
-import { serializeSecurityProfile } from '../ai/agent/task-session';
+import { resolveTaskModelId, resolveTaskPhaseProvider, serializeSecurityProfile } from '../ai/agent/task-session';
 import { resolveModelId } from '../ai/config/phase-config';
 import { tryLoadPrompt } from '../ai/prompts/prompt-loader';
 import { allocateSpecDir } from '../utils/spec-number-lock';
@@ -28,7 +28,7 @@ import type { HeadlessBridge } from './bridge-run';
 import { classifySpecRun, EXIT_ERROR, EXIT_SUCCESS } from './outcome';
 import { createProgressReporter } from './progress';
 import type { ProgressReporter } from './progress';
-import { AUTO_BUILD_PATH, findGitRoot, HeadlessSetupError } from './shared';
+import { AUTO_BUILD_PATH, findGitRoot, HeadlessSetupError, providerPhaseModels } from './shared';
 
 export interface HeadlessNewSpecOptions {
   /** Project root (or any directory inside it). Defaults to the current directory. */
@@ -141,6 +141,8 @@ interface SpecOrchestratorParams {
   description: string;
   settings: Pick<HeadlessProjectSettings, 'prOnlyLanding' | 'envPassthrough' | 'bashSandbox' | 'webFetchProvider'>;
   resolvedAuth: HeadlessAuthResult;
+  resolvePhaseConnection?: AgentExecutorConfig['resolvePhaseConnection'];
+  recordRateLimit?: WorkerBridgeCoreOptions['recordRateLimit'];
   reporter: ProgressReporter;
   workerPath?: string;
   createBridge?: (options: WorkerBridgeCoreOptions) => HeadlessBridge;
@@ -154,7 +156,7 @@ interface SpecOrchestratorParams {
  */
 async function runSpecOrchestrator(
   params: SpecOrchestratorParams,
-): Promise<{ reason: string; aborted: boolean } | undefined> {
+): Promise<{ reason: string; aborted: boolean; accountPaused?: boolean } | undefined> {
   const { projectPath, specId, specDir, description, settings, resolvedAuth, reporter } = params;
 
   // (6) session config, as in startSpecCreation
@@ -195,6 +197,8 @@ async function runSpecOrchestrator(
     taskId: specId,
     processType: 'spec-creation',
     session: sessionConfig,
+    resolvePhaseConnection: params.resolvePhaseConnection,
+    accountId: resolvedAuth.accountId,
   };
 
   // (7) bridge and outcome
@@ -204,6 +208,7 @@ async function runSpecOrchestrator(
       if (!workerPath) throw new Error('No worker path was supplied');
       return workerPath;
     },
+    recordRateLimit: params.recordRateLimit,
   };
   const bridge = params.createBridge ? params.createBridge(bridgeOptions) : new WorkerBridgeCore(bridgeOptions);
   reporter.log(`Creating spec ${specId} in ${specDir}`);
@@ -217,7 +222,11 @@ async function runSpecOrchestrator(
   });
   const outcome = classifySpecRun(runInput);
   if (outcome.kind !== 'success') {
-    return { reason: outcome.reason ?? 'Spec creation failed', aborted: runInput.abortSignal !== undefined };
+    return {
+      reason: outcome.reason ?? 'Spec creation failed',
+      aborted: runInput.abortSignal !== undefined,
+      accountPaused: outcome.accountPaused,
+    };
   }
 
   // (8) the spec must actually exist
@@ -231,24 +240,6 @@ async function runSpecOrchestrator(
   return undefined;
 }
 
-/**
- * zeenha fork: the task description stored in a spec folder that has no
- * spec.md yet (requirements.json, else the plan's description), or undefined.
- * Scheduled tasks store their description there instead of writing spec.md.
- */
-export function readSpecTaskDescription(specDir: string): string | undefined {
-  const read = (file: string, field: string): string | undefined => {
-    try {
-      const parsed = JSON.parse(readFileSync(path.join(specDir, file), 'utf-8')) as Record<string, unknown> | null;
-      const value = parsed?.[field];
-      return typeof value === 'string' && value.trim() ? value.trim() : undefined;
-    } catch {
-      return undefined;
-    }
-  };
-  return read('requirements.json', 'task_description') ?? read('implementation_plan.json', 'description');
-}
-
 /** Spec creation was stopped by an abort signal (daemon stop, token budget). */
 export class HeadlessSpecAbortedError extends Error {
   constructor(message: string) {
@@ -257,6 +248,8 @@ export class HeadlessSpecAbortedError extends Error {
   }
 }
 
+export class HeadlessSpecAccountPausedError extends HeadlessSetupError {}
+
 export interface HeadlessSpecInDirOptions {
   projectPath: string;
   specId: string;
@@ -264,6 +257,8 @@ export interface HeadlessSpecInDirOptions {
   specDir: string;
   description: string;
   config: HeadlessConfig;
+  resolvePhaseConnection?: SpecOrchestratorParams['resolvePhaseConnection'];
+  recordRateLimit?: SpecOrchestratorParams['recordRateLimit'];
   settings: SpecOrchestratorParams['settings'];
   reporter: ProgressReporter;
   /** Receives the resolved API key, so the caller's reporter redacts it. */
@@ -279,11 +274,16 @@ export interface HeadlessSpecInDirOptions {
  * orchestrator call createHeadlessSpec makes, without allocating a folder.
  * The desktop does the same for a task without spec.md (launchTask ->
  * startSpecCreation). Throws HeadlessSetupError on failure and
- * HeadlessSpecAbortedError when the signal aborted it.
+ * HeadlessSpecAbortedError when the signal aborted it, or
+ * HeadlessSpecAccountPausedError when its assigned accounts are unavailable.
  */
 export async function createHeadlessSpecInDir(options: HeadlessSpecInDirOptions): Promise<void> {
-  const modelId = resolveModelId('sonnet');
-  const resolvedAuth = await resolveHeadlessAuth(modelId, null, options.config);
+  const { specDir, projectPath, config } = options;
+  const modelId = await resolveTaskModelId(specDir, 'spec', providerPhaseModels(config));
+  const provider = resolveTaskPhaseProvider(specDir, 'spec');
+  const resolvedAuth: HeadlessAuthResult = options.resolvePhaseConnection
+    ? { provider: provider ?? 'anthropic', modelId, auth: {} }
+    : await resolveHeadlessAuth(modelId, provider, config, projectPath);
   if (resolvedAuth.auth.apiKey && !options.secrets.includes(resolvedAuth.auth.apiKey)) {
     options.secrets.push(resolvedAuth.auth.apiKey);
   }
@@ -293,5 +293,7 @@ export async function createHeadlessSpecInDir(options: HeadlessSpecInDirOptions)
     return;
   }
   const message = `Spec creation failed: ${failure.reason}`;
-  throw failure.aborted ? new HeadlessSpecAbortedError(message) : new HeadlessSetupError(message);
+  if (failure.aborted) throw new HeadlessSpecAbortedError(message);
+  if (failure.accountPaused) throw new HeadlessSpecAccountPausedError(message);
+  throw new HeadlessSetupError(message);
 }

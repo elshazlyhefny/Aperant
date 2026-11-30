@@ -378,7 +378,7 @@ The desktop app resolves a task's base branch differently; see [Which base branc
 
 By default, `check` looks for a Git repository with a commit and a locally available base ref (remote-tracking `origin/<base>` or local `<base>`). It does not fetch. It also checks the config file and recognized settings, webhook configuration, availability of tools for the selected Bash sandbox mode, and local credentials for a default run.
 
-Pass a spec id or a path to a spec directory inside the selected checkout's `.auto-claude/specs/` to check that `spec.md` exists, inspect metadata, report the [effective token budget](#token-budget), and check local credential configuration for the planning, coding and QA phases instead of the default run.
+Pass a spec id or a path to a spec directory inside the selected checkout's `.auto-claude/specs/` to check task metadata, the [effective token budget](#token-budget), and local credentials for planning, coding and QA. If the task has a saved description and still needs a spec, the report also checks credentials for spec creation.
 
 ### Stable check codes
 
@@ -393,10 +393,11 @@ Pass a spec id or a path to a spec directory inside the selected checkout's `.au
 | `sandbox.tools` | The configured Bash sandbox mode is off or supported with its required tool available. |
 | `memory.retrieval` | Non-blocking, based on config only. Enabled memory reports `valid` with `details: { "mode": "not_detected", "hostedEmbeddings": false }`. Disabled memory reports `not_applicable` with `details: { "mode": "disabled" }`. The check does not open or create `memory.db` or probe Ollama. |
 | `queue.owner` | In daemon mode, checks whether another process holds the project queue lock. |
-| `spec.found` | The requested spec has a `spec.md` file. |
+| `spec.found` | The requested task has a `spec.md` file or a saved description from which to create one. |
 | `spec.metadata` | `task_metadata.json` is readable and parses as JSON, or defaults are used. |
 | `budget.effective` | The effective token limit, or unlimited (`details.tokenBudget` is `null`). |
 | `credentials.default` | Local credential configuration for a default run when no spec is supplied. |
+| `credentials.spec` | Local credential configuration for spec creation when the task still needs a spec. |
 | `credentials.planning` | Local credential configuration for the spec's planning phase. |
 | `credentials.coding` | Local credential configuration for the spec's coding phase. |
 | `credentials.qa` | Local credential configuration for the spec's QA phase. |

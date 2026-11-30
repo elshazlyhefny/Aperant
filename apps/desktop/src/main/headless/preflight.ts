@@ -21,7 +21,7 @@ import {
 import { type HeadlessConfig, loadHeadlessConfig } from './config';
 import { resolveBaseRef, revParse } from './git-probe';
 import { checkPhaseCredentials, PREFLIGHT_SPEC_PHASES } from './preflight-credentials';
-import { resolveHeadlessSpec } from './shared';
+import { readSpecTaskDescription, resolveHeadlessSpec } from './shared';
 import { resolveHeadlessWebhook, resolveServeWebhookSettings } from './webhook';
 
 export { resolveBaseRef, revParse } from './git-probe';
@@ -40,6 +40,7 @@ export const PREFLIGHT_CHECK_CODES = [
   'spec.metadata',
   'budget.effective',
   'credentials.default',
+  'credentials.spec',
   'credentials.planning',
   'credentials.coding',
   'credentials.qa',
@@ -258,7 +259,7 @@ function isBlocking(check: PreflightCheck): boolean {
   return check.status === 'unavailable' && check.blocking;
 }
 
-function checkSpec(root: string, spec: string): { check: PreflightCheck; specId: string; specDir?: string } {
+function checkSpec(root: string, spec: string): { check: PreflightCheck; specId: string; specDir?: string; needsSpec?: boolean } {
   const code = 'spec.found';
   const specId = path.basename(spec);
   let resolved: ReturnType<typeof resolveHeadlessSpec>;
@@ -281,8 +282,17 @@ function checkSpec(root: string, spec: string): { check: PreflightCheck; specId:
         }
       };
     }
-  } catch {
-    // The spec directory or file is missing or inaccessible.
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT' && readSpecTaskDescription(resolved.specDir)) {
+      return {
+        ...resolved,
+        needsSpec: true,
+        check: {
+          code, status: 'valid', blocking: false, message: 'The run will create a spec from the saved description',
+          details: { specId: resolved.specId },
+        },
+      };
+    }
   }
   return {
     specId: resolved.specId,
@@ -395,9 +405,9 @@ export async function runPreflight(options: PreflightOptions): Promise<Preflight
       ? skip('credentials.default', 'Only checked without a spec')
       : await checkPhaseCredentials({ phase: 'default', config, env }));
   for (const phase of PREFLIGHT_SPEC_PHASES) {
-    checks.push(config && specDir
+    checks.push(config && specDir && (phase !== 'spec' || spec?.needsSpec)
       ? await checkPhaseCredentials({ phase, specDir, config, env })
-      : skip(`credentials.${phase}`, config ? specSkipReason : CONFIG_UNREADABLE));
+      : skip(`credentials.${phase}`, !config ? CONFIG_UNREADABLE : specDir ? 'Spec already exists' : specSkipReason));
   }
   checks.push(config
     ? {

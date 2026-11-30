@@ -95,7 +95,7 @@ beforeEach(async () => {
 });
 afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
 
-async function run(mode: TaskAgentMode, spec = false) {
+async function run(mode: TaskAgentMode, spec = false, codexTokenFilePath?: string) {
   vi.resetModules();
   const workerExitListeners = new Set(process.rawListeners('exit'));
   const { WorkerBridgeCore } = await import('../worker-bridge-core');
@@ -103,7 +103,9 @@ async function run(mode: TaskAgentMode, spec = false) {
   await writeFile(join(dir, 'task_metadata.json'), JSON.stringify(metadata));
   const config: AgentExecutorConfig = {
     taskId: 'test', processType: spec ? 'spec-creation' : 'task-execution',
-    resolvePhaseConnection: phaseConnectionResolver(metadata, () => ({ accounts, priorityOrder: [], fallback: async () => null })),
+    resolvePhaseConnection: phaseConnectionResolver(metadata, () => ({
+      accounts, priorityOrder: [], codexTokenFilePath, fallback: async () => null,
+    })),
     session: { agentType: spec ? 'spec_orchestrator' : 'build_orchestrator',
       specDir: dir, projectDir: dir, toolContext: { cwd: dir, specDir: dir, projectDir: dir },
       modelId: metadata.model, provider: metadata.provider, systemPrompt: 'Test',
@@ -141,6 +143,31 @@ it.each(['claude', 'codex', 'both'] as const)('runs a %s task from specification
     if (expected === 'openai') expect(call.model).toBe('gpt-6.2-sol');
     else expect(call.model).toMatch(/^claude-/);
   }
+}, 20000);
+
+it('runs both QA agents on the Codex subscription after a Codex-only build', async () => {
+  const tokenFile = join(dir, 'codex-auth.json');
+  await writeFile(tokenFile, JSON.stringify({ access_token: 'fixture', expires_at: Date.now() + 3_600_000 }));
+  addAccount('openai');
+  accounts[0] = { ...accounts[0], authType: 'oauth', billingModel: 'subscription', apiKey: undefined };
+  const completed = harness.runModel.getMockImplementation();
+  let reviewed = false;
+  harness.runModel.mockImplementation(async (session: SessionConfig, ...rest: unknown[]) => {
+    const result = await completed?.(session, ...rest);
+    if (session.agentType === 'qa_reviewer' && !reviewed) {
+      reviewed = true;
+      await writeFile(join(dir, 'qa_report.md'), 'Status: FAILED');
+    }
+    return result;
+  });
+
+  expect((await run('codex', true, tokenFile)).code).toBe(0);
+  expect((await run('codex', false, tokenFile)).events.map(event => event.type)).toContain('QA_PASSED');
+  const { sessions } = JSON.parse(await readFile(join(dir, 'run_metrics.json'), 'utf8'));
+  expect(sessions.filter((session: { phase: string }) => session.phase === 'qa').map((session: { agentType: string }) => session.agentType))
+    .toEqual(['qa_reviewer', 'qa_fixer', 'qa_reviewer']);
+  expect(new Set(calls.map(call => call.provider))).toEqual(new Set(['openai.responses']));
+  expect(calls.every(call => call.key === 'codex-oauth-placeholder')).toBe(true);
 }, 20000);
 
 it('pauses at coding and resumes the saved plan on Codex before Claude QA', async () => {
@@ -217,10 +244,13 @@ it('continues a rate-limited coding phase on the next account of the same provid
   expect(calls.find(c => c.phase === 'qa')?.key).toBe('fixture-anthropic-2');
 }, 20000);
 
-it('pauses rate-limited Codex coding and resumes it before running Claude QA', async () => {
-  addAccount('anthropic');
+it.each([
+  { mode: 'both', qaAccount: 'fixture-anthropic' },
+  { mode: 'codex', qaAccount: 'fixture-openai' },
+] as const)('pauses rate-limited coding in $mode mode and resumes before QA', async ({ mode, qaAccount }) => {
+  if (mode === 'both') addAccount('anthropic');
   addAccount('openai');
-  await run('both', true);
+  await run(mode, true);
   calls = [];
   const completed = harness.runModel.getMockImplementation()!;
   harness.runModel.mockImplementation(async (session: SessionConfig) => {
@@ -228,7 +258,7 @@ it('pauses rate-limited Codex coding and resumes it before running Claude QA', a
     throw new Error(`Unexpected ${session.phase} session`);
   });
 
-  const result = await run('both');
+  const result = await run(mode);
 
   expect(result.code).toBe(3);
   expect(result.events).toContainEqual(expect.objectContaining({ type: 'PHASE_ACCOUNT_UNAVAILABLE', error: expect.stringContaining('coding') }));
@@ -240,12 +270,12 @@ it('pauses rate-limited Codex coding and resumes it before running Claude QA', a
   }));
 
   harness.runModel.mockImplementation(completed);
-  const resumed = await run('both');
+  const resumed = await run(mode);
 
   expect(resumed.code).toBe(0);
   expect(resumed.events.map(event => event.type)).toContain('QA_PASSED');
   expect(calls.map(call => [call.phase, call.key])).toEqual([
     ['coding', 'fixture-openai'],
-    ['qa', 'fixture-anthropic'],
+    ['qa', qaAccount],
   ]);
 }, 20000);

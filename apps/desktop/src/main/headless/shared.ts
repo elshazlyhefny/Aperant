@@ -4,7 +4,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { realpathSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 
 import { getSpecsDir } from '../../shared/constants';
@@ -90,6 +90,20 @@ export function resolveHeadlessSpec(projectRoot: string, spec: string): { specId
     throw new HeadlessSetupError(`Spec directory ${specDir} must be inside ${specsDir}`);
   }
   return { specId, specDir };
+}
+
+/** Scheduled tasks store a description before they have a spec.md. */
+export function readSpecTaskDescription(specDir: string): string | undefined {
+  const read = (file: string, field: string): string | undefined => {
+    try {
+      const parsed = JSON.parse(readFileSync(path.join(specDir, file), 'utf-8')) as Record<string, unknown> | null;
+      const value = parsed?.[field];
+      return typeof value === 'string' && value.trim() ? value.trim() : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  return read('requirements.json', 'task_description') ?? read('implementation_plan.json', 'description');
 }
 
 export function providerPhaseModels(config: HeadlessConfig) {
