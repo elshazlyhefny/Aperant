@@ -5,6 +5,9 @@
     "profile": "Use configured profile",
     "claude": "Claude",
     "codex": "Codex",
+    "codexOnly": "Codex only",
+    "codexPhases": "Codex handles the spec, planning, coding, and QA for this selection.",
+    "resetCodexPhases": "Use the OpenAI profile settings",
     "both": "Both",
     "customize": "Customize task phases",
     "phaseAgent": "Agent for {{phase}}"

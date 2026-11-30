@@ -1,6 +1,9 @@
 import { EventEmitter } from 'events';
 import { streamText } from 'ai';
+import { CODEX_QUICK_MODEL, resolveModelEquivalent } from '../shared/constants/models';
+import { buildDefaultQueueConfig } from './ai/auth/resolver';
 import { createSimpleClient } from './ai/client/factory';
+import { detectProviderFromModel } from './ai/providers/factory';
 import { getActiveProviderFeatureSettings } from './ipc-handlers/feature-settings-helper';
 import { safeBreadcrumb, safeCaptureException } from './sentry';
 
@@ -40,11 +43,11 @@ export class TitleGenerator extends EventEmitter {
   }
 
   /**
-   * Generate a task title from a description using Claude AI
+   * Generate a short title with the configured naming model.
    * @param description - The task description to generate a title from
    * @returns Promise resolving to the generated title or null on failure
    */
-  async generateTitle(description: string): Promise<string | null> {
+  async generateTitle(description: string, provider?: 'openai'): Promise<string | null> {
     const prompt = this.createTitlePrompt(description);
 
     debug('Generating title for description:', description.substring(0, 100) + '...');
@@ -57,16 +60,21 @@ export class TitleGenerator extends EventEmitter {
     });
 
     try {
-      // Read the user's configured naming model for their active provider.
-      // This ensures we use the correct model for the active provider
-      // (e.g., Codex models for OpenAI Codex OAuth, Gemini for Google, etc.)
-      const namingSettings = getActiveProviderFeatureSettings('naming');
+      // A Codex-only task uses OpenAI naming settings and the OpenAI account queue.
+      const namingSettings = getActiveProviderFeatureSettings('naming', provider);
       debug('Using naming settings:', namingSettings.model, namingSettings.thinkingLevel);
+      let model = namingSettings.model;
+      if (provider && detectProviderFromModel(model) !== provider) {
+        model = resolveModelEquivalent(model, provider)?.modelId ?? CODEX_QUICK_MODEL;
+      }
+      const queueConfig = provider ? buildDefaultQueueConfig(model) : undefined;
+      if (queueConfig) queueConfig.queue = queueConfig.queue.filter(account => account.provider === provider);
 
       const client = await createSimpleClient({
         systemPrompt: SYSTEM_PROMPT,
-        modelShorthand: namingSettings.model,
+        modelShorthand: model,
         thinkingLevel: namingSettings.thinkingLevel as 'low' | 'medium' | 'high' | 'xhigh',
+        queueConfig,
       });
 
       const result = streamText({

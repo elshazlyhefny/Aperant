@@ -440,6 +440,25 @@ describe('runPreflight: credentials', () => {
     expect(report.ok).toBe(true);
   });
 
+  it('checks the Codex spec phase before a scheduled task creates spec.md', async () => {
+    const root = makeRepo();
+    const specDir = makeSpec(root, '001-scheduled', {
+      provider: 'openai', model: 'gpt-6.2-sol',
+      phaseProviders: { spec: 'openai', planning: 'openai', coding: 'openai', qa: 'openai' },
+    });
+    rmSync(path.join(specDir, 'spec.md'));
+    writeFileSync(path.join(specDir, 'requirements.json'), JSON.stringify({ task_description: 'Run the checks' }));
+
+    const missing = await preflight({ projectPath: root, spec: '001-scheduled', env: { ANTHROPIC_API_KEY: 'fixture' } });
+    expect(find(missing, 'spec.found')).toMatchObject({ status: 'valid' });
+    expect(find(missing, 'credentials.spec')).toMatchObject({
+      status: 'unavailable', blocking: true, details: { provider: 'openai', pinned: true },
+    });
+    const ready = await preflight({ projectPath: root, spec: '001-scheduled', env: { OPENAI_API_KEY: 'fixture' } });
+    expect(find(ready, 'credentials.spec')).toMatchObject({ status: 'valid', blocking: false });
+    expect(ready.ok).toBe(true);
+  });
+
   it('marks an anthropic oauth account with a Claude profile as unverified', async () => {
     const root = makeRepo();
     makeSpec(root, '001-claude', { phaseProviders: { planning: 'anthropic', coding: 'anthropic', qa: 'anthropic' } });

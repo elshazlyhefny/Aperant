@@ -58,6 +58,7 @@ export function sanitizeThinkingLevels(metadata: TaskMetadata): void {
 export async function generateTitleWithFallback(
   description: string,
   handler: string,
+  taskAgentMode: TaskMetadata['taskAgentMode'],
   taskId?: string,
 ): Promise<string> {
   const breadcrumbData = taskId ? { handler, taskId } : { handler };
@@ -70,7 +71,7 @@ export async function generateTitleWithFallback(
   });
 
   try {
-    const generatedTitle = await titleGenerator.generateTitle(description);
+    const generatedTitle = await titleGenerator.generateTitle(description, taskAgentMode === 'codex' ? 'openai' : undefined);
     if (generatedTitle) {
       console.warn(`[${handler}] Generated title:`, generatedTitle);
       safeBreadcrumb({
@@ -206,23 +207,21 @@ export async function createTaskSpec(
     validatedDeps = validation.deps;
   }
 
-  // Auto-generate title if empty using Claude AI
+  const taskMetadata = buildTaskMetadata(metadata, validatedDeps);
   let finalTitle = title;
   if (!title || !title.trim()) {
-    console.warn('[TASK_CREATE] Title is empty, generating with Claude AI...');
-    finalTitle = await generateTitleWithFallback(description, 'TASK_CREATE');
+    finalTitle = await generateTitleWithFallback(description, 'TASK_CREATE', taskMetadata.taskAgentMode);
   }
 
   // zeenha fork: commit scheduled tasks in queue under the shared occurrence lock.
   if (options?.scheduleOccurrence) {
     const { scheduleId, scheduledFor, trigger } = options.scheduleOccurrence;
-    const taskMetadata = buildTaskMetadata({
-      ...metadata,
+    Object.assign(taskMetadata, {
       sourceType: 'schedule',
       scheduleId,
       scheduledFor,
       scheduleTrigger: trigger
-    }, validatedDeps);
+    });
     sanitizeThinkingLevels(taskMetadata);
     applyTokenBudget(taskMetadata);
 
@@ -252,9 +251,6 @@ export async function createTaskSpec(
 
   // Allocate the spec number and directory under the cross-process lock
   const { specId, specDir } = await allocateSpecDir(project, finalTitle);
-
-  // Build metadata with source type
-  const taskMetadata = buildTaskMetadata(metadata, validatedDeps);
 
   // Process and save attached images
   if (taskMetadata.attachedImages && taskMetadata.attachedImages.length > 0) {

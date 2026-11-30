@@ -5,6 +5,9 @@
     "profile": "Utiliser le profil configuré",
     "claude": "Claude",
     "codex": "Codex",
+    "codexOnly": "Codex uniquement",
+    "codexPhases": "Codex gère la spécification, la planification, le développement et la validation.",
+    "resetCodexPhases": "Utiliser les paramètres du profil OpenAI",
     "both": "Les deux",
     "customize": "Personnaliser les phases",
     "phaseAgent": "Agent pour {{phase}}"

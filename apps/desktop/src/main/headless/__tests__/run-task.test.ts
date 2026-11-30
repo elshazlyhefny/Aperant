@@ -33,6 +33,7 @@ vi.mock('../../ai/memory/create-memory-service', () => ({
 }));
 
 import type { TaskVerificationEvidenceView } from '../../../shared/types/verification-evidence';
+import { taskAgentPreset, taskPhaseMetadata } from '../../../shared/utils/task-agent';
 import { readDeliveryReceipts } from '../../delivery-receipts';
 import { closeHeadlessMemoryDatabases } from '../memory';
 import {
@@ -450,7 +451,7 @@ describe('runHeadlessTask without spec.md', () => {
   }
 
   /** One bridge per spawn; the spec bridge writes spec.md when writeSpec is true. */
-  function bridges(opts: { writeSpec?: boolean; specCode?: number; abort?: AbortController } = {}) {
+  function bridges(opts: { writeSpec?: boolean; specCode?: number; specPause?: string; abort?: AbortController } = {}) {
     const made: FakeBridge[] = [];
     const createBridge = () => {
       const b = new FakeBridge();
@@ -462,6 +463,9 @@ describe('runHeadlessTask without spec.md', () => {
               return;
             }
             if (opts.writeSpec) writeFileSync(path.join(dir(), 'spec.md'), '# Nightly from spec\n');
+            if (opts.specPause) {
+              b.emit('task-event', '001-demo', { type: 'PHASE_ACCOUNT_UNAVAILABLE', error: opts.specPause });
+            }
             b.emit('exit', '001-demo', opts.specCode ?? 0, 'spec-creation');
           } else {
             b.emit('task-event', '001-demo', { type: 'QA_PASSED' });
@@ -499,6 +503,52 @@ describe('runHeadlessTask without spec.md', () => {
     expect(mockCreateWorktree).toHaveBeenCalledOnce();
     expect(out.join('')).not.toContain(SECRET);
     expect(err.join('')).not.toContain(SECRET);
+  });
+
+  it('uses the saved Codex account and phase models from scheduled spec creation through QA', async () => {
+    makePendingSpec({ task_description: 'Run the nightly checks' });
+    const agent = taskAgentPreset('codex', {});
+    agent.phases.spec.modelId = 'gpt-6.2-astra';
+    agent.phases.spec.thinkingLevel = 'xhigh';
+    writeFileSync(path.join(dir(), 'task_metadata.json'), JSON.stringify(taskPhaseMetadata(agent.phases)));
+    const tokenPath = path.join(projectDir, 'codex-auth.json');
+    writeFileSync(tokenPath, JSON.stringify({ access_token: 'fixture', expires_at: Date.now() + 3_600_000 }));
+    const { made, createBridge } = bridges({ writeSpec: true });
+
+    expect(await run({ createBridge, config: {
+      codexTokenFilePath: tokenPath,
+      providerAccounts: [
+        { id: 'claude', provider: 'anthropic', name: 'Claude', authType: 'api-key', billingModel: 'pay-per-use',
+          createdAt: 0, updatedAt: 0, apiKey: SECRET },
+        { id: 'codex', provider: 'openai', name: 'Codex', authType: 'oauth', billingModel: 'subscription',
+          createdAt: 0, updatedAt: 0 },
+      ],
+      globalPriorityOrder: ['claude', 'codex'],
+    } })).toBe(0);
+    expect(mockResolveAuth).not.toHaveBeenCalled();
+    const [spec, build] = made.map(b => b.spawn.mock.calls[0][0]);
+    expect(await spec.resolvePhaseConnection('spec')).toMatchObject({
+      accountId: 'codex', provider: 'openai', modelId: 'gpt-6.2-astra', thinkingLevel: 'xhigh',
+      oauthTokenFilePath: tokenPath,
+    });
+    for (const phase of ['planning', 'coding', 'qa']) {
+      expect(await build.resolvePhaseConnection(phase)).toMatchObject({
+        accountId: 'codex', provider: 'openai', modelId: agent.phases.planning.modelId,
+      });
+    }
+  });
+
+  it('returns a resumable account pause when scheduled Codex spec creation cannot continue', async () => {
+    makePendingSpec({ task_description: 'Run the nightly checks' });
+    writeFileSync(path.join(dir(), 'task_metadata.json'), JSON.stringify(taskPhaseMetadata(taskAgentPreset('codex', {}).phases)));
+    const { made, createBridge } = bridges({ specCode: 3, specPause: 'The spec phase needs a usable Codex account' });
+
+    const result = await runHeadlessTaskDetailed(runOptions({ createBridge }));
+
+    expect(result.outcome).toMatchObject({ accountPaused: true, reason: expect.stringContaining('Codex account') });
+    expect(existsSync(path.join(dir(), 'requirements.json'))).toBe(true);
+    expect(made).toHaveLength(1);
+    expect(mockCreateWorktree).not.toHaveBeenCalled();
   });
 
   it('falls back to the plan description when requirements.json is missing', async () => {

@@ -4,7 +4,8 @@ import type { PerProviderAgentConfig, RendererAppSettings } from '../../shared/t
 import type { APIProfile, ProfileFormData, TestConnectionResult, ModelInfo } from '@shared/types/profile';
 import type { BuiltinProvider, ProviderAccount, ProviderAccountView } from '@shared/types/provider-account';
 import type { IPCResult } from '@shared/types/common';
-import { DEFAULT_APP_SETTINGS } from '../../shared/constants';
+import { DEFAULT_APP_SETTINGS, PHASE_KEYS } from '../../shared/constants';
+import { taskAgentPreset } from '../../shared/utils/task-agent';
 import i18n from '../../shared/i18n';
 import { toast } from '../hooks/use-toast';
 import { markSettingsLoaded } from '../lib/sentry';
@@ -527,12 +528,29 @@ export async function saveProviderAgentConfig(
   updates: Partial<PerProviderAgentConfig>
 ): Promise<boolean> {
   const { settings } = useSettingsStore.getState();
-  return saveSettings({
-    providerAgentConfig: {
-      ...settings.providerAgentConfig,
-      [provider]: { ...settings.providerAgentConfig?.[provider], ...updates },
-    },
-  });
+  const providerAgentConfig = {
+    ...settings.providerAgentConfig,
+    [provider]: { ...settings.providerAgentConfig?.[provider], ...updates },
+  };
+  const selection = settings.defaultTaskAgent;
+  if (provider !== 'openai' || selection?.mode !== 'codex') {
+    return saveSettings({ providerAgentConfig });
+  }
+
+  const previous = taskAgentPreset('codex', settings).phases;
+  const next = taskAgentPreset('codex', { ...settings, providerAgentConfig }).phases;
+  const phases = { ...selection.phases };
+  let changed = false;
+  for (const phase of PHASE_KEYS) {
+    const saved = selection.phases[phase];
+    const modelId = saved.modelId === previous[phase].modelId ? next[phase].modelId : saved.modelId;
+    const thinkingLevel = saved.thinkingLevel === previous[phase].thinkingLevel ? next[phase].thinkingLevel : saved.thinkingLevel;
+    if (modelId !== saved.modelId || thinkingLevel !== saved.thinkingLevel) {
+      phases[phase] = { ...saved, modelId, thinkingLevel };
+      changed = true;
+    }
+  }
+  return saveSettings({ providerAgentConfig, ...(changed && { defaultTaskAgent: { mode: 'codex', phases } }) });
 }
 
 /**

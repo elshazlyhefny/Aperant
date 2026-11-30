@@ -5,7 +5,7 @@ import { TaskCreationWizard } from '../components/TaskCreationWizard';
 import { TaskEditDialog } from '../components/TaskEditDialog';
 import { TooltipProvider } from '../components/ui/tooltip';
 import { taskAgentPreset } from '../../shared/utils/task-agent';
-import { useSettingsStore } from '../stores/settings-store';
+import { saveProviderAgentConfig, useSettingsStore } from '../stores/settings-store';
 import { DEFAULT_PHASE_MODELS, DEFAULT_PHASE_THINKING } from '../../shared/constants';
 import type { Task, TaskMetadata } from '../../shared/types';
 import type { PhaseModelConfig, PhaseThinkingConfig } from '../../shared/types/settings';
@@ -106,4 +106,33 @@ it('keeps the saved provider when only the thinking of a profile-based task chan
   expect(metadata?.provider).toBe('anthropic');
   expect(metadata?.phaseModels).toEqual(DEFAULT_PHASE_MODELS);
   expect(metadata?.phaseThinking?.coding).toBe('high');
+}, 20000);
+
+it('uses OpenAI profile changes in new Codex-only tasks and preserves customized phases', async () => {
+  const original = useSettingsStore.getState().settings;
+  const settings = { ...original, selectedAgentProfile: 'auto', providerAgentConfig: {} };
+  const codex = taskAgentPreset('codex', settings);
+  codex.phases.qa.thinkingLevel = 'high';
+  useSettingsStore.getState().setSettings({ ...settings, defaultTaskAgent: codex });
+  const task: Task = { id: 't', projectId: 'p', specId: '001-test', status: 'backlog', title: 'Task',
+    description: 'Change the title', subtasks: [], logs: [], createdAt: new Date(), updatedAt: new Date() };
+  const createTask = vi.fn(async (_p, _title, _description, metadata: TaskMetadata) => ({ success: true, data: { ...task, metadata } }));
+  vi.stubGlobal('electronAPI', { saveSettings: vi.fn().mockResolvedValue({ success: true }), createTask });
+
+  try {
+    expect(await saveProviderAgentConfig('openai', { selectedAgentProfile: 'complex' })).toBe(true);
+    render(<TooltipProvider><TaskCreationWizard projectId="p" open onOpenChange={() => {}} /></TooltipProvider>);
+    expect(screen.getByLabelText<HTMLSelectElement>('taskAgent.label').value).toBe('codex');
+    fireEvent.change(screen.getByPlaceholderText('tasks:wizard.descriptionPlaceholder'), { target: { value: task.description } });
+    fireEvent.click(screen.getByText('tasks:wizard.createTask'));
+    await waitFor(() => expect(createTask).toHaveBeenCalledOnce());
+    expect(createTask.mock.calls[0][3]).toMatchObject({
+      taskAgentMode: 'codex',
+      phaseProviders: { spec: 'openai', planning: 'openai', coding: 'openai', qa: 'openai' },
+      phaseModels: { spec: 'gpt-6.2-astra', planning: 'gpt-6.2-astra', coding: 'gpt-6.2-astra', qa: 'gpt-6.2-astra' },
+      phaseThinking: { spec: 'xhigh', planning: 'xhigh', coding: 'xhigh', qa: 'high' },
+    });
+  } finally {
+    useSettingsStore.getState().setSettings(original);
+  }
 }, 20000);
