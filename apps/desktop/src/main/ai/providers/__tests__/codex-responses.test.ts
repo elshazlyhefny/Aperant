@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { generateText, Output } from 'ai';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { getSecurityProfile } from '../../security/security-profile';
+import { runAgentSession } from '../../session/runner';
 import { CODEX_RESPONSES_URL } from '../codex-responses';
 import { createProvider } from '../factory';
 import { ensureValidOAuthToken } from '../oauth-fetch';
@@ -66,4 +68,40 @@ it('refreshes a rotating token once for concurrent callers', async () => {
 
   expect(tokens).toEqual(['fresh', 'fresh']);
   expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it('returns a rate-limited coding session when the Codex endpoint rejects all SDK attempts', async () => {
+  await writeFile(tokenFile, JSON.stringify({ access_token: 'fixture', expires_at: Date.now() + 3_600_000 }));
+  const fetch = vi.fn(async () => Response.json(
+    { error: { message: 'The usage limit has been reached', type: 'usage_limit_reached' } },
+    { status: 429, headers: { 'retry-after-ms': '1' } },
+  ));
+  vi.stubGlobal('fetch', fetch);
+  const model = createProvider({
+    config: { provider: 'openai', oauthTokenFilePath: tokenFile },
+    modelId: 'gpt-6.2-sol',
+  });
+
+  const result = await runAgentSession({
+    agentType: 'coder',
+    model,
+    maxSteps: 10,
+    systemPrompt: 'Implement the task.',
+    initialMessages: [{ role: 'user', content: 'Update the fixture.' }],
+    toolContext: {
+      cwd: directory,
+      specDir: directory,
+      projectDir: directory,
+      securityProfile: getSecurityProfile(directory),
+    },
+    specDir: directory,
+    projectDir: directory,
+  });
+
+  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(result).toMatchObject({
+    outcome: 'rate_limited',
+    stepsExecuted: 0,
+    error: { code: 'rate_limited', message: expect.stringContaining('the usage limit has been reached') },
+  });
 });

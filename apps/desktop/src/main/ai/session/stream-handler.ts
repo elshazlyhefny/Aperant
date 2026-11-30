@@ -291,9 +291,8 @@ export function createStreamHandler(onEvent: SessionEventCallback) {
   }
 
   function handleError(part: ErrorPart): void {
-    const errorMessage = part.error instanceof Error ? part.error.message : String(part.error ?? 'Stream error');
-    const { sessionError } = classifyError(errorMessage);
-    emit({ type: 'error', error: sessionError });
+    const { code, message, retryable } = classifyError(part.error ?? 'Stream error').sessionError;
+    emit({ type: 'error', error: { code, message, retryable } });
   }
 
   /**

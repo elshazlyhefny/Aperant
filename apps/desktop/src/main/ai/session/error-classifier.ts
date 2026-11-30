@@ -100,6 +100,7 @@ export function isBillingError(error: unknown): boolean {
  */
 export function isRateLimitError(error: unknown): boolean {
   if (isBillingError(error)) return false;
+  if (error && typeof error === 'object' && 'statusCode' in error && error.statusCode === 429) return true;
   const errorStr = errorToString(error);
   if (WORD_BOUNDARY_429.test(errorStr)) return true;
   return RATE_LIMIT_PATTERNS.some((p) => errorStr.includes(p));
@@ -259,7 +260,9 @@ export function classifyToolError(
  * Convert any error to a lowercase string for pattern matching.
  */
 function errorToString(error: unknown): string {
-  if (error instanceof Error) return error.message.toLowerCase();
+  if (error && typeof error === 'object' && 'message' in error && typeof error.message === 'string') {
+    return error.message.toLowerCase();
+  }
   if (typeof error === 'string') return error.toLowerCase();
   return String(error).toLowerCase();
 }

@@ -250,6 +250,52 @@ describe('runAgentSession', () => {
     expect(result.stepsExecuted).toBe(0);
   });
 
+  it('reports a Codex usage limit emitted as a stream event before the first step', async () => {
+    const error = new Error('Failed after 3 attempts. Last error: The usage limit has been reached');
+    const onEvent = vi.fn();
+    mockStreamText.mockReturnValue(createMockStreamResult(
+      [{ type: 'error', error }],
+      { totalUsage: { inputTokens: 0, outputTokens: 0 } },
+    ));
+
+    const result = await runAgentSession(createMockConfig(), { onEvent });
+
+    expect(result).toMatchObject({
+      outcome: 'rate_limited',
+      stepsExecuted: 0,
+      error: { code: 'rate_limited', retryable: true },
+    });
+    expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'error',
+      error: expect.objectContaining({ code: 'rate_limited' }),
+    }));
+  });
+
+  it.each([
+    '429 Too Many Requests. Try again in 5 minutes.',
+    { statusCode: 429, message: 'Try again in 5 minutes.' },
+  ])('preserves step usage when a streamed rate limit (%j) interrupts coding', async error => {
+    mockStreamText.mockReturnValue(createMockStreamResult([
+      { type: 'tool-call', toolName: 'Bash', toolCallId: 'c1', input: { command: 'pwd' } },
+      { type: 'error', error },
+      {
+        type: 'finish-step',
+        usage: { inputTokens: 100, outputTokens: 20, inputTokenDetails: { cacheReadTokens: 80 } },
+      },
+      { type: 'error', error: new Error('No output generated') },
+    ]));
+
+    const result = await runAgentSession(createMockConfig());
+
+    expect(result).toMatchObject({
+      outcome: 'rate_limited',
+      stepsExecuted: 1,
+      toolCallCount: 1,
+      usage: { promptTokens: 100, completionTokens: 20, totalTokens: 120, cacheReadTokens: 80 },
+      error: { message: expect.stringContaining('try again in 5 minutes') },
+    });
+  });
+
   it('should classify generic errors', async () => {
     mockStreamText.mockImplementation(() => {
       throw new Error('Network error');
