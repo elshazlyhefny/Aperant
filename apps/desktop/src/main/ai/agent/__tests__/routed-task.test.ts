@@ -217,15 +217,35 @@ it('continues a rate-limited coding phase on the next account of the same provid
   expect(calls.find(c => c.phase === 'qa')?.key).toBe('fixture-anthropic-2');
 }, 20000);
 
-it('pauses for an account when a rate-limited phase has no other account of its provider', async () => {
+it('pauses rate-limited Codex coding and resumes it before running Claude QA', async () => {
   addAccount('anthropic');
   addAccount('openai');
-  await run('claude', true);
+  await run('both', true);
+  calls = [];
+  const completed = harness.runModel.getMockImplementation()!;
   harness.runModel.mockImplementation(async (session: SessionConfig) => {
     if (session.phase === 'coding') return rateLimited;
     throw new Error(`Unexpected ${session.phase} session`);
   });
-  const result = await run('claude');
+
+  const result = await run('both');
+
   expect(result.code).toBe(3);
   expect(result.events).toContainEqual(expect.objectContaining({ type: 'PHASE_ACCOUNT_UNAVAILABLE', error: expect.stringContaining('coding') }));
+  expect(JSON.parse(await readFile(join(dir, 'implementation_plan.json'), 'utf8')).phases[0].subtasks[0].status).not.toBe('completed');
+  expect(JSON.parse(await readFile(join(dir, 'run_metrics.json'), 'utf8')).sessions).toContainEqual(expect.objectContaining({
+    phase: 'coding',
+    provider: 'openai',
+    outcome: 'rate_limited',
+  }));
+
+  harness.runModel.mockImplementation(completed);
+  const resumed = await run('both');
+
+  expect(resumed.code).toBe(0);
+  expect(resumed.events.map(event => event.type)).toContain('QA_PASSED');
+  expect(calls.map(call => [call.phase, call.key])).toEqual([
+    ['coding', 'fixture-openai'],
+    ['qa', 'fixture-anthropic'],
+  ]);
 }, 20000);

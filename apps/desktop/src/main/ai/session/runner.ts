@@ -512,19 +512,25 @@ async function executeStream(
     }, STREAM_INACTIVITY_TIMEOUT_MS);
   };
 
+  let streamedRateLimit: object | undefined;
   resetStreamInactivityTimer(); // Arm for initial response
   try {
     for await (const part of result.fullStream) {
       resetStreamInactivityTimer(); // Reset on each part
       streamHandler.processPart(part as FullStreamPart);
+      // The SDK can report an exhausted retry as an event and close normally.
+      // Drain the stream to collect any final step usage before failing the session.
+      if (part.type === 'error' && !streamedRateLimit && isRateLimitError(part.error)) {
+        streamedRateLimit = part.error && typeof part.error === 'object'
+          ? part.error
+          : new Error(String(part.error));
+      }
     }
+    if (streamedRateLimit) throw streamedRateLimit;
   } catch (error: unknown) {
     // Stream-level errors (network, abort, etc.)
     const summary = streamHandler.getSummary();
     config.tokenBudget?.commitSegment(summary.usage);
-    // zeenha fork: keep what the failed stream used, so the error result built
-    // by runAgentSession reports it instead of 0 tokens / 0 steps.
-    attachPartialUsage(error, summary);
 
     // Check if this was a stream inactivity timeout
     if (
@@ -574,8 +580,11 @@ async function executeStream(
         toolCallCount: summary.toolCallCount,
       };
     }
-    // Re-throw for classification in the outer try/catch
-    throw error;
+    // Prefer the rate limit if the stream also failed while closing.
+    const failure = streamedRateLimit ?? error;
+    // Forward usage from completed steps to runAgentSession's error result.
+    attachPartialUsage(failure, summary);
+    throw failure;
   } finally {
     if (streamInactivityTimer) clearTimeout(streamInactivityTimer);
   }
