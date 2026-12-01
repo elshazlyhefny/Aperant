@@ -108,6 +108,15 @@ describe('fetchProviderUsage', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it.each([
+    'https://api.anthropic.com',
+    'http://chatgpt.com',
+    'https://chatgpt.com:8443',
+  ])('blocks sending a Codex credential to %s', async (baseUrl) => {
+    expect(await runCodex({ baseUrl })).toEqual({ kind: 'unsupported' });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('returns unsupported for an unknown provider', async () => {
     expect(await run('unknown' as ApiProvider, 'https://example.com')).toEqual({ kind: 'unsupported' });
     expect(fetchMock).not.toHaveBeenCalled();
@@ -151,7 +160,7 @@ describe('fetchProviderUsage', () => {
     fetchMock.mockResolvedValue(jsonResponse(200, body));
 
     const [active, inactive] = await Promise.all([
-      runCodex(),
+      runCodex({ baseUrl: 'https://chatgpt.com/backend-api/codex?custom=profile-setting' }),
       runCodex({ profileId: 'p2', reuseCachedCodexUsage: true }),
     ]);
     expect(active).toMatchObject({ kind: 'ok', usage: {

@@ -7,7 +7,7 @@ import { USAGE_PROVIDER_ADAPTERS, getUsageProviderAdapter } from './providers/re
 
 /**
  * Get usage endpoint URL for a provider
- * Constructs full usage endpoint URL from provider baseUrl and usage path
+ * Validates the configured base URL and constructs the endpoint from the adapter.
  *
  * @param provider - The provider type
  * @param baseUrl - The API base URL (e.g., 'https://api.z.ai/api/anthropic')
@@ -51,19 +51,18 @@ export function getUsageEndpoint(provider: ApiProvider, baseUrl: string): string
 
   try {
     const url = new URL(baseUrl);
-    const originalPath = url.pathname;
-    // Replace the path with the usage endpoint path
-    url.pathname = endpointConfig.usagePath;
+    const domain = endpointConfig.allowedDomains.find(candidate => candidate === url.hostname);
+    if (!domain || url.protocol !== 'https:' || url.port || url.username || url.password) {
+      return null;
+    }
 
-    // Note: quota/limit endpoint doesn't require query parameters
-    // The model-usage and tool-usage endpoints would need time windows, but we're using quota/limit
-
-    const finalUrl = url.toString();
+    // Construct from the adapter so profile URL paths and query strings aren't forwarded.
+    const finalUrl = `https://${domain}${endpointConfig.usagePath}`;
 
     if (isVerbose) {
       console.warn('[UsageMonitor:ENDPOINT_CONSTRUCTION] Successfully constructed endpoint:', {
         provider,
-        originalPath,
+        originalPath: url.pathname,
         newPath: endpointConfig.usagePath,
         finalUrl
       });

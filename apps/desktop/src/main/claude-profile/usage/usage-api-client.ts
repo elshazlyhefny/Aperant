@@ -6,14 +6,12 @@
  * account lists can reuse the most recent request for the same credential.
  */
 
-import { createHash } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import type { ApiProvider } from '../../../shared/utils/provider-detection';
 import { getUsageEndpoint } from './endpoints';
-import { getAllowedUsageDomains, getUsageProviderAdapter } from './providers/registry';
+import { getUsageProviderAdapter } from './providers/registry';
 import type { ProviderUsageOutcome, UsageProviderAdapter } from './types';
 import { getCredentialFingerprint, type UsageLogger } from './usage-log';
-
-const ALLOWED_USAGE_API_DOMAINS = getAllowedUsageDomains();
 
 // Common auth error patterns in provider error response bodies
 const AUTH_ERROR_PATTERNS = [
@@ -51,6 +49,7 @@ interface CodexUsageRequest {
 
 // Desktop Codex sign-in uses one token file. A single entry bounds retained data
 // and lets the active poll and the account list share requests for that credential.
+const codexUsageFingerprintKey = randomBytes(32);
 let codexUsageRequest: CodexUsageRequest | undefined;
 
 function requestCodexUsage(
@@ -58,7 +57,7 @@ function requestCodexUsage(
   endpoint: string,
   adapter: UsageProviderAdapter
 ): Promise<UsageResponse> {
-  const key = createHash('sha256').update(params.credential).update('\0').update(endpoint).digest('hex');
+  const key = createHmac('sha256', codexUsageFingerprintKey).update(params.credential).update('\0').update(endpoint).digest('hex');
   const cached = codexUsageRequest;
   if (cached?.key === key && (cached.expiresAt === Infinity ||
     (params.reuseCachedCodexUsage && Date.now() < cached.expiresAt))) {
@@ -102,22 +101,6 @@ export async function fetchProviderUsage(params: FetchProviderUsageParams): Prom
     return { kind: 'unsupported' };
   }
 
-  // Security: Only allow requests to known provider domains
-  let endpointHostname: string;
-  try {
-    endpointHostname = new URL(usageEndpoint).hostname;
-  } catch {
-    console.error('[UsageMonitor] Invalid usage endpoint URL:', usageEndpoint);
-    return { kind: 'failed', cooldown: false };
-  }
-
-  if (!ALLOWED_USAGE_API_DOMAINS.has(endpointHostname)) {
-    console.error('[UsageMonitor] Blocked request to unauthorized domain:', endpointHostname, {
-      allowedDomains: Array.from(ALLOWED_USAGE_API_DOMAINS)
-    });
-    return { kind: 'failed', cooldown: false };
-  }
-
   const response = provider === 'openai'
     ? await requestCodexUsage(params, usageEndpoint, adapter)
     : await requestUsage(params, usageEndpoint, adapter);
@@ -156,8 +139,8 @@ async function requestUsage(
     credentialFingerprint: getCredentialFingerprint(credential)
   });
 
-  // All providers use Bearer token authentication (RFC 6750)
-  // CodeQL: validate credential is a non-empty string before use
+  // The endpoint comes from the trusted provider adapter. Send the stored
+  // credential only as its bearer token and reject redirects.
   const safeCredential = typeof credential === 'string' && credential.length > 0 ? credential : '';
   const headers: Record<string, string> = {
     'Authorization': `Bearer ${safeCredential}`,
@@ -168,7 +151,8 @@ async function requestUsage(
   const response = await fetch(usageEndpoint, {
     method: 'GET',
     headers,
-    ...(provider === 'openai' ? { signal: AbortSignal.timeout(15_000), redirect: 'error' as const } : {})
+    redirect: 'error',
+    ...(provider === 'openai' ? { signal: AbortSignal.timeout(15_000) } : {})
   });
 
   if (!response.ok) {
