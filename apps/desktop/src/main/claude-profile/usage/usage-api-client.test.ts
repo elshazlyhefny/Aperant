@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fetchProviderUsage } from './usage-api-client';
+import { fetchProviderUsage, type FetchProviderUsageParams } from './usage-api-client';
 import type { ApiProvider } from '../../../shared/utils/provider-detection';
 
 const log = { debugLog: vi.fn(), traceLog: vi.fn() };
@@ -31,6 +31,18 @@ function run(provider: ApiProvider = 'anthropic', baseUrl = 'https://api.anthrop
   });
 }
 
+function runCodex(overrides: Partial<FetchProviderUsageParams> = {}) {
+  return fetchProviderUsage({
+    credential: 'codex-test-token',
+    provider: 'openai',
+    baseUrl: 'https://chatgpt.com',
+    profileId: 'p1',
+    profileName: 'Codex',
+    log,
+    ...overrides,
+  });
+}
+
 describe('fetchProviderUsage', () => {
   const fetchMock = vi.fn();
 
@@ -41,6 +53,7 @@ describe('fetchProviderUsage', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -124,5 +137,62 @@ describe('fetchProviderUsage', () => {
   it.each([401, 403])('throws an error with statusCode %i for openrouter auth failure', async (status) => {
     fetchMock.mockResolvedValue(jsonResponse(status, {}));
     await expect(run('openrouter', 'https://openrouter.ai/api')).rejects.toMatchObject({ statusCode: status });
+  });
+
+  it('shares Codex polls across callers and reports a weekly-only primary window correctly', async () => {
+    const now = new Date('2026-12-01T00:00:00Z');
+    vi.setSystemTime(now);
+    const body = {
+      rate_limit: {
+        primary_window: { used_percent: 98, limit_window_seconds: 604800, reset_at: 1796688000 },
+        secondary_window: null,
+      },
+    };
+    fetchMock.mockResolvedValue(jsonResponse(200, body));
+
+    const [active, inactive] = await Promise.all([
+      runCodex(),
+      runCodex({ profileId: 'p2', reuseCachedCodexUsage: true }),
+    ]);
+    expect(active).toMatchObject({ kind: 'ok', usage: {
+      profileId: 'p1', sessionPercent: 0, weeklyPercent: 98, limitType: 'weekly',
+      weeklyResetTimestamp: '2026-12-08T00:00:00.000Z', fetchedAt: now,
+    } });
+    expect(inactive).toMatchObject({ kind: 'ok', usage: { profileId: 'p2', fetchedAt: now } });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledWith('https://chatgpt.com/backend-api/wham/usage', expect.objectContaining({
+      redirect: 'error', signal: expect.any(AbortSignal),
+    }));
+
+    vi.setSystemTime(now.getTime() + 4 * 60_000);
+    expect(await runCodex({ profileName: 'Renamed', reuseCachedCodexUsage: true })).toMatchObject({
+      kind: 'ok', usage: { profileName: 'Renamed', fetchedAt: now },
+    });
+    expect(fetchMock).toHaveBeenCalledOnce();
+
+    vi.setSystemTime(now.getTime() + 5 * 60_000);
+    await runCodex({ reuseCachedCodexUsage: true });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    await runCodex({ credential: 'new-sign-in', reuseCachedCodexUsage: true });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    await runCodex({ credential: 'new-sign-in' });
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it('backs off inactive Codex requests after a 429 and rejects unusable quota data', async () => {
+    const start = Date.parse('2026-12-01T00:00:00Z');
+    vi.setSystemTime(start);
+    const account = { credential: 'quota-test-token', reuseCachedCodexUsage: true };
+    fetchMock.mockResolvedValueOnce(jsonResponse(429, {})).mockResolvedValue(jsonResponse(200, { rate_limit: null }));
+
+    expect(await runCodex(account)).toEqual({ kind: 'rate-limited' });
+    vi.setSystemTime(start + 9 * 60_000);
+    expect(await runCodex(account)).toEqual({ kind: 'rate-limited' });
+    expect(fetchMock).toHaveBeenCalledOnce();
+
+    vi.setSystemTime(start + 10 * 60_000);
+    expect(await runCodex(account)).toEqual({ kind: 'failed', cooldown: true });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });

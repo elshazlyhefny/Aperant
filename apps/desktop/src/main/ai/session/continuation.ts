@@ -18,9 +18,12 @@
 
 import { generateText } from 'ai';
 
+import { buildThinkingProviderOptions } from '../config/types';
 import { runAgentSession } from './runner';
 import type { RunnerOptions } from './runner';
+import { tokenBudgetError } from './token-budget';
 import type { SessionConfig, SessionResult, SessionMessage, TokenUsage } from './types';
+import { addTokenUsage, readTokenUsage } from './usage';
 
 // =============================================================================
 // Constants
@@ -31,6 +34,7 @@ const DEFAULT_MAX_CONTINUATIONS = 5;
 
 /** Maximum characters of conversation to send for summarization */
 const MAX_SUMMARY_INPUT_CHARS = 30_000;
+const MAX_SUMMARY_KICKOFF_CHARS = 4_000;
 
 /** Target summary length in words */
 const SUMMARY_TARGET_WORDS = 800;
@@ -93,7 +97,10 @@ export async function runContinuableSession(
 ): Promise<ContinuationResult> {
   const maxContinuations = continuationConfig.maxContinuations ?? DEFAULT_MAX_CONTINUATIONS;
 
-  let currentConfig = config;
+  let currentConfig = {
+    ...config,
+    contextWindowLimit: config.contextWindowLimit ?? continuationConfig.contextWindowLimit,
+  };
   let continuationCount = 0;
   let totalStepsExecuted = 0;
   let totalToolCallCount = 0;
@@ -102,6 +109,23 @@ export async function runContinuableSession(
     promptTokens: 0,
     completionTokens: 0,
     totalTokens: 0,
+  };
+  const finish = (result: SessionResult): ContinuationResult => ({
+    ...result,
+    stepsExecuted: totalStepsExecuted,
+    toolCallCount: totalToolCallCount,
+    durationMs: totalDurationMs,
+    usage: cumulativeUsage,
+    continuationCount,
+    cumulativeUsage,
+  });
+  const budget = config.tokenBudget;
+  const checkInterruption = (result: SessionResult): ContinuationResult | undefined => {
+    if (config.abortSignal?.aborted) return finish({ ...result, outcome: 'cancelled' });
+    if (budget?.isExceeded()) {
+      return finish({ ...result, outcome: 'cancelled', error: tokenBudgetError(budget.snapshot()) });
+    }
+    return undefined;
   };
 
   // Continuation loop
@@ -112,58 +136,27 @@ export async function runContinuableSession(
     totalStepsExecuted += result.stepsExecuted;
     totalToolCallCount += result.toolCallCount;
     totalDurationMs += result.durationMs;
-    addUsage(cumulativeUsage, result.usage);
+    addTokenUsage(cumulativeUsage, result.usage);
 
     // If not a context window outcome, we're done. A token_budget cancellation
     // also lands here and is returned as-is, never continued.
-    if (result.outcome !== 'context_window') {
-      return {
-        ...result,
-        stepsExecuted: totalStepsExecuted,
-        toolCallCount: totalToolCallCount,
-        durationMs: totalDurationMs,
-        usage: cumulativeUsage,
-        continuationCount,
-        cumulativeUsage,
-      };
-    }
+    if (result.outcome !== 'context_window') return finish(result);
 
-    // Don't continue if we've reached the limit
-    if (i >= maxContinuations) {
-      return {
-        ...result,
-        outcome: 'completed', // Treat as completed — agent did useful work
-        stepsExecuted: totalStepsExecuted,
-        toolCallCount: totalToolCallCount,
-        durationMs: totalDurationMs,
-        usage: cumulativeUsage,
-        continuationCount,
-        cumulativeUsage,
-      };
-    }
+    const stopped = checkInterruption(result);
+    if (stopped) return stopped;
+    if (i >= maxContinuations) return finish(result);
 
-    // Check abort signal before starting compaction
-    if (config.abortSignal?.aborted) {
-      return {
-        ...result,
-        outcome: 'cancelled',
-        stepsExecuted: totalStepsExecuted,
-        toolCallCount: totalToolCallCount,
-        durationMs: totalDurationMs,
-        usage: cumulativeUsage,
-        continuationCount,
-        cumulativeUsage,
-      };
+    const compactionStarted = Date.now();
+    const { summary, usage } = await compactSessionMessages(result.messages, currentConfig);
+    totalDurationMs += Date.now() - compactionStarted;
+    if (usage) {
+      addTokenUsage(cumulativeUsage, usage);
+      budget?.commitSegment(usage);
     }
+    const stoppedAfterCompaction = checkInterruption(result);
+    if (stoppedAfterCompaction) return stoppedAfterCompaction;
 
-    // Compact and continue
     continuationCount++;
-    const summary = await compactSessionMessages(
-      result.messages,
-      currentConfig,
-      config.abortSignal,
-    );
-
     const continuationMessage: SessionMessage = {
       role: 'user',
       content: buildContinuationPrompt(summary, continuationCount),
@@ -171,7 +164,7 @@ export async function runContinuableSession(
 
     // Create a fresh config with the continuation message
     currentConfig = {
-      ...config,
+      ...currentConfig,
       initialMessages: [continuationMessage],
     };
   }
@@ -202,19 +195,7 @@ export async function runContinuableSession(
 async function compactSessionMessages(
   messages: SessionMessage[],
   config: SessionConfig,
-  abortSignal?: AbortSignal,
-): Promise<string> {
-  // Serialize messages to text
-  let serialized = serializeMessages(messages);
-  if (serialized.length > MAX_SUMMARY_INPUT_CHARS) {
-    serialized = serialized.slice(0, MAX_SUMMARY_INPUT_CHARS) + '\n\n[... conversation truncated ...]';
-  }
-
-  // Check abort before making the summarization call
-  if (abortSignal?.aborted) {
-    return rawTruncation(messages);
-  }
-
+): Promise<{ summary: string; usage?: TokenUsage }> {
   try {
     const prompt =
       `Summarize this AI agent conversation in approximately ${SUMMARY_TARGET_WORDS} words.\n\n` +
@@ -224,39 +205,35 @@ async function compactSessionMessages(
       `- Key decisions made and their rationale\n` +
       `- What work remains to be done\n` +
       `- Any errors encountered and how they were resolved\n\n` +
-      `## Conversation:\n${serialized}\n\n## Summary:`;
+      `## Conversation:\n${boundedTranscript(messages, MAX_SUMMARY_INPUT_CHARS)}\n\n## Summary:`;
 
-    const { text: summary } = await generateText({
-      model: config.model, system: SUMMARIZER_SYSTEM_PROMPT, prompt, abortSignal,
+    const { model, abortSignal } = config;
+    const reasoningEffort = typeof model !== 'string' && model.provider === 'openai.responses'
+      ? buildThinkingProviderOptions(model.modelId, 'low')?.openai?.reasoningEffort
+      : undefined;
+    const providerOptions = typeof reasoningEffort === 'string' ? { openai: { reasoningEffort } } : undefined;
+    const result = await generateText({
+      model, system: SUMMARIZER_SYSTEM_PROMPT, prompt, abortSignal, providerOptions, maxRetries: 0,
     });
-    if (summary.trim()) return summary.trim();
+    return {
+      summary: result.text.trim() || boundedTranscript(messages, RAW_TRUNCATION_CHARS),
+      usage: readTokenUsage(result.totalUsage ?? result.usage),
+    };
   } catch {
     // Summarization failed — fall back to raw truncation
   }
 
-  return rawTruncation(messages);
+  return { summary: boundedTranscript(messages, RAW_TRUNCATION_CHARS) };
 }
 
-/**
- * Serialize session messages to a human-readable text format.
- */
-function serializeMessages(messages: SessionMessage[]): string {
-  return messages
-    .map((msg) => `[${msg.role.toUpperCase()}]\n${msg.content}`)
-    .join('\n\n---\n\n');
-}
-
-/**
- * Fallback: extract the last N characters from the final messages.
- */
-function rawTruncation(messages: SessionMessage[]): string {
-  // Take the last few messages and truncate
-  const lastMessages = messages.slice(-5);
-  const text = serializeMessages(lastMessages);
-  if (text.length <= RAW_TRUNCATION_CHARS) {
-    return text;
-  }
-  return text.slice(-RAW_TRUNCATION_CHARS) + '\n\n[... truncated ...]';
+/** Keep the task kickoff and the most recent work when the transcript is large. */
+function boundedTranscript(messages: SessionMessage[], limit: number): string {
+  const text = messages.map(msg => `[${msg.role.toUpperCase()}]\n${msg.content}`).join('\n\n---\n\n');
+  if (text.length <= limit) return text;
+  const kickoff = text.slice(0, Math.min(MAX_SUMMARY_KICKOFF_CHARS, Math.floor(limit / 3)));
+  const omission = '\n\n[... conversation truncated ...]\n\n';
+  const recent = text.slice(-(limit - kickoff.length - omission.length));
+  return `${kickoff}${omission}${recent}`;
 }
 
 // =============================================================================
@@ -275,22 +252,4 @@ function buildContinuationPrompt(summary: string, continuationNumber: number): s
     `Continue where you left off. Do NOT repeat completed work. ` +
     `Focus on what remains to be done.`
   );
-}
-
-/**
- * Add usage from one result into a cumulative total.
- */
-function addUsage(cumulative: TokenUsage, addition: TokenUsage): void {
-  cumulative.promptTokens += addition.promptTokens;
-  cumulative.completionTokens += addition.completionTokens;
-  cumulative.totalTokens += addition.totalTokens;
-  if (addition.thinkingTokens) {
-    cumulative.thinkingTokens = (cumulative.thinkingTokens ?? 0) + addition.thinkingTokens;
-  }
-  if (addition.cacheReadTokens) {
-    cumulative.cacheReadTokens = (cumulative.cacheReadTokens ?? 0) + addition.cacheReadTokens;
-  }
-  if (addition.cacheCreationTokens) {
-    cumulative.cacheCreationTokens = (cumulative.cacheCreationTokens ?? 0) + addition.cacheCreationTokens;
-  }
 }

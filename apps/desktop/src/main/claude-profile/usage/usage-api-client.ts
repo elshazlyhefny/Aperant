@@ -2,16 +2,16 @@
  * Generic provider usage HTTP client.
  *
  * Performs the request, response classification and normalization for any
- * registered provider adapter. Holds no scheduling or failover state: the
- * caller translates the returned outcome into cooldowns and rate-limit marks.
+ * registered provider adapter. The monitor owns polling and failover. Codex
+ * account lists can reuse the most recent request for the same credential.
  */
 
+import { createHash } from 'node:crypto';
 import type { ApiProvider } from '../../../shared/utils/provider-detection';
 import { getUsageEndpoint } from './endpoints';
 import { getAllowedUsageDomains, getUsageProviderAdapter } from './providers/registry';
-import type { ProviderUsageOutcome } from './types';
-import { getCredentialFingerprint } from './usage-log';
-import type { UsageLogger } from './usage-log';
+import type { ProviderUsageOutcome, UsageProviderAdapter } from './types';
+import { getCredentialFingerprint, type UsageLogger } from './usage-log';
 
 const ALLOWED_USAGE_API_DOMAINS = getAllowedUsageDomains();
 
@@ -36,6 +36,49 @@ export interface FetchProviderUsageParams {
   profileName: string;
   profileEmail?: string;
   log: UsageLogger;
+  /** Inactive Codex accounts can reuse a snapshot until the next poll or manual refresh. */
+  reuseCachedCodexUsage?: boolean;
+}
+
+type UsageResponse = Exclude<ProviderUsageOutcome, { kind: 'ok' }> |
+  { kind: 'ok'; data: unknown; fetchedAt: Date };
+
+interface CodexUsageRequest {
+  key: string;
+  expiresAt: number;
+  response: Promise<UsageResponse>;
+}
+
+// Desktop Codex sign-in uses one token file. A single entry bounds retained data
+// and lets the active poll and the account list share requests for that credential.
+let codexUsageRequest: CodexUsageRequest | undefined;
+
+function requestCodexUsage(
+  params: FetchProviderUsageParams,
+  endpoint: string,
+  adapter: UsageProviderAdapter
+): Promise<UsageResponse> {
+  const key = createHash('sha256').update(params.credential).update('\0').update(endpoint).digest('hex');
+  const cached = codexUsageRequest;
+  if (cached?.key === key && (cached.expiresAt === Infinity ||
+    (params.reuseCachedCodexUsage && Date.now() < cached.expiresAt))) {
+    return cached.response;
+  }
+
+  const entry: CodexUsageRequest = {
+    key,
+    expiresAt: Infinity,
+    response: requestUsage(params, endpoint, adapter).then(outcome => {
+      const minutes = outcome.kind === 'ok' ? 5 : outcome.kind === 'rate-limited' ? 10 : 2;
+      entry.expiresAt = Date.now() + minutes * 60_000;
+      return outcome;
+    }, (error: unknown) => {
+      entry.expiresAt = Date.now() + 2 * 60_000;
+      throw error;
+    })
+  };
+  codexUsageRequest = entry;
+  return entry.response;
 }
 
 /**
@@ -45,7 +88,7 @@ export interface FetchProviderUsageParams {
  * carrying `statusCode`. Network and parse errors also propagate as throws.
  */
 export async function fetchProviderUsage(params: FetchProviderUsageParams): Promise<ProviderUsageOutcome> {
-  const { credential, provider, baseUrl, profileId, profileName, profileEmail, log } = params;
+  const { provider, baseUrl, profileId, profileName, profileEmail, log } = params;
   const { debugLog, traceLog } = log;
 
   const usageEndpoint = getUsageEndpoint(provider, baseUrl);
@@ -58,18 +101,6 @@ export async function fetchProviderUsage(params: FetchProviderUsageParams): Prom
     });
     return { kind: 'unsupported' };
   }
-
-  traceLog('[UsageMonitor:API_FETCH] API request:', {
-    endpoint: usageEndpoint,
-    profileId,
-    credentialFingerprint: getCredentialFingerprint(credential)
-  });
-
-  traceLog('[UsageMonitor:API_FETCH] Fetching from endpoint:', {
-    provider,
-    endpoint: usageEndpoint,
-    hasCredential: !!credential
-  });
 
   // Security: Only allow requests to known provider domains
   let endpointHostname: string;
@@ -87,6 +118,44 @@ export async function fetchProviderUsage(params: FetchProviderUsageParams): Prom
     return { kind: 'failed', cooldown: false };
   }
 
+  const response = provider === 'openai'
+    ? await requestCodexUsage(params, usageEndpoint, adapter)
+    : await requestUsage(params, usageEndpoint, adapter);
+  if (response.kind !== 'ok') return response;
+
+  const responseData = adapter.extractData(response.data);
+  const normalizedUsage = adapter.normalize(responseData, { profileId, profileName, profileEmail }, response.data);
+
+  if (!normalizedUsage) {
+    traceLog('[UsageMonitor:TRACE] Failed to normalize response from ' + provider);
+    return { kind: 'failed', cooldown: true };
+  }
+
+  traceLog('[UsageMonitor:API_FETCH] Fetch completed - usage:', {
+    profileId,
+    profileName,
+    email: normalizedUsage.profileEmail,
+    provider,
+    sessionPercent: normalizedUsage.sessionPercent,
+    weeklyPercent: normalizedUsage.weeklyPercent,
+    limitType: normalizedUsage.limitType
+  });
+
+  return { kind: 'ok', usage: { ...normalizedUsage, fetchedAt: response.fetchedAt } };
+}
+
+async function requestUsage(
+  { credential, provider, profileId, log }: FetchProviderUsageParams,
+  usageEndpoint: string,
+  adapter: UsageProviderAdapter
+): Promise<UsageResponse> {
+  const { traceLog } = log;
+  traceLog('[UsageMonitor:API_FETCH] API request:', {
+    endpoint: usageEndpoint,
+    profileId,
+    credentialFingerprint: getCredentialFingerprint(credential)
+  });
+
   // All providers use Bearer token authentication (RFC 6750)
   // CodeQL: validate credential is a non-empty string before use
   const safeCredential = typeof credential === 'string' && credential.length > 0 ? credential : '';
@@ -98,7 +167,8 @@ export async function fetchProviderUsage(params: FetchProviderUsageParams): Prom
 
   const response = await fetch(usageEndpoint, {
     method: 'GET',
-    headers
+    headers,
+    ...(provider === 'openai' ? { signal: AbortSignal.timeout(15_000), redirect: 'error' as const } : {})
   });
 
   if (!response.ok) {
@@ -160,30 +230,5 @@ export async function fetchProviderUsage(params: FetchProviderUsageParams): Prom
 
   traceLog('[UsageMonitor:PROVIDER] Raw response from ' + provider + ':', JSON.stringify(rawData, null, 2));
 
-  const responseData = adapter.extractData(rawData);
-
-  traceLog('[UsageMonitor:NORMALIZATION] Selecting normalization method:', {
-    provider,
-    method: `normalize${provider.charAt(0).toUpperCase() + provider.slice(1)}Response`
-  });
-
-  const normalizedUsage = adapter.normalize(responseData, { profileId, profileName, profileEmail }, rawData);
-
-  if (!normalizedUsage) {
-    traceLog('[UsageMonitor:TRACE] Failed to normalize response from ' + provider);
-    return { kind: 'failed', cooldown: true };
-  }
-
-  traceLog('[UsageMonitor:API_FETCH] Fetch completed - usage:', {
-    profileId,
-    profileName,
-    email: normalizedUsage.profileEmail,
-    provider,
-    sessionPercent: normalizedUsage.sessionPercent,
-    weeklyPercent: normalizedUsage.weeklyPercent,
-    limitType: normalizedUsage.limitType
-  });
-  traceLog('[UsageMonitor:API_FETCH] API fetch completed successfully');
-
-  return { kind: 'ok', usage: normalizedUsage };
+  return { kind: 'ok', data: rawData, fetchedAt: new Date() };
 }

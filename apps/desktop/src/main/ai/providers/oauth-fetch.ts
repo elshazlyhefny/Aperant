@@ -8,7 +8,7 @@
  * on a pre-resolved token file path (no Electron APIs needed).
  */
 
-import * as fs from 'node:fs';
+import { readFile } from 'node:fs/promises';
 // @ts-expect-error - no types available for proper-lockfile
 import * as lockfile from 'proper-lockfile';
 import { createDebugLog, isDebugEnabled } from '../../../shared/utils/debug-logger';
@@ -58,9 +58,9 @@ interface StoredTokens {
 /** How far before expiry to consider a token "near expiry" and trigger refresh */
 const REFRESH_THRESHOLD_MS = 5 * 60 * 1000; // 5 minutes
 
-function readTokenFile(tokenFilePath: string): StoredTokens | null {
+async function readTokenFile(tokenFilePath: string): Promise<StoredTokens | null> {
   try {
-    const raw = fs.readFileSync(tokenFilePath, 'utf8');
+    const raw = await readFile(tokenFilePath, 'utf8');
     const tokens = JSON.parse(raw) as StoredTokens;
     debugLog('Read token file', { path: tokenFilePath, expiresAt: tokens.expires_at });
     return tokens;
@@ -127,7 +127,7 @@ async function refreshOAuthToken(
   const expiresAt = Date.now() + expiresIn * 1000;
 
   // A login or logout can replace/remove the credentials while the request is in flight.
-  const current = readTokenFile(tokenFilePath);
+  const current = await readTokenFile(tokenFilePath);
   if (current?.refresh_token !== refreshToken) return current?.access_token ?? null;
   await writeJsonAtomic(tokenFilePath, {
     access_token: data.access_token,
@@ -166,7 +166,7 @@ export async function ensureValidOAuthToken(
 ): Promise<string | null> {
   debugLog('Ensuring valid OAuth token', { path: tokenFilePath, provider });
 
-  const stored = readTokenFile(tokenFilePath);
+  const stored = await readTokenFile(tokenFilePath);
   if (!stored) {
     debugLog('No stored tokens — returning null');
     return null;
@@ -195,7 +195,7 @@ export async function ensureValidOAuthToken(
         retries: { retries: 20, factor: 1, minTimeout: 1_000 },
       });
       try {
-        const current = readTokenFile(tokenFilePath);
+        const current = await readTokenFile(tokenFilePath);
         if (!current) return null;
         if (current.expires_at - Date.now() > REFRESH_THRESHOLD_MS) return current.access_token;
         return await refreshOAuthToken(current.refresh_token, providerSpec, tokenFilePath);
@@ -268,11 +268,18 @@ export function createOAuthProviderFetch(
       headers.set('Accept', 'text/event-stream');
       const accountId = getCodexAccountId(token);
       if (accountId && !headers.has('ChatGPT-Account-Id')) headers.set('ChatGPT-Account-Id', accountId);
+      // ChatGPT uses session-id for cache affinity. Task sessions already send an opaque cache key.
+      const cacheKey = codexRequest.prompt_cache_key;
+      if (typeof cacheKey === 'string' && /^[\w-]{1,64}$/.test(cacheKey) && !headers.has('session-id')) {
+        headers.set('session-id', cacheKey);
+      }
     }
+    const needsStreamConversion = !!codexRequest && codexRequest.stream !== true;
     const finalInit = {
       ...init,
       headers,
-      ...(codexRequest ? { body: JSON.stringify({ ...codexRequest, stream: true }), redirect: 'error' as const } : {}),
+      ...(codexRequest ? { redirect: 'error' as const } : {}),
+      ...(needsStreamConversion ? { body: JSON.stringify({ ...codexRequest, stream: true }) } : {}),
     };
     const response = await globalThis.fetch(url, finalInit);
 
@@ -289,6 +296,6 @@ export function createOAuthProviderFetch(
       }
     }
 
-    return codexRequest && codexRequest.stream !== true ? readCodexResponse(response) : response;
+    return needsStreamConversion ? readCodexResponse(response) : response;
   };
 }

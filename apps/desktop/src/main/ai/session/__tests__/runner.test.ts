@@ -148,6 +148,16 @@ describe('runAgentSession', () => {
         cacheCreationTokens: 50,
       });
     });
+
+    it('keeps the per-step cache counts when the final total omits them', async () => {
+      mockStreamText.mockReturnValue(createMockStreamResult(v6Steps, {
+        totalUsage: { inputTokens: 2100, outputTokens: 100 },
+      }));
+
+      expect((await runAgentSession(createMockConfig())).usage).toMatchObject({
+        promptTokens: 2100, completionTokens: 100, cacheReadTokens: 1900,
+      });
+    });
   });
 
   // ===========================================================================
@@ -384,6 +394,20 @@ describe('runAgentSession', () => {
     expect(result.outcome).toBe('cancelled');
   });
 
+  it('keeps completed step usage when the SDK reports an abort and closes normally', async () => {
+    const controller = new AbortController();
+    mockStreamText.mockReturnValue({
+      fullStream: (async function* () {
+        yield { type: 'finish-step', usage: { inputTokens: 50, outputTokens: 3 } };
+        controller.abort();
+        yield { type: 'abort' };
+      })(),
+    });
+
+    const result = await runAgentSession(createMockConfig({ abortSignal: controller.signal }));
+    expect(result).toMatchObject({ outcome: 'cancelled', usage: { totalTokens: 53 } });
+  });
+
   // ===========================================================================
   // streamText configuration
   // ===========================================================================
@@ -460,6 +484,17 @@ describe('runAgentSession', () => {
         ...history,
         { role: 'user', content: expect.stringContaining('approaching the context window limit (87% used') },
       ]);
+    });
+
+    it('keeps notes in their original position in later OpenAI Responses requests', async () => {
+      const prepareStep = await prepareStepFor(createMockConfig({
+        agentType: 'qa_reviewer',
+        model: { provider: 'openai.responses', modelId: 'gpt-6.2-sol' } as SessionConfig['model'],
+      }));
+      const noted = await prepareStep({ stepNumber: 8, messages: history });
+      const nextMessage = { role: 'assistant', content: 'Checking the verdict.' };
+      const following = await prepareStep({ stepNumber: 9, messages: [...history, nextMessage] });
+      expect(following.messages).toEqual([...(noted.messages as unknown[]), nextMessage]);
     });
   });
 
