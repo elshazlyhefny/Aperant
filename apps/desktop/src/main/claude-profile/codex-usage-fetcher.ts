@@ -4,128 +4,66 @@ import type { ClaudeUsageSnapshot } from '../../shared/types/agent';
 // Constants
 // =============================================================================
 
-const CODEX_USAGE_ENDPOINT = 'https://chatgpt.com/backend-api/wham/usage';
+const SESSION_WINDOW_SECONDS = 5 * 60 * 60;
+const WEEKLY_WINDOW_SECONDS = 7 * 24 * 60 * 60;
 
 // =============================================================================
 // Types
 // =============================================================================
 
 export interface CodexRateWindow {
-  used_percent: number; // 0-100 integer (e.g., 96 = 96%)
-  limit_window_seconds: number;
-  reset_at: number; // Unix timestamp in seconds
-  reset_after_seconds: number;
+  used_percent: number;
+  limit_window_seconds?: number;
+  reset_at?: number; // Unix timestamp in seconds
 }
 
 export interface CodexUsageResponse {
-  user_id?: string;
-  account_id?: string;
   email?: string;
-  plan_type?: string;
   rate_limit?: {
-    allowed?: boolean;
-    limit_reached?: boolean;
-    primary_window?: CodexRateWindow;
+    primary_window?: CodexRateWindow | null;
     secondary_window?: CodexRateWindow | null;
-  };
-  credits?: unknown;
-}
-
-// =============================================================================
-// API Fetch
-// =============================================================================
-
-/**
- * Fetch Codex usage from the wham/usage API.
- * Returns raw response or null on failure.
- *
- * Auth errors (401/403) are re-thrown so callers can handle reauthentication.
- */
-export async function fetchCodexUsage(
-  accessToken: string,
-  accountId?: string,
-): Promise<CodexUsageResponse | null> {
-  // CodeQL: file data in outbound request - validate token is a non-empty string before use in Authorization header
-  const safeToken = typeof accessToken === 'string' && accessToken.length > 0 ? accessToken : '';
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${safeToken}`,
-    'Content-Type': 'application/json',
-  };
-  if (accountId) {
-    headers['ChatGPT-Account-Id'] = accountId;
-  }
-
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 15000);
-
-  try {
-    const response = await fetch(CODEX_USAGE_ENDPOINT, {
-      method: 'GET',
-      headers,
-      signal: controller.signal,
-    });
-
-    if (!response.ok) {
-      if (response.status === 401 || response.status === 403) {
-        const error = new Error(`Codex API Auth Failure: ${response.status}`);
-        (error as NodeJS.ErrnoException & { statusCode?: number }).statusCode = response.status;
-        throw error;
-      }
-      console.error('[CodexUsageFetcher] API error:', response.status, response.statusText);
-      return null;
-    }
-
-    return (await response.json()) as CodexUsageResponse;
-  } catch (error) {
-    // Re-throw auth errors so callers can handle reauthentication
-    const statusCode = (error as NodeJS.ErrnoException & { statusCode?: number })?.statusCode;
-    if (statusCode === 401 || statusCode === 403) {
-      throw error;
-    }
-    console.error('[CodexUsageFetcher] Fetch failed:', error);
-    return null;
-  } finally {
-    clearTimeout(timeout);
-  }
+  } | null;
 }
 
 // =============================================================================
 // Response Normalization
 // =============================================================================
 
-/**
- * Normalize Codex usage response to ClaudeUsageSnapshot.
- * Maps primary_window → session (~5h), secondary_window → weekly.
- */
+function formatResetTimestamp(seconds: number | undefined): string | undefined {
+  if (typeof seconds !== 'number' || seconds <= 0) return undefined;
+  const date = new Date(seconds * 1000);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
+}
+
 export function normalizeCodexResponse(
-  data: CodexUsageResponse,
+  data: CodexUsageResponse | null | undefined,
   profileId: string,
   profileName: string,
   profileEmail?: string,
-): ClaudeUsageSnapshot {
-  const primary = data.rate_limit?.primary_window;
-  const secondary = data.rate_limit?.secondary_window;
+): ClaudeUsageSnapshot | null {
+  const primary = data?.rate_limit?.primary_window;
+  const secondary = data?.rate_limit?.secondary_window;
+  // Weekly-only plans return the weekly window in the primary slot.
+  const primaryIsWeekly = primary?.limit_window_seconds === WEEKLY_WINDOW_SECONDS;
+  const session = secondary?.limit_window_seconds === SESSION_WINDOW_SECONDS
+    ? secondary
+    : primaryIsWeekly ? undefined : primary;
+  const weekly = primaryIsWeekly ? primary : secondary === session ? undefined : secondary;
+  const sessionUsed = session?.used_percent;
+  const weeklyUsed = weekly?.used_percent;
+  const hasSession = typeof sessionUsed === 'number' && Number.isFinite(sessionUsed);
+  const hasWeekly = typeof weeklyUsed === 'number' && Number.isFinite(weeklyUsed);
+  if (!hasSession && !hasWeekly) return null;
 
-  // used_percent is already 0-100 integer from the API (e.g., 96 = 96%)
-  const sessionPercent = primary
-    ? Math.min(100, Math.max(0, Math.round(primary.used_percent)))
-    : 0;
-  const weeklyPercent = secondary
-    ? Math.min(100, Math.max(0, Math.round(secondary.used_percent)))
-    : 0;
-
-  // Convert Unix timestamp (seconds) to ISO 8601 string for ClaudeUsageSnapshot
-  const toISO = (ts: number | undefined): string | undefined => {
-    if (!ts) return undefined;
-    return new Date(ts * 1000).toISOString();
-  };
+  const sessionPercent = hasSession ? Math.min(100, Math.max(0, sessionUsed)) : 0;
+  const weeklyPercent = hasWeekly ? Math.min(100, Math.max(0, weeklyUsed)) : 0;
 
   // Determine which limit is more constraining
   const limitType: 'session' | 'weekly' | undefined =
     sessionPercent >= 95 ? 'session' : weeklyPercent >= 95 ? 'weekly' : undefined;
 
   // Use email from the API response if available
-  const resolvedEmail = profileEmail ?? data.email;
+  const resolvedEmail = profileEmail ?? (typeof data?.email === 'string' ? data.email : undefined);
 
   return {
     profileId,
@@ -133,8 +71,8 @@ export function normalizeCodexResponse(
     profileEmail: resolvedEmail,
     sessionPercent,
     weeklyPercent,
-    sessionResetTimestamp: toISO(primary?.reset_at),
-    weeklyResetTimestamp: toISO(secondary?.reset_at),
+    sessionResetTimestamp: hasSession ? formatResetTimestamp(session?.reset_at) : undefined,
+    weeklyResetTimestamp: hasWeekly ? formatResetTimestamp(weekly?.reset_at) : undefined,
     fetchedAt: new Date(),
     limitType,
     needsReauthentication: false,

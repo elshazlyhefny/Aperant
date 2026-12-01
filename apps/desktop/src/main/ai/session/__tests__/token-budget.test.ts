@@ -3,11 +3,14 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { SessionConfig } from '../types';
 
 const mockStreamText = vi.fn();
+const mockGenerateText = vi.fn();
 vi.mock('ai', () => ({
   streamText: (...args: unknown[]) => mockStreamText(...args),
-  stepCountIs: (n: number) => ({ type: 'stepCount', count: n }),
+  generateText: (...args: unknown[]) => mockGenerateText(...args),
+  stepCountIs: (n: number) => ({ steps }: { steps: unknown[] }) => steps.length === n,
 }));
 
+import { runContinuableSession } from '../continuation';
 import { runAgentSession } from '../runner';
 import { TokenBudgetGuard } from '../token-budget';
 
@@ -82,6 +85,90 @@ describe('TokenBudgetGuard', () => {
     // 1000 cache reads count as 100, under the limit of 300.
     expect(stop({ steps: [cached] } as never)).toBe(false);
     expect(stop({ steps: [cached, cached, cached] } as never)).toBe(true);
+  });
+});
+
+describe('runContinuableSession token budget', () => {
+  const usage = { inputTokens: 920, outputTokens: 40, inputTokenDetails: { cacheReadTokens: 820 } };
+  const summaryUsage = {
+    inputTokens: 200, outputTokens: 15,
+    inputTokenDetails: { cacheReadTokens: 100, cacheWriteTokens: 10 },
+    outputTokenDetails: { reasoningTokens: 5 },
+  };
+  const continuation = { contextWindowLimit: 1000 };
+  const session = (tokenBudget: TokenBudgetGuard) => config({
+    model: { provider: 'openai.responses', modelId: 'gpt-6.2-sol' } as SessionConfig['model'],
+    tokenBudget,
+    initialMessages: [{ role: 'user', content: `Fix the parser. ${'old '.repeat(8000)}` }],
+  });
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    mockStreamText.mockImplementationOnce(({ stopWhen }) => ({
+      fullStream: (async function* () {
+        yield { type: 'finish-step', usage };
+        expect(await stopWhen({ steps: [{ usage, text: 'Implemented the parser change.', content: [
+          { type: 'tool-result', toolName: 'run_tests', output: 'parser tests passed' },
+        ] }] })).toBe(true);
+      })(),
+      totalUsage: Promise.resolve(usage),
+    }));
+  });
+
+  it('compacts the latest work and includes its token usage in the resumed session', async () => {
+    const budget = new TokenBudgetGuard({ limit: 1000, readSpentTokens: () => 0 });
+    mockGenerateText.mockResolvedValue({ text: 'Parser updated.', totalUsage: summaryUsage });
+    mockStreamText.mockReturnValueOnce(streamResult({ inputTokens: 30, outputTokens: 5 }));
+
+    const result = await runContinuableSession(session(budget), {}, continuation);
+
+    expect(result).toMatchObject({ outcome: 'completed', continuationCount: 1, usage: {
+      promptTokens: 1150, completionTokens: 60, totalTokens: 1210,
+      cacheReadTokens: 920, cacheCreationTokens: 10, thinkingTokens: 5,
+    } });
+    expect(budget.used()).toBe(382);
+    expect(mockGenerateText.mock.calls[0][0]).toMatchObject({
+      maxRetries: 0, providerOptions: { openai: { reasoningEffort: 'low' } },
+    });
+    const { prompt } = mockGenerateText.mock.calls[0][0];
+    expect(prompt).toContain('Fix the parser.');
+    expect(prompt).toContain('Implemented the parser change.');
+    expect(prompt).toContain('parser tests passed');
+    expect(mockStreamText.mock.calls[1][0].messages[0].content).toContain('Parser updated.');
+  });
+
+  it('counts empty summary responses and stops if compaction uses up the budget', async () => {
+    const budget = new TokenBudgetGuard({ limit: 300, readSpentTokens: () => 0 });
+    mockGenerateText.mockResolvedValue({ text: ' ', totalUsage: summaryUsage });
+
+    const result = await runContinuableSession(session(budget), {}, continuation);
+
+    expect(result).toMatchObject({
+      outcome: 'cancelled', error: { code: 'token_budget' },
+      continuationCount: 0, usage: { totalTokens: 1175, cacheReadTokens: 920 },
+    });
+    expect(budget.used()).toBe(347);
+    expect(mockStreamText).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the kickoff and recent work when summarization fails', async () => {
+    const budget = new TokenBudgetGuard({ limit: 1000, readSpentTokens: () => 0 });
+    mockGenerateText.mockRejectedValue(new Error('Unavailable'));
+    mockStreamText.mockReturnValueOnce(streamResult());
+
+    expect((await runContinuableSession(session(budget), {}, continuation)).outcome).toBe('completed');
+    const continuationMessage = mockStreamText.mock.calls[1][0].messages[0].content;
+    expect(continuationMessage).toContain('Fix the parser.');
+    expect(continuationMessage).toContain('parser tests passed');
+    expect(continuationMessage.length).toBeLessThan(3500);
+  });
+
+  it('reports a context cutoff when no continuations are left', async () => {
+    const budget = new TokenBudgetGuard({ limit: 1000, readSpentTokens: () => 0 });
+    const result = await runContinuableSession(session(budget), {}, { ...continuation, maxContinuations: 0 });
+
+    expect(result).toMatchObject({ outcome: 'context_window', continuationCount: 0 });
+    expect(mockGenerateText).not.toHaveBeenCalled();
   });
 });
 

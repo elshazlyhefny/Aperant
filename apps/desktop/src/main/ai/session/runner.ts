@@ -18,7 +18,8 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import { stepCountIs, Output } from 'ai';
+import { inspect } from 'node:util';
+import { stepCountIs, Output, type StepResult, type StopCondition, type ToolSet } from 'ai';
 import { streamText } from '../claude-code/sdk';
 import { isClaudeCodeModel } from '../claude-code/model';
 import type { Tool as AITool } from 'ai';
@@ -40,8 +41,8 @@ import type {
   TokenUsage,
   SessionMessage,
 } from './types';
-import { TOKEN_BUDGET_ERROR_CODE } from './types';
-import { segmentBudgetTokens } from './token-budget';
+import { segmentBudgetTokens, tokenBudgetError } from './token-budget';
+import { addTokenUsage, type ModelUsage, readTokenUsage } from './usage';
 import type { QueueResolvedAuth } from '../auth/types';
 
 // =============================================================================
@@ -57,11 +58,11 @@ const DEFAULT_MAX_STEPS = 500;
 /** Context window usage threshold (85%) for reactive compaction warning */
 const CONTEXT_WINDOW_THRESHOLD = 0.85;
 
-/** Context window usage threshold (90%) for hard abort — triggers continuation */
-const CONTEXT_WINDOW_ABORT_THRESHOLD = 0.90;
-
-/** Unique reason string for context-window aborts (used in catch to distinguish from user cancel) */
-const CONTEXT_WINDOW_ABORT_REASON = '__context_window_exhausted__';
+/** Stop before another request when an active tool loop has used 90% of its context. */
+const CONTEXT_WINDOW_STOP_THRESHOLD = 0.90;
+const CHECKPOINT_STEPS = 5;
+const CHECKPOINT_TOOL_ENTRIES = 8;
+const CHECKPOINT_ENTRY_CHARS = 500;
 
 /** Agent types that should receive a convergence nudge when 75% of steps are used.
  *  These are agents that must write file-based output (verdict/report) to be useful. */
@@ -280,6 +281,7 @@ async function executeStream(
   memoryContext: MemorySessionContext | undefined,
 ): Promise<Omit<SessionResult, 'durationMs'>> {
   const baseMaxSteps = config.maxSteps ?? DEFAULT_MAX_STEPS;
+  const isClaudeCode = isClaudeCodeModel(config.model);
 
   // Apply calibration-adjusted step limit if memory context is available
   const stopCondition = memoryContext
@@ -289,9 +291,7 @@ async function executeStream(
   // zeenha fork: token budget stop condition; absent or limitless guard adds nothing.
   const budget = config.tokenBudget?.enabled ? config.tokenBudget : undefined;
   let budgetReached = false;
-  const stopWhen = budget
-    ? [stopCondition, budget.buildStopCondition(() => { budgetReached = true; })]
-    : stopCondition;
+  const stopForBudget = budget?.buildStopCondition(() => { budgetReached = true; });
 
   const maxSteps = baseMaxSteps; // Keep for outcome detection
   const progressTracker = new ProgressTracker();
@@ -299,12 +299,21 @@ async function executeStream(
 
   // Context window guard: track prompt tokens per step
   const contextWindowLimit = config.contextWindowLimit ?? 0;
+  let checkpointSteps: StepResult<ToolSet>[] | undefined;
+  const stopAtContextWindow: StopCondition<ToolSet> = async (state) => {
+    const stepLimitReached = await stopCondition(state);
+    if (await stopForBudget?.(state) || stepLimitReached) return true;
+
+    const promptTokens = state.steps.at(-1)?.usage.inputTokens ?? 0;
+    if (promptTokens <= contextWindowLimit * CONTEXT_WINDOW_STOP_THRESHOLD) return false;
+    checkpointSteps = state.steps.slice(-CHECKPOINT_STEPS);
+    return true;
+  };
+  const stopWhen = contextWindowLimit > 0 && !isClaudeCode
+    ? stopAtContextWindow
+    : stopForBudget ? [stopCondition, stopForBudget] : stopCondition;
   let lastPromptTokens = 0;
   let contextWindowWarningInjected = false;
-
-  // Dedicated abort controller for context window exhaustion.
-  // Merged with user's abort signal so either can stop the stream.
-  const contextWindowAbortController = new AbortController();
 
   // Stream inactivity abort: fires if the stream produces no data for too long.
   // Protects against providers (e.g., OpenAI Codex) that accept the request but
@@ -312,10 +321,7 @@ async function executeStream(
   const streamInactivityController = new AbortController();
   const STREAM_INACTIVITY_REASON = '__stream_inactivity_timeout__';
 
-  const signals: AbortSignal[] = [
-    contextWindowAbortController.signal,
-    streamInactivityController.signal,
-  ];
+  const signals: AbortSignal[] = [streamInactivityController.signal];
   if (config.abortSignal) signals.push(config.abortSignal);
   const mergedAbortSignal = AbortSignal.any(signals);
 
@@ -356,7 +362,6 @@ async function executeStream(
 
   const modelId = typeof config.model === 'string' ? config.model : config.model.modelId;
   const isAnthropicModel = modelId?.startsWith('claude-') ?? false;
-  const isClaudeCode = isClaudeCodeModel(config.model);
 
   // zeenha fork: one prompt cache key per (task, agent type), as the Codex CLI
   // sends per conversation, so every step of this session and later sessions
@@ -365,6 +370,7 @@ async function executeStream(
   // Only OpenAI models (including Codex sign-in) receive it.
   const modelProvider = typeof config.model === 'string' ? undefined : config.model.provider;
   const promptCacheKey = modelProvider?.startsWith('openai.') ? buildPromptCacheKey(config) : undefined;
+  const stepNotes: Array<{ before: number; content: string }> = [];
 
   // Compute thinking/reasoning provider options from session config
   const thinkingOptions = config.thinkingLevel
@@ -406,40 +412,40 @@ async function executeStream(
         } : {}),
       },
     } : {}),
-    prepareStep: async ({ stepNumber, messages: stepMessages }) => {
-      // zeenha fork: a step note goes in as a trailing user message. Returning
-      // `system` from prepareStep replaces the whole system prompt for that
-      // step, so the agent lost its own prompt (e.g. coder.md) and the provider
-      // prompt cache missed on the changed prefix. Like the old `system` value,
-      // the note applies to this step only.
-      const withNote = (note: string | undefined) =>
-        note ? { messages: [...stepMessages, { role: 'user' as const, content: note }] } : {};
+    prepareStep: async ({ stepNumber, messages: stepMessages, steps }) => {
+      const withNote = (note: string | undefined) => {
+        if (modelProvider !== 'openai.responses') {
+          return note ? { messages: [...stepMessages, { role: 'user' as const, content: note }] } : {};
+        }
 
-      // Hard abort: if we're at 90%+ of context window, stop the session
-      // so the continuation wrapper can checkpoint and resume.
-      if (
-        contextWindowLimit > 0 &&
-        lastPromptTokens > 0 &&
-        lastPromptTokens > contextWindowLimit * CONTEXT_WINDOW_ABORT_THRESHOLD
-      ) {
-        contextWindowAbortController.abort(CONTEXT_WINDOW_ABORT_REASON);
-        return {};
-      }
+        // The SDK passes its original history at each step. Put earlier notes
+        // back where they first appeared so the Responses prefix can be reused.
+        if (note) stepNotes.push({ before: stepMessages.length, content: note });
+        if (stepNotes.length === 0) return {};
+        const messages: typeof stepMessages = [];
+        let cursor = 0;
+        for (const { before, content } of stepNotes) {
+          messages.push(...stepMessages.slice(cursor, before), { role: 'user', content });
+          cursor = before;
+        }
+        messages.push(...stepMessages.slice(cursor));
+        return { messages };
+      };
 
       // Collect system messages to inject between steps
       const systemParts: string[] = [];
 
       // Context window guard: inject compaction warning when approaching limit
+      const promptTokens = steps?.at(-1)?.usage.inputTokens ?? lastPromptTokens;
       if (
         contextWindowLimit > 0 &&
-        lastPromptTokens > 0 &&
         !contextWindowWarningInjected &&
-        lastPromptTokens > contextWindowLimit * CONTEXT_WINDOW_THRESHOLD
+        promptTokens > contextWindowLimit * CONTEXT_WINDOW_THRESHOLD
       ) {
         contextWindowWarningInjected = true;
-        const usagePct = Math.round((lastPromptTokens / contextWindowLimit) * 100);
+        const usagePct = Math.round((promptTokens / contextWindowLimit) * 100);
         systemParts.push(
-          `WARNING: You are approaching the context window limit (${usagePct}% used, ${lastPromptTokens.toLocaleString()} of ${contextWindowLimit.toLocaleString()} tokens). ` +
+          `WARNING: You are approaching the context window limit (${usagePct}% used, ${promptTokens.toLocaleString()} of ${contextWindowLimit.toLocaleString()} tokens). ` +
           `Complete your current task and commit progress immediately. Do not start new subtasks.`,
         );
       }
@@ -526,6 +532,8 @@ async function executeStream(
           : new Error(String(part.error));
       }
     }
+    // The SDK can close normally after emitting an abort part.
+    mergedAbortSignal.throwIfAborted();
     if (streamedRateLimit) throw streamedRateLimit;
   } catch (error: unknown) {
     // Stream-level errors (network, abort, etc.)
@@ -546,20 +554,6 @@ async function executeStream(
           message: `Stream inactivity timeout — no data received from provider for ${STREAM_INACTIVITY_TIMEOUT_MS / 1000}s`,
           retryable: true,
         },
-        messages,
-        toolCallCount: summary.toolCallCount,
-      };
-    }
-
-    // Check if this was a context-window abort (eligible for continuation)
-    if (
-      contextWindowAbortController.signal.aborted &&
-      contextWindowAbortController.signal.reason === CONTEXT_WINDOW_ABORT_REASON
-    ) {
-      return {
-        outcome: 'context_window',
-        stepsExecuted: summary.stepsExecuted,
-        usage: summary.usage,
         messages,
         toolCallCount: summary.toolCallCount,
       };
@@ -593,21 +587,20 @@ async function executeStream(
   const summary = streamHandler.getSummary();
 
   // Determine outcome
-  let outcome: SessionOutcome = 'completed';
-  if (summary.stepsExecuted >= maxSteps) {
-    outcome = 'max_steps';
-  }
+  const outcome: SessionOutcome = checkpointSteps ? 'context_window'
+    : summary.stepsExecuted >= maxSteps ? 'max_steps' : 'completed';
 
   // Collect response text from the stream result.
   // These AI SDK result promises can hang if the provider's stream closed
   // without properly signaling completion (observed with OpenAI Codex).
   // Use a timeout to prevent the worker from hanging indefinitely.
   let responseText = '';
-  try {
-    responseText = await withTimeout(result.text, POST_STREAM_TIMEOUT_MS, 'result.text');
-  } catch {
-    // Fall through — use empty text. The stream handler already captured
-    // all text deltas, so this is just the final concatenated text.
+  if (!checkpointSteps) {
+    try {
+      responseText = await withTimeout(result.text, POST_STREAM_TIMEOUT_MS, 'result.text');
+    } catch {
+      // Fall through if there is no final response text.
+    }
   }
 
   // Extract structured output if schema was provided.
@@ -615,7 +608,7 @@ async function executeStream(
   // When tools were present (Output.object() skipped), try to parse response text
   // as JSON and validate against the schema as a best-effort fallback.
   let structuredOutput: Record<string, unknown> | undefined;
-  if (config.outputSchema) {
+  if (config.outputSchema && !checkpointSteps) {
     if (useOutputSchema) {
       // Output.object() was active — extract from AI SDK result
       try {
@@ -648,22 +641,19 @@ async function executeStream(
   }
 
   // Add assistant response to messages
-  if (responseText) {
+  if (checkpointSteps) {
+    for (const step of checkpointSteps) {
+      const content = checkpointText(step);
+      if (content) messages.push({ role: 'assistant', content });
+    }
+  } else if (responseText) {
     messages.push({ role: 'assistant', content: responseText });
   }
 
   // Get total usage from AI SDK result
   // AI SDK v6 uses inputTokens/outputTokens naming, with the cache split in inputTokenDetails.
   // zeenha fork: the Claude Code engine reports the cache split as cacheReadTokens/cacheCreationTokens.
-  let totalUsage:
-    | {
-        inputTokens?: number;
-        outputTokens?: number;
-        inputTokenDetails?: { cacheReadTokens?: number; cacheWriteTokens?: number };
-        cacheReadTokens?: number;
-        cacheCreationTokens?: number;
-      }
-    | undefined;
+  let totalUsage: ModelUsage | undefined;
   try {
     totalUsage = await withTimeout(result.totalUsage, POST_STREAM_TIMEOUT_MS, 'result.totalUsage');
   } catch {
@@ -671,39 +661,19 @@ async function executeStream(
   }
   // zeenha fork: an empty total (no tokens at all) is treated like a missing one,
   // so the per-step tally from the stream is used instead of recording zero.
-  const sdkUsage =
-    totalUsage && (totalUsage.inputTokens ?? 0) + (totalUsage.outputTokens ?? 0) > 0 ? totalUsage : undefined;
-  const cacheReadTokens = sdkUsage
-    ? (sdkUsage.inputTokenDetails?.cacheReadTokens ?? sdkUsage.cacheReadTokens)
-    : summary.usage.cacheReadTokens;
-  const cacheCreationTokens = sdkUsage
-    ? (sdkUsage.inputTokenDetails?.cacheWriteTokens ?? sdkUsage.cacheCreationTokens)
-    : summary.usage.cacheCreationTokens;
-  const usage: TokenUsage = {
-    promptTokens: sdkUsage?.inputTokens ?? summary.usage.promptTokens,
-    completionTokens: sdkUsage?.outputTokens ?? summary.usage.completionTokens,
-    totalTokens: sdkUsage
-      ? (sdkUsage.inputTokens ?? 0) + (sdkUsage.outputTokens ?? 0)
-      : summary.usage.totalTokens,
-    ...(cacheReadTokens ? { cacheReadTokens } : {}),
-    ...(cacheCreationTokens ? { cacheCreationTokens } : {}),
-  };
+  const sdkUsage = readTokenUsage(totalUsage);
+  const usage = sdkUsage.totalTokens > 0 ? readTokenUsage(totalUsage, summary.usage) : summary.usage;
 
   // zeenha fork: a run cut off by the token budget is never reported as completed.
   const segmentTokens = segmentBudgetTokens(usage);
   const overBudget = budgetReached || (budget?.isExceeded(segmentTokens) ?? false);
   config.tokenBudget?.commitSegment(usage);
   if (overBudget && budget) {
-    const { limit, used } = budget.snapshot();
     return {
       outcome: 'cancelled',
       stepsExecuted: summary.stepsExecuted,
       usage,
-      error: {
-        code: TOKEN_BUDGET_ERROR_CODE,
-        message: `Token budget reached (${used.toLocaleString()} of ${limit.toLocaleString()} tokens used)`,
-        retryable: false,
-      },
+      error: tokenBudgetError(budget.snapshot()),
       messages,
       toolCallCount: summary.toolCallCount,
     };
@@ -722,6 +692,19 @@ async function executeStream(
 // =============================================================================
 // Helpers
 // =============================================================================
+
+function checkpointText(step: StepResult<ToolSet>): string {
+  const describe = (value: unknown) => inspect(value, {
+    depth: 1, maxArrayLength: 5, maxStringLength: CHECKPOINT_ENTRY_CHARS, customInspect: false,
+  }).slice(0, CHECKPOINT_ENTRY_CHARS);
+  const tools = step.content.filter(part =>
+    part.type === 'tool-call' || part.type === 'tool-result' || part.type === 'tool-error');
+  return [step.text.slice(-2000), ...tools.slice(-CHECKPOINT_TOOL_ENTRIES).map(part => {
+    if (part.type === 'tool-call') return `${part.toolName} call: ${describe(part.input)}`;
+    if (part.type === 'tool-error') return `${part.toolName} error: ${describe(part.error)}`;
+    return `${part.toolName} result: ${describe(part.output)}`;
+  })].filter(Boolean).join('\n');
+}
 
 /**
  * Build an error SessionResult with no usage; runAgentSession adds what failed attempts spent.
@@ -775,16 +758,6 @@ function attachPartialUsage(error: unknown, partial: PartialUsage): void {
     Object.defineProperty(error, PARTIAL_USAGE, { value: partial, configurable: true });
   } catch {
     // Frozen error objects lose the usage; never mask the original error.
-  }
-}
-
-function addTokenUsage(target: TokenUsage, add: TokenUsage): void {
-  target.promptTokens += add.promptTokens;
-  target.completionTokens += add.completionTokens;
-  target.totalTokens += add.totalTokens;
-  if (add.cacheReadTokens) target.cacheReadTokens = (target.cacheReadTokens ?? 0) + add.cacheReadTokens;
-  if (add.cacheCreationTokens) {
-    target.cacheCreationTokens = (target.cacheCreationTokens ?? 0) + add.cacheCreationTokens;
   }
 }
 

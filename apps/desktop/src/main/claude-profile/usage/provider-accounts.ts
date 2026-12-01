@@ -8,10 +8,11 @@ import type { ProviderAccount } from '../../../shared/types/provider-account';
 import { isSecretEnvelope } from '../../../shared/utils/secret-envelope';
 import { readSettingsFileAsync } from '../../settings-utils';
 import { ensureValidCodexToken } from '../../ai/auth/codex-oauth';
-import { fetchCodexUsage, normalizeCodexResponse } from '../codex-usage-fetcher';
 import { calculateAvailabilityScore } from './availability-score';
 import { zaiAdapter } from './providers/zai';
 import { openrouterAdapter } from './providers/openrouter';
+import { fetchProviderUsage } from './usage-api-client';
+import type { UsageLogger } from './usage-log';
 
 export interface ProviderAccountUsageSource {
   provider: 'openai' | 'zai' | 'openrouter';
@@ -20,7 +21,7 @@ export interface ProviderAccountUsageSource {
   /** How `needsReauthentication` is derived when reusing currentUsage */
   currentUsageNeedsReauth: 'copy' | 'false';
   /** Fetch usage for an account that is not the currently-monitored one */
-  fetchInactiveUsage(account: ProviderAccount): Promise<ClaudeUsageSnapshot | null>;
+  fetchInactiveUsage(account: ProviderAccount, options: AppendProviderAccountUsageOptions): Promise<ClaudeUsageSnapshot | null>;
   /** Label used in the failure log message */
   label: string;
 }
@@ -30,14 +31,20 @@ export const codexUsageSource: ProviderAccountUsageSource = {
   label: 'Codex',
   accountFilter: (account) => account.provider === 'openai' && account.authType === 'oauth',
   currentUsageNeedsReauth: 'copy',
-  async fetchInactiveUsage(account) {
+  async fetchInactiveUsage(account, { forceRefresh, log, traceLog }) {
     const token = await ensureValidCodexToken();
     if (!token) return null;
-    const { getCodexAccountId } = await import('../codex-usage-fetcher');
-    const codexAccountId = getCodexAccountId(token);
-    const rawData = await fetchCodexUsage(token, codexAccountId);
-    if (!rawData) return null;
-    return normalizeCodexResponse(rawData, account.id, account.name);
+    const outcome = await fetchProviderUsage({
+      credential: token,
+      provider: 'openai',
+      baseUrl: 'https://chatgpt.com',
+      profileId: account.id,
+      profileName: account.name,
+      profileEmail: account.email,
+      log: { debugLog: log, traceLog: traceLog ?? (() => {}) },
+      reuseCachedCodexUsage: !forceRefresh,
+    });
+    return outcome.kind === 'ok' ? outcome.usage : null;
   },
 };
 
@@ -94,6 +101,8 @@ export const openrouterUsageSource: ProviderAccountUsageSource = {
 export interface AppendProviderAccountUsageOptions {
   currentUsage: ClaudeUsageSnapshot | null | undefined;
   log: (message: string, data?: unknown) => void;
+  traceLog?: UsageLogger['traceLog'];
+  forceRefresh?: boolean;
 }
 
 /**
@@ -140,7 +149,7 @@ export async function appendProviderAccountUsage(
 
       // Inactive account — try to fetch its usage
       try {
-        const n = await source.fetchInactiveUsage(account);
+        const n = await source.fetchInactiveUsage(account, options);
         if (n) {
           allProfiles.push({
             profileId: account.id,
@@ -155,7 +164,7 @@ export async function appendProviderAccountUsage(
             rateLimitType: n.limitType,
             availabilityScore: calculateAvailabilityScore(n.sessionPercent, n.weeklyPercent, false, undefined, true),
             isActive: false,
-            lastFetchedAt: new Date().toISOString(),
+            lastFetchedAt: n.fetchedAt.toISOString(),
             needsReauthentication: false,
           });
           continue;

@@ -81,7 +81,6 @@ vi.mock('../ai/auth/codex-oauth', () => ({
 
 // Mock codex-usage-fetcher
 vi.mock('./codex-usage-fetcher', () => ({
-  fetchCodexUsage: vi.fn(async () => null),
   normalizeCodexResponse: vi.fn(() => null),
   getCodexAccountId: vi.fn(() => undefined),
 }));
@@ -751,6 +750,25 @@ describe('usage-monitor', () => {
   });
 
   describe('API error handling', () => {
+    it('skips the Claude CLI after a Codex usage request fails', async () => {
+      const monitor = getUsageMonitor();
+      const api = vi.spyOn(monitor as any, 'fetchUsageViaAPI').mockResolvedValue(null);
+      const cli = vi.spyOn(monitor as any, 'fetchUsageViaCLI').mockResolvedValue(null);
+      try {
+        await expect(monitor['fetchUsage']('codex-usage-profile', 'codex-token', {
+          profileId: 'codex-usage-profile',
+          profileName: 'Codex',
+          baseUrl: 'https://chatgpt.com',
+          isAPIProfile: false,
+        })).resolves.toBeNull();
+        expect(api).toHaveBeenCalledOnce();
+        expect(cli).not.toHaveBeenCalled();
+      } finally {
+        api.mockRestore();
+        cli.mockRestore();
+      }
+    });
+
     it('should handle 401 Unauthorized responses', async () => {
       const mockFetch = vi.mocked(global.fetch);
       mockFetch.mockResolvedValueOnce({

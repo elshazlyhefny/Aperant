@@ -20,6 +20,8 @@
 import type { StopCondition, ToolSet } from 'ai';
 
 import { budgetPercent, budgetTokens } from '../../../shared/utils/token-budget';
+import { type SessionError, TOKEN_BUDGET_ERROR_CODE } from './types';
+import type { ModelUsage } from './usage';
 
 /** zeenha fork: percent of the limit at which the guard warns once per task run. */
 export const BUDGET_WARNING_PERCENT = 80;
@@ -52,12 +54,12 @@ export function segmentBudgetTokens(usage: BudgetUsage): number {
   });
 }
 
-/** AI SDK v6 step usage; the Claude Code engine reports cacheReadTokens at the top level. */
-interface StepUsage {
-  inputTokens?: number;
-  outputTokens?: number;
-  inputTokenDetails?: { cacheReadTokens?: number };
-  cacheReadTokens?: number;
+export function tokenBudgetError({ limit, used }: { limit: number; used: number }): SessionError {
+  return {
+    code: TOKEN_BUDGET_ERROR_CODE,
+    message: `Token budget reached (${used.toLocaleString()} of ${limit.toLocaleString()} tokens used)`,
+    retryable: false,
+  };
 }
 
 export class TokenBudgetGuard {
@@ -133,10 +135,10 @@ export class TokenBudgetGuard {
     return ({ steps }) => {
       let segment = 0;
       for (const step of steps) {
-        const usage = step.usage as StepUsage | undefined;
+        const usage = step.usage as ModelUsage | undefined;
         segment += segmentBudgetTokens({
-          promptTokens: usage?.inputTokens,
-          completionTokens: usage?.outputTokens,
+          promptTokens: usage?.inputTokens ?? usage?.promptTokens,
+          completionTokens: usage?.outputTokens ?? usage?.completionTokens,
           cacheReadTokens: usage?.inputTokenDetails?.cacheReadTokens ?? usage?.cacheReadTokens,
         });
       }

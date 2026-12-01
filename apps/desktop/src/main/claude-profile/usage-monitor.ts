@@ -290,7 +290,7 @@ export class UsageMonitor extends EventEmitter {
       }));
 
       // Include Codex (OpenAI OAuth) accounts from providerAccounts
-      await this.appendCodexAccounts(allProfiles);
+      await this.appendCodexAccounts(allProfiles, forceRefresh);
       // Include Z.AI provider accounts from providerAccounts
       await this.appendZAIAccounts(allProfiles);
       // Include OpenRouter provider accounts from providerAccounts
@@ -602,7 +602,7 @@ export class UsageMonitor extends EventEmitter {
     }
 
     // Include Codex (OpenAI OAuth) accounts from providerAccounts
-    await this.appendCodexAccounts(allProfiles);
+    await this.appendCodexAccounts(allProfiles, forceRefresh);
     // Include Z.AI provider accounts from providerAccounts
     await this.appendZAIAccounts(allProfiles);
     // Include OpenRouter provider accounts from providerAccounts
@@ -753,10 +753,12 @@ export class UsageMonitor extends EventEmitter {
    * These accounts live in providerAccounts (settings.json), not in ClaudeProfileManager,
    * so they must be added separately.
    */
-  private async appendCodexAccounts(allProfiles: ProfileUsageSummary[]): Promise<void> {
+  private async appendCodexAccounts(allProfiles: ProfileUsageSummary[], forceRefresh: boolean): Promise<void> {
     await appendProviderAccountUsage(allProfiles, codexUsageSource, {
       currentUsage: this.currentUsage,
       log: (message, data) => this.debugLog(message, data),
+      traceLog: (message, data) => this.traceLog(message, data),
+      forceRefresh,
     });
   }
 
@@ -1242,6 +1244,9 @@ export class UsageMonitor extends EventEmitter {
     } else if (!credential) {
       this.traceLog('[UsageMonitor:FETCH] No credential available, skipping API method');
     }
+
+    // Claude's CLI only reports Anthropic usage.
+    if (activeProfile && detectProvider(activeProfile.baseUrl) === 'openai') return null;
 
     // Attempt 2: CLI /usage command (fallback)
     this.traceLog('[UsageMonitor:FETCH] Attempting CLI fallback method');

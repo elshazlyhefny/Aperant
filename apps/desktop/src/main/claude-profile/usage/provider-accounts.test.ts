@@ -9,7 +9,6 @@ vi.mock('../../ai/auth/codex-oauth', () => ({
   ensureValidCodexToken: vi.fn().mockResolvedValue(null),
 }));
 vi.mock('../codex-usage-fetcher', () => ({
-  fetchCodexUsage: vi.fn(),
   normalizeCodexResponse: vi.fn(),
   getCodexAccountId: vi.fn(),
 }));
