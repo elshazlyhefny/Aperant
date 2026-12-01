@@ -6,7 +6,7 @@
  * account lists can reuse the most recent request for the same credential.
  */
 
-import { createHmac, randomBytes } from 'node:crypto';
+import { createSecretKey, type KeyObject } from 'node:crypto';
 import type { ApiProvider } from '../../../shared/utils/provider-detection';
 import { getUsageEndpoint } from './endpoints';
 import { getUsageProviderAdapter } from './providers/registry';
@@ -42,14 +42,14 @@ type UsageResponse = Exclude<ProviderUsageOutcome, { kind: 'ok' }> |
   { kind: 'ok'; data: unknown; fetchedAt: Date };
 
 interface CodexUsageRequest {
-  key: string;
+  credentialKey: KeyObject;
+  endpoint: string;
   expiresAt: number;
   response: Promise<UsageResponse>;
 }
 
 // Desktop Codex sign-in uses one token file. A single entry bounds retained data
 // and lets the active poll and the account list share requests for that credential.
-const codexUsageFingerprintKey = randomBytes(32);
 let codexUsageRequest: CodexUsageRequest | undefined;
 
 function requestCodexUsage(
@@ -57,15 +57,17 @@ function requestCodexUsage(
   endpoint: string,
   adapter: UsageProviderAdapter
 ): Promise<UsageResponse> {
-  const key = createHmac('sha256', codexUsageFingerprintKey).update(params.credential).update('\0').update(endpoint).digest('hex');
+  // Use a secret key object for exact in-process comparison without a token hash.
+  const credentialKey = createSecretKey(params.credential, 'utf8');
   const cached = codexUsageRequest;
-  if (cached?.key === key && (cached.expiresAt === Infinity ||
+  if (cached?.endpoint === endpoint && cached.credentialKey.equals(credentialKey) && (cached.expiresAt === Infinity ||
     (params.reuseCachedCodexUsage && Date.now() < cached.expiresAt))) {
     return cached.response;
   }
 
   const entry: CodexUsageRequest = {
-    key,
+    credentialKey,
+    endpoint,
     expiresAt: Infinity,
     response: requestUsage(params, endpoint, adapter).then(outcome => {
       const minutes = outcome.kind === 'ok' ? 5 : outcome.kind === 'rate-limited' ? 10 : 2;
