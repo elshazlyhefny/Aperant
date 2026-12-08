@@ -22,8 +22,8 @@ beforeEach(async () => {
 });
 afterEach(() => rm(specDir, { recursive: true, force: true }));
 
-const session = (outcome: SessionResult['outcome']): SessionResult => ({
-  outcome, stepsExecuted: 1, usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, messages: [], durationMs: 0, toolCallCount: 0,
+const session = (outcome: SessionResult['outcome'], toolCallCount = 1): SessionResult => ({
+  outcome, stepsExecuted: 1, usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, messages: [], durationMs: 0, toolCallCount,
 });
 
 async function status(): Promise<string> {
@@ -31,7 +31,7 @@ async function status(): Promise<string> {
   return plan.phases[0].subtasks[0].status;
 }
 
-function run(outcome: SessionResult['outcome'], onSession?: () => Promise<void>) {
+function run(outcome: SessionResult['outcome'], onSession?: () => Promise<void>, toolCallCount = 1) {
   let sessions = 0;
   return {
     sessions: () => sessions,
@@ -43,7 +43,7 @@ function run(outcome: SessionResult['outcome'], onSession?: () => Promise<void>)
       runSubtaskSession: async () => {
         sessions++;
         await onSession?.();
-        return session(outcome);
+        return session(outcome, toolCallCount);
       },
     }),
   };
@@ -68,6 +68,17 @@ describe('a coder session that was cut off', () => {
     const result = await r.result;
     expect(r.sessions()).toBe(1);
     expect(result.stuckSubtasks).toEqual([]);
+  });
+
+  // zeenha fork: tasks 427-435 (2026-11-30). Codex sessions closed after ~8s
+  // with no tool call and were still forced completed, so QA got an untouched
+  // task and wrote the whole change itself.
+  it('a completed session that made no tool call is not marked completed; it is retried, then stuck', async () => {
+    const r = run('completed', undefined, 0);
+    const result = await r.result;
+    expect(await status()).not.toBe('completed');
+    expect(r.sessions()).toBeGreaterThan(1);
+    expect(result.stuckSubtasks).toEqual(['s1']);
   });
 
   it('a completed session still marks the subtask completed', async () => {

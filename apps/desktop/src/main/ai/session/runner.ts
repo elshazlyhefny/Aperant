@@ -519,6 +519,16 @@ async function executeStream(
   };
 
   let streamedRateLimit: object | undefined;
+  // zeenha fork: ANY error the provider streams ends the session as a failure.
+  // The SDK reports an exhausted retry (auth, 5xx, usage limit worded without
+  // "429", ...) as an `error` part and then closes the stream normally; only
+  // rate limits were rethrown, so every other streamed failure came back as
+  // `completed` with zero steps, and the subtask iterator then marked a subtask
+  // done that no agent had worked on (tasks 427-435, 2026-11-30: QA wrote the
+  // code). The first rate limit still wins so account switching keeps working.
+  let streamedError: object | undefined;
+  const asError = (value: unknown): object =>
+    value && typeof value === 'object' ? value : new Error(String(value));
   resetStreamInactivityTimer(); // Arm for initial response
   try {
     for await (const part of result.fullStream) {
@@ -526,15 +536,17 @@ async function executeStream(
       streamHandler.processPart(part as FullStreamPart);
       // The SDK can report an exhausted retry as an event and close normally.
       // Drain the stream to collect any final step usage before failing the session.
-      if (part.type === 'error' && !streamedRateLimit && isRateLimitError(part.error)) {
-        streamedRateLimit = part.error && typeof part.error === 'object'
-          ? part.error
-          : new Error(String(part.error));
+      if (part.type === 'error') {
+        if (!streamedRateLimit && isRateLimitError(part.error)) {
+          streamedRateLimit = asError(part.error);
+        }
+        streamedError ??= asError(part.error);
       }
     }
     // The SDK can close normally after emitting an abort part.
     mergedAbortSignal.throwIfAborted();
     if (streamedRateLimit) throw streamedRateLimit;
+    if (streamedError) throw streamedError;
   } catch (error: unknown) {
     // Stream-level errors (network, abort, etc.)
     const summary = streamHandler.getSummary();
@@ -575,7 +587,7 @@ async function executeStream(
       };
     }
     // Prefer the rate limit if the stream also failed while closing.
-    const failure = streamedRateLimit ?? error;
+    const failure = streamedRateLimit ?? streamedError ?? error;
     // Forward usage from completed steps to runAgentSession's error result.
     attachPartialUsage(failure, summary);
     throw failure;
@@ -585,6 +597,25 @@ async function executeStream(
 
   // Gather final summary from stream handler
   const summary = streamHandler.getSummary();
+
+  // zeenha fork: a stream that closed without a single finished step produced
+  // no model turn at all, so it cannot have done the session's work. Report it
+  // as a retryable error instead of `completed`.
+  if (summary.stepsExecuted === 0 && !checkpointSteps) {
+    config.tokenBudget?.commitSegment(summary.usage);
+    return {
+      outcome: 'error',
+      stepsExecuted: 0,
+      usage: summary.usage,
+      error: {
+        code: 'empty_session',
+        message: 'The provider closed the stream before the model finished a single step',
+        retryable: true,
+      },
+      messages,
+      toolCallCount: summary.toolCallCount,
+    };
+  }
 
   // Determine outcome
   const outcome: SessionOutcome = checkpointSteps ? 'context_window'

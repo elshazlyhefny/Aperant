@@ -306,6 +306,62 @@ describe('runAgentSession', () => {
     });
   });
 
+  // zeenha fork: tasks 427-435 (2026-11-30). Codex streamed its failure as an
+  // `error` part and closed normally; anything that was not a rate limit came
+  // back `completed` with zero steps and the subtask was then forced done.
+  it('fails a session whose provider streams a non-rate-limit error before the first step', async () => {
+    mockStreamText.mockReturnValue(createMockStreamResult(
+      [{ type: 'error', error: new Error('Failed after 3 attempts. Last error: Internal server error') }],
+      { totalUsage: { inputTokens: 0, outputTokens: 0 } },
+    ));
+
+    const result = await runAgentSession(createMockConfig());
+
+    expect(result.outcome).toBe('error');
+    expect(result.stepsExecuted).toBe(0);
+    expect(result.error).toMatchObject({ code: 'generic_error', message: expect.stringContaining('internal server error') });
+  });
+
+  it('fails a session cut off by a streamed error after work started, keeping its usage', async () => {
+    mockStreamText.mockReturnValue(createMockStreamResult([
+      { type: 'tool-call', toolName: 'Bash', toolCallId: 'c1', input: { command: 'pwd' } },
+      { type: 'finish-step', usage: { inputTokens: 100, outputTokens: 20 } },
+      { type: 'error', error: new Error('upstream connect error or disconnect/reset before headers') },
+    ]));
+
+    const result = await runAgentSession(createMockConfig());
+
+    expect(result).toMatchObject({
+      outcome: 'error',
+      stepsExecuted: 1,
+      toolCallCount: 1,
+      usage: { promptTokens: 100, completionTokens: 20 },
+    });
+  });
+
+  it('routes a streamed 401 to the auth-refresh path instead of completing', async () => {
+    mockStreamText.mockReturnValue(createMockStreamResult(
+      [{ type: 'error', error: new Error('401 Unauthorized') }],
+      { totalUsage: { inputTokens: 0, outputTokens: 0 } },
+    ));
+
+    const result = await runAgentSession(createMockConfig());
+
+    expect(result.outcome).toBe('auth_failure');
+  });
+
+  it('reports a stream that closes without finishing a single step as a retryable error', async () => {
+    mockStreamText.mockReturnValue(createMockStreamResult([], { totalUsage: { inputTokens: 0, outputTokens: 0 } }));
+
+    const result = await runAgentSession(createMockConfig());
+
+    expect(result).toMatchObject({
+      outcome: 'error',
+      stepsExecuted: 0,
+      error: { code: 'empty_session', retryable: true },
+    });
+  });
+
   it('should classify generic errors', async () => {
     mockStreamText.mockImplementation(() => {
       throw new Error('Network error');

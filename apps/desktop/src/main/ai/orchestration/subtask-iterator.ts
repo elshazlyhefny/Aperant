@@ -235,7 +235,10 @@ export async function iterateSubtasks(
       // off mid-work; forcing "completed" let half-done subtasks through. Left
       // as it is, the subtask is retried (a session that did finish marks it
       // itself) and is marked stuck after maxRetries.
-      if (result.outcome === 'completed') {
+      // zeenha fork: and only one that made at least one tool call. A coder
+      // that never read or wrote a file cannot have implemented the subtask;
+      // forcing it completed handed an untouched task to QA.
+      if (result.outcome === 'completed' && (result.toolCallCount ?? 0) > 0) {
         await ensureSubtaskMarkedCompleted(config.specDir, subtask.id);
       }
 
