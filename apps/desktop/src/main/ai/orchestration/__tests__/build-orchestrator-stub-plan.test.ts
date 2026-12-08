@@ -118,7 +118,7 @@ describe('a build with a stuck subtask', () => {
         { id: 's2', title: 'Cut off', description: 'Cut off', status: 'pending' },
       ] }]);
       const runSession = vi.fn(async (config: SessionRunConfig): Promise<SessionResult> =>
-        ({ ...failed, outcome: config.subtaskId === 's1' ? 'completed' : 'max_steps', error: undefined }));
+        ({ ...failed, outcome: config.subtaskId === 's1' ? 'completed' : 'max_steps', toolCallCount: 1, error: undefined }));
       const { o } = orchestrator(runSession);
 
       // The 3s retry delays only start after real file I/O, so keep advancing until the run settles.
