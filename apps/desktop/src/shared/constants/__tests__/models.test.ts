@@ -22,7 +22,7 @@ describe('Codex OAuth model resolution', () => {
   it('uses current OpenAI equivalents and honors overrides saved under a shorthand', () => {
     expect(resolveModelEquivalent('opus', 'openai')?.modelId).toBe('gpt-6.2-sol');
     const override = { modelId: 'gpt-6.2-astra', reasoning: { type: 'reasoning_effort', level: 'high' } } as const;
-    expect(resolveModelEquivalent('claude-opus-5-5', 'openai', { opus: { openai: override } })).toEqual(override);
+    expect(resolveModelEquivalent('claude-opus-5-6', 'openai', { opus: { openai: override } })).toEqual(override);
     expect(resolveModelEquivalent('gpt-5.3-codex', 'openai')?.modelId).toBe('gpt-5.3-codex');
   });
 });

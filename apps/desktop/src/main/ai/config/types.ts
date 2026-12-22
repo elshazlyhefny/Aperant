@@ -36,10 +36,10 @@ export type Phase = 'spec' | 'planning' | 'coding' | 'qa';
  */
 export const MODEL_ID_MAP: Record<ModelShorthand, string> = {
   fable: 'claude-fable-5-2',
-  opus: 'claude-opus-5-5',
+  opus: 'claude-opus-5-6',
   'opus-1m': 'claude-opus-4-6',
   'opus-4.5': 'claude-opus-4-5-20251101',
-  sonnet: 'claude-sonnet-5-5',
+  sonnet: 'claude-sonnet-5-6',
   haiku: 'claude-haiku-5-5',
 } as const;
 
@@ -86,6 +86,7 @@ export const EFFORT_LEVEL_MAP: Record<EffortLevel, string> = {
 export const ADAPTIVE_THINKING_MODELS: ReadonlySet<string> = new Set([
   'claude-opus-4-6',
   'claude-opus-5-5',
+  'claude-opus-5-6',
   'claude-fable-5-2',
 ]);
 

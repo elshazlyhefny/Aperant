@@ -13,7 +13,7 @@ import { createClaudeCodeModel } from '../model';
 import { streamText } from '../sdk';
 
 const live = process.env.APERANT_LIVE_CLAUDE === '1';
-const MODEL = process.env.APERANT_LIVE_MODEL ?? 'claude-sonnet-5-5';
+const MODEL = process.env.APERANT_LIVE_MODEL ?? 'claude-sonnet-5-6';
 
 describe.skipIf(!live)('Claude Code CLI (live)', () => {
   it('calls a bridged tool and returns structured output', async () => {

@@ -118,6 +118,9 @@ const AI_PRICING: Record<string, { input: number; output: number }> = {
   // the cost display only; nothing is billed here (subscription sign-in).
   'claude-sonnet-5-5': { input: 3.0, output: 15.0 },
   'claude-opus-5-5': { input: 15.0, output: 75.0 },
+  // The 5.6 models at their list prices.
+  'claude-sonnet-5-6': { input: 2.0, output: 10.0 },
+  'claude-opus-5-6': { input: 4.0, output: 20.0 },
   'claude-fable-5-2': { input: 8.0, output: 40.0 },
   'claude-haiku-4-5-20251001': { input: 0.8, output: 4.0 },
   'claude-haiku-5-5': { input: 0.8, output: 4.0 },

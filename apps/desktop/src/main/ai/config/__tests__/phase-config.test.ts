@@ -20,10 +20,10 @@ import {
 
 describe('MODEL_ID_MAP', () => {
   it('should map all model shorthands', () => {
-    // zeenha fork: 'opus'/'sonnet' are the 5.5 models; 'opus-1m' stays on Opus 4.6
+    // zeenha fork: 'opus'/'sonnet' are the 5.6 models; 'opus-1m' stays on Opus 4.6
     // because its 1M-context beta header is a 4.6 feature.
-    expect(MODEL_ID_MAP.opus).toBe('claude-opus-5-5');
-    expect(MODEL_ID_MAP.sonnet).toBe('claude-sonnet-5-5');
+    expect(MODEL_ID_MAP.opus).toBe('claude-opus-5-6');
+    expect(MODEL_ID_MAP.sonnet).toBe('claude-sonnet-5-6');
     expect(MODEL_ID_MAP['opus-1m']).toBe('claude-opus-4-6');
     expect(MODEL_ID_MAP['opus-4.5']).toBeDefined();
     expect(MODEL_ID_MAP.sonnet).toBeDefined();
@@ -98,7 +98,7 @@ describe('resolveModelId', () => {
   });
 
   it('should resolve shorthands to model IDs', () => {
-    expect(resolveModelId('opus')).toBe('claude-opus-5-5');
+    expect(resolveModelId('opus')).toBe('claude-opus-5-6');
     // zeenha fork: 'fable' is Claude Fable 5.2
     expect(resolveModelId('fable')).toBe('claude-fable-5-2');
     expect(resolveModelId('sonnet')).toMatch(/^claude-sonnet/);
@@ -162,6 +162,7 @@ describe('getThinkingBudget', () => {
 describe('isAdaptiveModel', () => {
   it('should return true for adaptive models', () => {
     expect(isAdaptiveModel('claude-opus-4-6')).toBe(true);
+    expect(isAdaptiveModel('claude-opus-5-6')).toBe(true);
     expect(isAdaptiveModel('claude-opus-5-5')).toBe(true);
     expect(isAdaptiveModel('claude-fable-5-2')).toBe(true);
   });

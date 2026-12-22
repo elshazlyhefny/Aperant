@@ -12,10 +12,10 @@ import type { BuiltinProvider } from '../types/provider-account';
 
 export const AVAILABLE_MODELS = [
   { value: 'fable', label: 'Claude Fable 5.2' },
-  { value: 'opus', label: 'Claude Opus 5.5' },
+  { value: 'opus', label: 'Claude Opus 5.6' },
   { value: 'opus-1m', label: 'Claude Opus 4.6 (1M)' },
   { value: 'opus-4.5', label: 'Claude Opus 4.5' },
-  { value: 'sonnet', label: 'Claude Sonnet 5.5' },
+  { value: 'sonnet', label: 'Claude Sonnet 5.6' },
   { value: 'haiku', label: 'Claude Haiku 5.5' }
 ] as const;
 
@@ -44,9 +44,9 @@ export const CODEX_QUICK_MODEL = 'gpt-6-luna';
 export const ALL_AVAILABLE_MODELS: ModelOption[] = [
   // Anthropic
   { value: 'fable', label: 'Claude Fable 5.2', provider: 'anthropic', description: 'Most capable', capabilities: { thinking: true, tools: true, vision: true, contextWindow: 1000000 } },
-  { value: 'opus', label: 'Claude Opus 5.5', provider: 'anthropic', description: 'Capable', capabilities: { thinking: true, tools: true, vision: true, contextWindow: 200000 } },
+  { value: 'opus', label: 'Claude Opus 5.6', provider: 'anthropic', description: 'Capable', capabilities: { thinking: true, tools: true, vision: true, contextWindow: 200000 } },
   { value: 'opus-1m', label: 'Claude Opus 4.6 (1M)', provider: 'anthropic', description: '1M context', capabilities: { thinking: true, tools: true, vision: true, contextWindow: 1000000 } },
-  { value: 'sonnet', label: 'Claude Sonnet 5.5', provider: 'anthropic', description: 'Balanced', capabilities: { thinking: true, tools: true, vision: true, contextWindow: 200000 } },
+  { value: 'sonnet', label: 'Claude Sonnet 5.6', provider: 'anthropic', description: 'Balanced', capabilities: { thinking: true, tools: true, vision: true, contextWindow: 200000 } },
   { value: 'opus-4.5', label: 'Claude Opus 4.5', provider: 'anthropic', description: 'Legacy', capabilities: { thinking: true, tools: true, vision: true, contextWindow: 200000 } },
   { value: 'haiku', label: 'Claude Haiku 5.5', provider: 'anthropic', description: 'Fast', capabilities: { thinking: false, tools: true, vision: true, contextWindow: 200000 } },
   // OpenAI
@@ -99,10 +99,10 @@ export function resolveCodexOAuthModelId(modelId: string): string | null {
 // Values must match apps/desktop/src/main/ai/config/types.ts MODEL_ID_MAP
 export const MODEL_ID_MAP: Record<string, string> = {
   fable: 'claude-fable-5-2',
-  opus: 'claude-opus-5-5',
+  opus: 'claude-opus-5-6',
   'opus-1m': 'claude-opus-4-6',
   'opus-4.5': 'claude-opus-4-5-20251101',
-  sonnet: 'claude-sonnet-5-5',
+  sonnet: 'claude-sonnet-5-6',
   haiku: 'claude-haiku-5-5'
 } as const;
 
@@ -435,7 +435,7 @@ export const DEFAULT_MODEL_EQUIVALENCES: Record<string, Partial<Record<BuiltinPr
     google: { modelId: 'gemini-2.5-pro', reasoning: { type: 'thinking_toggle', level: 'high' } },
   },
   'opus': {
-    anthropic: { modelId: 'claude-opus-5-5', reasoning: { type: 'adaptive_effort', level: 'high' } },
+    anthropic: { modelId: 'claude-opus-5-6', reasoning: { type: 'adaptive_effort', level: 'high' } },
     openai: { modelId: CODEX_DEFAULT_MODEL, reasoning: { type: 'reasoning_effort', level: 'high' } },
     google: { modelId: 'gemini-2.5-pro', reasoning: { type: 'thinking_toggle', level: 'high' } },
     xai: { modelId: 'grok-4-0709', reasoning: { type: 'reasoning_effort', level: 'high' } },
@@ -445,12 +445,12 @@ export const DEFAULT_MODEL_EQUIVALENCES: Record<string, Partial<Record<BuiltinPr
   },
   'glm-5': {
     zai: { modelId: 'glm-5', reasoning: { type: 'none' } },
-    anthropic: { modelId: 'claude-opus-5-5', reasoning: { type: 'adaptive_effort', level: 'high' } },
+    anthropic: { modelId: 'claude-opus-5-6', reasoning: { type: 'adaptive_effort', level: 'high' } },
     openai: { modelId: CODEX_DEFAULT_MODEL, reasoning: { type: 'reasoning_effort', level: 'high' } },
   },
   'glm-4.7': {
     zai: { modelId: 'glm-4.7', reasoning: { type: 'none' } },
-    anthropic: { modelId: 'claude-sonnet-5-5', reasoning: { type: 'thinking_tokens', level: 'medium' } },
+    anthropic: { modelId: 'claude-sonnet-5-6', reasoning: { type: 'thinking_tokens', level: 'medium' } },
     openai: { modelId: CODEX_DEFAULT_MODEL, reasoning: { type: 'reasoning_effort', level: 'medium' } },
   },
   'opus-1m': {
@@ -464,7 +464,7 @@ export const DEFAULT_MODEL_EQUIVALENCES: Record<string, Partial<Record<BuiltinPr
     google: { modelId: 'gemini-2.5-pro', reasoning: { type: 'thinking_toggle', level: 'high' } },
   },
   'sonnet': {
-    anthropic: { modelId: 'claude-sonnet-5-5', reasoning: { type: 'thinking_tokens', level: 'medium' } },
+    anthropic: { modelId: 'claude-sonnet-5-6', reasoning: { type: 'thinking_tokens', level: 'medium' } },
     openai: { modelId: CODEX_DEFAULT_MODEL, reasoning: { type: 'reasoning_effort', level: 'medium' } },
     google: { modelId: 'gemini-2.5-flash', reasoning: { type: 'thinking_toggle', level: 'medium' } },
     mistral: { modelId: 'mistral-large-latest', reasoning: { type: 'none' } },
@@ -483,12 +483,12 @@ export const DEFAULT_MODEL_EQUIVALENCES: Record<string, Partial<Record<BuiltinPr
   // ── OpenAI models ─────────────────────────────────────────────────────────
   [CODEX_DEFAULT_MODEL]: {
     openai: { modelId: CODEX_DEFAULT_MODEL, reasoning: { type: 'reasoning_effort', level: 'medium' } },
-    anthropic: { modelId: 'claude-sonnet-5-5', reasoning: { type: 'thinking_tokens', level: 'medium' } },
+    anthropic: { modelId: 'claude-sonnet-5-6', reasoning: { type: 'thinking_tokens', level: 'medium' } },
     google: { modelId: 'gemini-2.5-flash', reasoning: { type: 'thinking_toggle', level: 'medium' } },
   },
   [CODEX_COMPLEX_MODEL]: {
     openai: { modelId: CODEX_COMPLEX_MODEL, reasoning: { type: 'reasoning_effort', level: 'high' } },
-    anthropic: { modelId: 'claude-opus-5-5', reasoning: { type: 'adaptive_effort', level: 'high' } },
+    anthropic: { modelId: 'claude-opus-5-6', reasoning: { type: 'adaptive_effort', level: 'high' } },
     google: { modelId: 'gemini-2.5-pro', reasoning: { type: 'thinking_toggle', level: 'high' } },
   },
   [CODEX_QUICK_MODEL]: {
@@ -498,17 +498,17 @@ export const DEFAULT_MODEL_EQUIVALENCES: Record<string, Partial<Record<BuiltinPr
   },
   'gpt-5.3-codex': {
     openai: { modelId: 'gpt-5.3-codex', reasoning: { type: 'reasoning_effort', level: 'high' } },
-    anthropic: { modelId: 'claude-opus-5-5', reasoning: { type: 'adaptive_effort', level: 'high' } },
+    anthropic: { modelId: 'claude-opus-5-6', reasoning: { type: 'adaptive_effort', level: 'high' } },
     google: { modelId: 'gemini-2.5-pro', reasoning: { type: 'thinking_toggle', level: 'high' } },
   },
   'gpt-5.2': {
     openai: { modelId: 'gpt-5.2', reasoning: { type: 'reasoning_effort', level: 'high' } },
-    anthropic: { modelId: 'claude-sonnet-5-5', reasoning: { type: 'thinking_tokens', level: 'high' } },
+    anthropic: { modelId: 'claude-sonnet-5-6', reasoning: { type: 'thinking_tokens', level: 'high' } },
     google: { modelId: 'gemini-2.5-pro', reasoning: { type: 'thinking_toggle', level: 'high' } },
   },
   'gpt-5.2-codex': {
     openai: { modelId: 'gpt-5.2-codex', reasoning: { type: 'reasoning_effort', level: 'high' } },
-    anthropic: { modelId: 'claude-opus-5-5', reasoning: { type: 'adaptive_effort', level: 'high' } },
+    anthropic: { modelId: 'claude-opus-5-6', reasoning: { type: 'adaptive_effort', level: 'high' } },
     google: { modelId: 'gemini-2.5-pro', reasoning: { type: 'thinking_toggle', level: 'high' } },
   },
   'gpt-5.1-codex-mini': {
@@ -523,34 +523,34 @@ export const DEFAULT_MODEL_EQUIVALENCES: Record<string, Partial<Record<BuiltinPr
   },
   'o3': {
     openai: { modelId: 'o3', reasoning: { type: 'reasoning_effort', level: 'high' } },
-    anthropic: { modelId: 'claude-opus-5-5', reasoning: { type: 'adaptive_effort', level: 'high' } },
+    anthropic: { modelId: 'claude-opus-5-6', reasoning: { type: 'adaptive_effort', level: 'high' } },
     google: { modelId: 'gemini-2.5-pro', reasoning: { type: 'thinking_toggle', level: 'high' } },
   },
   'o4-mini': {
     openai: { modelId: 'o4-mini', reasoning: { type: 'reasoning_effort', level: 'medium' } },
-    anthropic: { modelId: 'claude-sonnet-5-5', reasoning: { type: 'thinking_tokens', level: 'medium' } },
+    anthropic: { modelId: 'claude-sonnet-5-6', reasoning: { type: 'thinking_tokens', level: 'medium' } },
     google: { modelId: 'gemini-2.5-flash', reasoning: { type: 'thinking_toggle', level: 'medium' } },
   },
   // ── Google models ─────────────────────────────────────────────────────────
   'gemini-2.5-pro': {
     google: { modelId: 'gemini-2.5-pro', reasoning: { type: 'thinking_toggle', level: 'high' } },
-    anthropic: { modelId: 'claude-opus-5-5', reasoning: { type: 'adaptive_effort', level: 'high' } },
+    anthropic: { modelId: 'claude-opus-5-6', reasoning: { type: 'adaptive_effort', level: 'high' } },
     openai: { modelId: CODEX_DEFAULT_MODEL, reasoning: { type: 'reasoning_effort', level: 'high' } },
   },
   'gemini-2.5-flash': {
     google: { modelId: 'gemini-2.5-flash', reasoning: { type: 'thinking_toggle', level: 'medium' } },
-    anthropic: { modelId: 'claude-sonnet-5-5', reasoning: { type: 'thinking_tokens', level: 'medium' } },
+    anthropic: { modelId: 'claude-sonnet-5-6', reasoning: { type: 'thinking_tokens', level: 'medium' } },
     openai: { modelId: CODEX_DEFAULT_MODEL, reasoning: { type: 'reasoning_effort', level: 'medium' } },
   },
   // ── xAI models ────────────────────────────────────────────────────────────
   'grok-4-0709': {
     xai: { modelId: 'grok-4-0709', reasoning: { type: 'reasoning_effort', level: 'high' } },
-    anthropic: { modelId: 'claude-opus-5-5', reasoning: { type: 'adaptive_effort', level: 'high' } },
+    anthropic: { modelId: 'claude-opus-5-6', reasoning: { type: 'adaptive_effort', level: 'high' } },
     openai: { modelId: CODEX_DEFAULT_MODEL, reasoning: { type: 'reasoning_effort', level: 'high' } },
   },
   'grok-3-mini': {
     xai: { modelId: 'grok-3-mini', reasoning: { type: 'reasoning_effort', level: 'medium' } },
-    anthropic: { modelId: 'claude-sonnet-5-5', reasoning: { type: 'thinking_tokens', level: 'medium' } },
+    anthropic: { modelId: 'claude-sonnet-5-6', reasoning: { type: 'thinking_tokens', level: 'medium' } },
     openai: { modelId: CODEX_QUICK_MODEL, reasoning: { type: 'reasoning_effort', level: 'medium' } },
   },
 };
@@ -615,7 +615,7 @@ export function resolveModelEquivalent(
   const direct = DEFAULT_MODEL_EQUIVALENCES[modelValue]?.[targetProvider];
   if (direct) return direct;
 
-  // Reverse lookup: if modelValue is a full model ID (e.g. 'claude-opus-5-5'),
+  // Reverse lookup: if modelValue is a full model ID (e.g. 'claude-opus-5-6'),
   // find which equivalence entry resolves to that ID and use the target provider mapping
   for (const [key, providerMap] of Object.entries(DEFAULT_MODEL_EQUIVALENCES)) {
     for (const spec of Object.values(providerMap)) {
@@ -649,7 +649,7 @@ export function modelSupportsVision(
 /**
  * Look up the context window size for a model shorthand or full model ID.
  * Searches ALL_AVAILABLE_MODELS by value first, then searches
- * DEFAULT_MODEL_EQUIVALENCES for full model IDs (e.g., 'claude-opus-5-5').
+ * DEFAULT_MODEL_EQUIVALENCES for full model IDs (e.g., 'claude-opus-5-6').
  * Falls back to 200,000 (conservative default) if not found.
  */
 export function getModelContextWindow(modelIdOrShorthand: string): number {
@@ -659,7 +659,7 @@ export function getModelContextWindow(modelIdOrShorthand: string): number {
     return directMatch.capabilities.contextWindow;
   }
 
-  // Search equivalences for full model IDs (e.g., 'claude-opus-5-5' → find 'opus' entry)
+  // Search equivalences for full model IDs (e.g., 'claude-opus-5-6' → find 'opus' entry)
   for (const [shorthand, providerMap] of Object.entries(DEFAULT_MODEL_EQUIVALENCES)) {
     for (const spec of Object.values(providerMap)) {
       if (spec?.modelId === modelIdOrShorthand) {
