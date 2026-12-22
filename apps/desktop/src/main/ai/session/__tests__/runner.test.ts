@@ -588,7 +588,7 @@ describe('runAgentSession', () => {
     });
 
     it('sends no key to other providers', async () => {
-      const options = await run({ provider: 'anthropic.messages', modelId: 'claude-opus-5-5' });
+      const options = await run({ provider: 'anthropic.messages', modelId: 'claude-opus-5-6' });
       expect(options?.openai).toBeUndefined();
     });
   });

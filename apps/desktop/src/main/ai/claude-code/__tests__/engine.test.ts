@@ -108,7 +108,7 @@ describe('runClaudeCode', () => {
     const { env, read } = scenario('ok');
     const parts: ClaudeCodePart[] = [];
     const result = await runClaudeCode({
-      modelId: 'claude-opus-5-5',
+      modelId: 'claude-opus-5-6',
       system: 'SYSTEM PROMPT',
       prompt: 'Do the task.',
       cwd: dir,
@@ -137,7 +137,7 @@ describe('runClaudeCode', () => {
   it('sends images as a stream-json user message on stdin', async () => {
     const { env, read } = scenario('ok');
     await runClaudeCode({
-      modelId: 'claude-opus-5-5',
+      modelId: 'claude-opus-5-6',
       prompt: 'What is this?',
       images: [{ mediaType: 'image/png', data: 'AQID' }],
       ...fakeCli,
@@ -241,7 +241,7 @@ describe('runClaudeCode', () => {
     const { env, read } = scenario('ok');
     const model = createProvider({
       config: { provider: SupportedProvider.Anthropic, apiKey: 'sk-ant-oat01-profile-b' },
-      modelId: 'claude-opus-5-5',
+      modelId: 'claude-opus-5-6',
     }) as ClaudeCodeLanguageModel;
     await model.run({ modelId: model.modelId, prompt: 'p', ...fakeCli, env, onPart: () => undefined });
     expect(read().oauthToken).toBe('sk-ant-oat01-profile-b');
@@ -271,7 +271,7 @@ describe('runClaudeCode', () => {
     const { env, read } = scenario('ok');
     const model = createProvider({
       config: { provider: SupportedProvider.Anthropic, apiKey: 'sk-ant-oat01-profile-b', claudeConfigDir: '/profiles/b' },
-      modelId: 'claude-opus-5-5',
+      modelId: 'claude-opus-5-6',
     }) as ClaudeCodeLanguageModel;
     await model.run({ modelId: model.modelId, prompt: 'p', ...fakeCli, env, onPart: () => undefined });
     const rec = read();

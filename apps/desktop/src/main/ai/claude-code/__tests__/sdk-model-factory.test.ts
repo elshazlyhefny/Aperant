@@ -54,7 +54,7 @@ describe('drop-in streamText with a Claude Code model and tools', () => {
       ],
       result: { text: 'All done', usage: { ...emptyUsage(), inputTokens: 10, outputTokens: 2, totalTokens: 12 }, steps: [stepDone] },
     });
-    const model = new ClaudeCodeLanguageModel('claude-opus-5-5', run);
+    const model = new ClaudeCodeLanguageModel('claude-opus-5-6', run);
     const stepCalls: string[][] = [];
     const stepTexts: string[] = [];
 
@@ -85,7 +85,7 @@ describe('drop-in streamText with a Claude Code model and tools', () => {
     const options = calls[0];
     expect(options.system).toBe('SYS');
     expect(options.prompt).toBe('Go');
-    expect(options.modelId).toBe('claude-opus-5-5');
+    expect(options.modelId).toBe('claude-opus-5-6');
     expect(options.cwd).toBe('/work/tree');
     expect(options.effort).toBe('high');
     expect(Object.keys(options.tools ?? {})).toEqual(['Read']);
@@ -245,10 +245,10 @@ describe('provider factory', () => {
   });
 
   it('creates a Claude Code model for a subscription and an API model for a key', () => {
-    const sub = createProvider({ config: oauth, modelId: 'claude-opus-5-5' });
+    const sub = createProvider({ config: oauth, modelId: 'claude-opus-5-6' });
     expect(isClaudeCodeModel(sub)).toBe(true);
-    expect((sub as ClaudeCodeLanguageModel).modelId).toBe('claude-opus-5-5');
-    const key = createProvider({ config: { ...oauth, apiKey: 'sk-ant-api03-abc' }, modelId: 'claude-opus-5-5' });
+    expect((sub as ClaudeCodeLanguageModel).modelId).toBe('claude-opus-5-6');
+    const key = createProvider({ config: { ...oauth, apiKey: 'sk-ant-api03-abc' }, modelId: 'claude-opus-5-6' });
     expect(isClaudeCodeModel(key)).toBe(false);
   });
 });

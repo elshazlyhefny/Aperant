@@ -17,7 +17,7 @@ function argValue(args: string[], flag: string): string | undefined {
 }
 
 describe('buildClaudeArgs', () => {
-  const base = { modelId: 'claude-opus-5-5', mcpConfig: '/tmp/mcp.json', hasTools: true };
+  const base = { modelId: 'claude-opus-5-6', mcpConfig: '/tmp/mcp.json', hasTools: true };
 
   it('disables every built-in tool and every outside configuration', () => {
     const args = buildClaudeArgs(base);
@@ -28,7 +28,7 @@ describe('buildClaudeArgs', () => {
     expect(argValue(args, '--permission-mode')).toBe('dontAsk');
     expect(args).toContain('--no-session-persistence');
     expect(args).toContain('--disable-slash-commands');
-    expect(argValue(args, '--model')).toBe('claude-opus-5-5');
+    expect(argValue(args, '--model')).toBe('claude-opus-5-6');
     expect(argValue(args, '--output-format')).toBe('stream-json');
   });
 
