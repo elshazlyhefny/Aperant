@@ -15,7 +15,7 @@ export const AVAILABLE_MODELS = [
   { value: 'opus', label: 'Claude Opus 5.6' },
   { value: 'opus-1m', label: 'Claude Opus 4.6 (1M)' },
   { value: 'opus-4.5', label: 'Claude Opus 4.5' },
-  { value: 'sonnet', label: 'Claude Sonnet 5.5' },
+  { value: 'sonnet', label: 'Claude Sonnet 5.6' },
   { value: 'haiku', label: 'Claude Haiku 5.5' }
 ] as const;
 
@@ -46,7 +46,7 @@ export const ALL_AVAILABLE_MODELS: ModelOption[] = [
   { value: 'fable', label: 'Claude Fable 5.2', provider: 'anthropic', description: 'Most capable', capabilities: { thinking: true, tools: true, vision: true, contextWindow: 1000000 } },
   { value: 'opus', label: 'Claude Opus 5.6', provider: 'anthropic', description: 'Capable', capabilities: { thinking: true, tools: true, vision: true, contextWindow: 200000 } },
   { value: 'opus-1m', label: 'Claude Opus 4.6 (1M)', provider: 'anthropic', description: '1M context', capabilities: { thinking: true, tools: true, vision: true, contextWindow: 1000000 } },
-  { value: 'sonnet', label: 'Claude Sonnet 5.5', provider: 'anthropic', description: 'Balanced', capabilities: { thinking: true, tools: true, vision: true, contextWindow: 200000 } },
+  { value: 'sonnet', label: 'Claude Sonnet 5.6', provider: 'anthropic', description: 'Balanced', capabilities: { thinking: true, tools: true, vision: true, contextWindow: 200000 } },
   { value: 'opus-4.5', label: 'Claude Opus 4.5', provider: 'anthropic', description: 'Legacy', capabilities: { thinking: true, tools: true, vision: true, contextWindow: 200000 } },
   { value: 'haiku', label: 'Claude Haiku 5.5', provider: 'anthropic', description: 'Fast', capabilities: { thinking: false, tools: true, vision: true, contextWindow: 200000 } },
   // OpenAI
@@ -102,7 +102,7 @@ export const MODEL_ID_MAP: Record<string, string> = {
   opus: 'claude-opus-5-6',
   'opus-1m': 'claude-opus-4-6',
   'opus-4.5': 'claude-opus-4-5-20251101',
-  sonnet: 'claude-sonnet-5-5',
+  sonnet: 'claude-sonnet-5-6',
   haiku: 'claude-haiku-5-5'
 } as const;
 
@@ -450,7 +450,7 @@ export const DEFAULT_MODEL_EQUIVALENCES: Record<string, Partial<Record<BuiltinPr
   },
   'glm-4.7': {
     zai: { modelId: 'glm-4.7', reasoning: { type: 'none' } },
-    anthropic: { modelId: 'claude-sonnet-5-5', reasoning: { type: 'thinking_tokens', level: 'medium' } },
+    anthropic: { modelId: 'claude-sonnet-5-6', reasoning: { type: 'thinking_tokens', level: 'medium' } },
     openai: { modelId: CODEX_DEFAULT_MODEL, reasoning: { type: 'reasoning_effort', level: 'medium' } },
   },
   'opus-1m': {
@@ -464,7 +464,7 @@ export const DEFAULT_MODEL_EQUIVALENCES: Record<string, Partial<Record<BuiltinPr
     google: { modelId: 'gemini-2.5-pro', reasoning: { type: 'thinking_toggle', level: 'high' } },
   },
   'sonnet': {
-    anthropic: { modelId: 'claude-sonnet-5-5', reasoning: { type: 'thinking_tokens', level: 'medium' } },
+    anthropic: { modelId: 'claude-sonnet-5-6', reasoning: { type: 'thinking_tokens', level: 'medium' } },
     openai: { modelId: CODEX_DEFAULT_MODEL, reasoning: { type: 'reasoning_effort', level: 'medium' } },
     google: { modelId: 'gemini-2.5-flash', reasoning: { type: 'thinking_toggle', level: 'medium' } },
     mistral: { modelId: 'mistral-large-latest', reasoning: { type: 'none' } },
@@ -483,7 +483,7 @@ export const DEFAULT_MODEL_EQUIVALENCES: Record<string, Partial<Record<BuiltinPr
   // ── OpenAI models ─────────────────────────────────────────────────────────
   [CODEX_DEFAULT_MODEL]: {
     openai: { modelId: CODEX_DEFAULT_MODEL, reasoning: { type: 'reasoning_effort', level: 'medium' } },
-    anthropic: { modelId: 'claude-sonnet-5-5', reasoning: { type: 'thinking_tokens', level: 'medium' } },
+    anthropic: { modelId: 'claude-sonnet-5-6', reasoning: { type: 'thinking_tokens', level: 'medium' } },
     google: { modelId: 'gemini-2.5-flash', reasoning: { type: 'thinking_toggle', level: 'medium' } },
   },
   [CODEX_COMPLEX_MODEL]: {
@@ -503,7 +503,7 @@ export const DEFAULT_MODEL_EQUIVALENCES: Record<string, Partial<Record<BuiltinPr
   },
   'gpt-5.2': {
     openai: { modelId: 'gpt-5.2', reasoning: { type: 'reasoning_effort', level: 'high' } },
-    anthropic: { modelId: 'claude-sonnet-5-5', reasoning: { type: 'thinking_tokens', level: 'high' } },
+    anthropic: { modelId: 'claude-sonnet-5-6', reasoning: { type: 'thinking_tokens', level: 'high' } },
     google: { modelId: 'gemini-2.5-pro', reasoning: { type: 'thinking_toggle', level: 'high' } },
   },
   'gpt-5.2-codex': {
@@ -528,7 +528,7 @@ export const DEFAULT_MODEL_EQUIVALENCES: Record<string, Partial<Record<BuiltinPr
   },
   'o4-mini': {
     openai: { modelId: 'o4-mini', reasoning: { type: 'reasoning_effort', level: 'medium' } },
-    anthropic: { modelId: 'claude-sonnet-5-5', reasoning: { type: 'thinking_tokens', level: 'medium' } },
+    anthropic: { modelId: 'claude-sonnet-5-6', reasoning: { type: 'thinking_tokens', level: 'medium' } },
     google: { modelId: 'gemini-2.5-flash', reasoning: { type: 'thinking_toggle', level: 'medium' } },
   },
   // ── Google models ─────────────────────────────────────────────────────────
@@ -539,7 +539,7 @@ export const DEFAULT_MODEL_EQUIVALENCES: Record<string, Partial<Record<BuiltinPr
   },
   'gemini-2.5-flash': {
     google: { modelId: 'gemini-2.5-flash', reasoning: { type: 'thinking_toggle', level: 'medium' } },
-    anthropic: { modelId: 'claude-sonnet-5-5', reasoning: { type: 'thinking_tokens', level: 'medium' } },
+    anthropic: { modelId: 'claude-sonnet-5-6', reasoning: { type: 'thinking_tokens', level: 'medium' } },
     openai: { modelId: CODEX_DEFAULT_MODEL, reasoning: { type: 'reasoning_effort', level: 'medium' } },
   },
   // ── xAI models ────────────────────────────────────────────────────────────
@@ -550,7 +550,7 @@ export const DEFAULT_MODEL_EQUIVALENCES: Record<string, Partial<Record<BuiltinPr
   },
   'grok-3-mini': {
     xai: { modelId: 'grok-3-mini', reasoning: { type: 'reasoning_effort', level: 'medium' } },
-    anthropic: { modelId: 'claude-sonnet-5-5', reasoning: { type: 'thinking_tokens', level: 'medium' } },
+    anthropic: { modelId: 'claude-sonnet-5-6', reasoning: { type: 'thinking_tokens', level: 'medium' } },
     openai: { modelId: CODEX_QUICK_MODEL, reasoning: { type: 'reasoning_effort', level: 'medium' } },
   },
 };

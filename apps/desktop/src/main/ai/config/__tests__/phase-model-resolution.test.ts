@@ -23,7 +23,7 @@ const phaseModels = { spec: 'opus', planning: 'opus', coding: 'sonnet', qa: 'opu
 describe('resolveSessionModelId', () => {
   it('runs each phase on the model the task chose', async () => {
     await metadata({ isAutoProfile: true, phaseModels });
-    expect(await resolveSessionModelId(anthropic, specDir, 'coding')).toBe('claude-sonnet-5-5');
+    expect(await resolveSessionModelId(anthropic, specDir, 'coding')).toBe('claude-sonnet-5-6');
     expect(await resolveSessionModelId(anthropic, specDir, 'planning')).toBe('claude-opus-5-6');
   });
 

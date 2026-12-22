@@ -67,7 +67,7 @@ describe('SessionMetricsCollector', () => {
 });
 
 describe('buildSessionEntry', () => {
-  const base = { agentType: 'coder', phase: 'coding', model: 'claude-sonnet-5-5', startedAt: new Date('2026-11-08T10:00:00Z') };
+  const base = { agentType: 'coder', phase: 'coding', model: 'claude-sonnet-5-6', startedAt: new Date('2026-11-08T10:00:00Z') };
 
   it('records tokens including the cache split', () => {
     const entry = buildSessionEntry({ ...base, result, collector: new SessionMetricsCollector() });
