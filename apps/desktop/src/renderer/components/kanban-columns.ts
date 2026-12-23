@@ -84,6 +84,7 @@ export const TASK_SOURCE_FILTERS = [
   'ideation',
   'roadmap',
   'schedule',
+  'follow_up',
   'insights',
   'manual',
 ] as const satisfies readonly NonNullable<NonNullable<Task['metadata']>['sourceType']>[];

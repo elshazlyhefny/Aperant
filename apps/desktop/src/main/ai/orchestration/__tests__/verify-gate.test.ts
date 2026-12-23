@@ -75,6 +75,18 @@ describe('runVerifyGate', { timeout: GIT_TEST_TIMEOUT_MS }, () => {
     expect(fixture.worktreeCount()).toBe(2); // project + task; the temporary one is gone
   });
 
+  it('tells each command which base commit it is checked against', async () => {
+    fixture.pushToBase('from-base.txt', 'new trunk work\n');
+    const out = join(fixture.root, 'base-commit');
+    const result = await gate(
+      [nodeCommand("require('node:fs').writeFileSync(process.env.OUT, process.env.APERANT_BASE_COMMIT)")],
+      { env: { ...process.env, OUT: out } },
+    );
+    expect(result.status).toBe('passed');
+    if (result.status !== 'passed') return;
+    expect(readFileSync(out, 'utf-8')).toBe(result.facts.baseCommit);
+  });
+
   it('fails a check that only breaks once the latest base is merged in', async () => {
     fixture.pushToBase('from-base.txt', 'new trunk work\n');
     const result = await gate([nodeCommand("require('node:assert').equal(require('node:fs').existsSync('from-base.txt'), false)")]);

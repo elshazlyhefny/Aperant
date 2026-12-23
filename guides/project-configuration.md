@@ -2,7 +2,7 @@
 
 Besides the Settings screen, the app reads two files that belong to a single project:
 
-- `.aperant.json` in the project root. It declares the base branch and which dependency folders task worktrees and terminal worktrees reuse.
+- `.aperant.json` in the project root. It declares the base branch, which dependency folders task worktrees and terminal worktrees reuse, and the checks every task must pass.
 - `.auto-claude/.env` inside the project. It holds integration keys, MCP server switches and memory settings.
 
 ## `.aperant.json`
@@ -12,7 +12,12 @@ The file is optional. A project without it behaves as before. Put it in the root
 ```json
 {
   "baseBranch": "zeenha",
-  "linkDependencies": ["node_modules", "apps/desktop/node_modules"]
+  "linkDependencies": ["node_modules", "apps/desktop/node_modules"],
+  "verifyCommands": [
+    "cd apps/desktop && npm run typecheck",
+    "cd apps/desktop && npm run test:changed",
+    "cd apps/desktop && npm run lint:changed"
+  ]
 }
 ```
 
@@ -20,6 +25,7 @@ The file is optional. A project without it behaves as before. Put it in the root
 |-----|------|---------|
 | `baseBranch` | string | Project default base branch for creating and merging task worktrees. |
 | `linkDependencies` | array of strings | Folders, relative to the project root, that each task worktree and each terminal worktree gets as links to the main checkout's folders. |
+| `verifyCommands` | array of strings | Shell commands that must pass after QA approves a task. See [Verify commands](#verify-commands). |
 
 A git worktree starts without gitignored folders such as `node_modules`. Linking the folders you list lets a task's agents run the project's tests without a full install per task. The same applies to terminal worktrees. Folders you do not list are left alone.
 
@@ -33,6 +39,18 @@ A git worktree starts without gitignored folders such as `node_modules`. Linking
 - The link is a relative symlink, so it survives the project folder moving. On Windows it is a junction.
 - If `.gitignore` does not already ignore the link, its path is added to the repository's `info/exclude` file, so an agent's `git add` does not commit it. The common `node_modules/` pattern matches directories only, not a link, which is why this is needed.
 - Linking is safe to repeat on an existing worktree. A dangling link from an earlier run is replaced.
+
+### Verify commands
+
+After QA approves a task, the app runs each `verifyCommands` entry from the repository root, in order. It runs them in a temporary checkout of the task's committed work merged with the latest base branch. The first failure withdraws the approval and sends the output back to the QA fixer. A project without `verifyCommands` skips this step, so an approval there rests on the QA review alone.
+
+- **List fast checks of the changed files**: lint, type check and related tests. Leave full test suites to CI. The coder, the QA reviewer and the QA fixer are told to do the same. The exception is a project with no CI, where the QA reviewer runs each full suite once.
+- **`APERANT_BASE_COMMIT`** is set for each command to the base commit the task was merged with. Use `git merge-base HEAD "$APERANT_BASE_COMMIT"` to find what the task changed. When an agent runs the same command itself the variable is not set, so fall back to the base branch.
+- The base is merged without a commit. In that checkout `git diff HEAD` therefore shows the base's changes, not the task's.
+- If any entry is not a non-empty string, the whole list is ignored.
+- Each command has a 30 minute limit.
+
+In this repository, `npm run lint:changed` and `npm run test:changed` (`apps/desktop/scripts/changed-checks.mjs`) are such commands. They check everything when a lockfile, `package.json` or a shared config changed, or when no base is found.
 
 ### Terminal worktrees
 
@@ -85,6 +103,15 @@ For example, if `.aperant.json` does not declare a `baseBranch`:
 If a folder you expected is missing from a task or terminal worktree, the entry was most likely dropped or misspelled. Check that it is a relative path without `..`, that it matches the real folder name, and that the folder exists in the main checkout.
 
 > **Warning:** Never run `npm install` or `npm ci` through a linked folder. The link points at the main checkout, so the command would change the shared dependencies of every task. If a task must change dependencies, remove the links in that worktree first, then run `npm ci` there.
+
+## Known issues become tasks
+
+QA can approve a task and still know about a smaller problem. The reviewer records each one in `qa_signoff.follow_ups` in the task's `implementation_plan.json`, and the desktop app adds each as its own task in the backlog.
+
+- The task is not started. It depends on the reviewed task, so it can start once that task is done.
+- An issue that an existing task already describes is skipped, and reviewing the same task again does not add its issues twice.
+- Filter the board by the "QA follow-up" source to see them.
+- Headless `cli.js` runs record the follow-ups but do not create tasks from them.
 
 ## `.auto-claude/.env`
 

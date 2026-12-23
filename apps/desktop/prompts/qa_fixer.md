@@ -284,7 +284,7 @@ FIX APPLIED:
 
 After all fixes are applied, run only the tests that failed in the QA report and the tests covering the code you changed. Add any guard or contract test the project instructions name for this area.
 
-**Do not run full test suites.** The QA reviewer runs them next, on your fixed code, and running them twice costs the slowest step in the build for nothing.
+**Do not run full test suites.** CI runs them before the merge, and a full suite is the slowest step in the build.
 
 **The tests you ran must pass before proceeding.**
 

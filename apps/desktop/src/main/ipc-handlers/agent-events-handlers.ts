@@ -23,6 +23,7 @@ import { safeSendToRenderer } from "./utils";
 import { getClaudeProfileManager } from "../claude-profile-manager";
 import { taskStateManager } from "../task-state-manager";
 import { createDefaultFinalizerDeps, finalizePRFollowUp } from "./task/pr-followup-finalizer";
+import { createFollowUpTasks } from "./task/follow-up-tasks";
 
 // Timeout for fallback safety net to check if task is still stuck after process exit
 const STUCK_TASK_FALLBACK_TIMEOUT_MS = 500;
@@ -258,6 +259,19 @@ export function registerAgenteventsHandlers(
       finalizePRFollowUp({ taskId, exitCode: code, project, task, deps: finalizerDeps }).catch((err) => {
         console.error(`[agent-events-handlers] PR follow-up finalizer failed for ${taskId}:`, err);
       });
+    }
+
+    // zeenha fork: known issues QA approved with become backlog tasks.
+    if (code === 0) {
+      createFollowUpTasks(project, task)
+        .then((created) => {
+          if (created.length === 0) return;
+          safeSendToRenderer(getMainWindow, IPC_CHANNELS.TASK_LIST_CHANGED, project.id);
+          safeSendToRenderer(getMainWindow, IPC_CHANNELS.TASK_LOG, taskId, `[QA follow-ups] Added to the backlog: ${created.join(", ")}`, project.id);
+        })
+        .catch((err) => {
+          console.error(`[agent-events-handlers] Creating follow-up tasks failed for ${taskId}:`, err);
+        });
     }
 
     const taskTitle = task.title || task.specId;

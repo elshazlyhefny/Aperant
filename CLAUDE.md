@@ -20,9 +20,11 @@ Checks to run before finishing a task, from `apps/desktop`:
 
 ```bash
 npm run typecheck
-npm run test:unit
-npm run lint
+npm run test:changed   # only the tests related to this branch's changes
+npm run lint:changed
 ```
+
+CI runs the full suites on the pull request, so do not run `npm run test:unit` for every task.
 
 Release and rollback (human only):
 

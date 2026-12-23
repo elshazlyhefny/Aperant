@@ -136,6 +136,7 @@ export const taskMock = {
   onTaskError: () => () => {},
   onTaskLog: () => () => {},
   onTaskStatusChange: () => () => {},
+  onTaskListChanged: () => () => {},
   getTaskQueueState: async () => ({
     success: true,
     data: { projectId: '', maxParallelTasks: 0, inProgressCount: 0, queuedTaskIds: [], skippedTaskIds: [] }

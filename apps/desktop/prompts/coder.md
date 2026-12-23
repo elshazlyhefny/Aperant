@@ -502,6 +502,8 @@ In your response, include:
 
 Every subtask has a `verification` field. Run it.
 
+**Run only the tests that cover the code you changed.** If the verification names a whole test suite, pass it the related test files or a name filter instead. CI runs the full suites before the merge.
+
 ### Verification Types
 
 **Command Verification:**

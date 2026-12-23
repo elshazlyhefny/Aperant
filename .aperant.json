@@ -3,7 +3,7 @@
   "linkDependencies": ["node_modules", "apps/desktop/node_modules"],
   "verifyCommands": [
     "cd apps/desktop && npm run typecheck",
-    "cd apps/desktop && npm run test:unit",
-    "cd apps/desktop && npm run lint"
+    "cd apps/desktop && npm run test:changed",
+    "cd apps/desktop && npm run lint:changed"
   ]
 }

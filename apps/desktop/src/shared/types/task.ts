@@ -193,13 +193,15 @@ export interface TaskMetadata {
   /** zeenha fork: token budget in tokens (input+output). 0 on a task = unlimited override of the project limit. */
   tokenBudget?: number;
   // Origin tracking
-  sourceType?: 'ideation' | 'manual' | 'imported' | 'insights' | 'roadmap' | 'linear' | 'github' | 'gitlab' | 'jira' | 'azure_boards' | 'schedule';
+  sourceType?: 'ideation' | 'manual' | 'imported' | 'insights' | 'roadmap' | 'linear' | 'github' | 'gitlab' | 'jira' | 'azure_boards' | 'schedule' | 'follow_up';
   scheduleId?: string;  // Recurring schedule that created this task
   scheduledFor?: number;  // Epoch ms of the schedule occurrence
   // zeenha fork: Run now tasks must never satisfy or block an automatic occurrence.
   scheduleTrigger?: 'auto' | 'manual';
   ideationType?: string;  // e.g., 'code_improvements', 'security_hardening'
   ideaId?: string;  // Reference to original idea if converted
+  /** zeenha fork: the task whose QA review reported this known issue (sourceType 'follow_up'). */
+  followUpOf?: string;
   featureId?: string;  // Reference to roadmap feature if from roadmap
   linearIssueId?: string;  // Reference to Linear issue if from Linear
   linearIdentifier?: string;  // Linear issue identifier (e.g., 'ABC-123')
