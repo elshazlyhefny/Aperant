@@ -37,7 +37,8 @@ Status/state moves are optional and only available on the surfaces listed.
 | **[windows-development.md](windows-development.md)** | Windows-specific development guide (file encoding, paths, line endings) |
 | **[linux.md](linux.md)** | Linux-specific installation and build guide (Flatpak, AppImage) |
 | **[project-configuration.md](project-configuration.md)** | Reference for the per-project `.aperant.json` and `.auto-claude/.env` files |
-| **[task-dependencies.md](task-dependencies.md)** | How tasks wait for other tasks, when a dependency counts as finished, and planned file overlap warnings |
+| **[task-dependencies.md](task-dependencies.md)** | How tasks wait for other tasks, when a dependency counts as finished, and planned file overlap: warnings, and why the queue keeps overlapping tasks apart |
+| **[human-review.md](human-review.md)** | The two sections of the Human Review column (stopped, ready for review), what "Account needed" means, and what bulk PR creation leaves out |
 | **[notifications-and-webhooks.md](notifications-and-webhooks.md)** | Desktop notifications and the task-outcome webhook: events, payload, URL rules and retries, including headless `cli.js run` |
 | **[issue-writeback.md](issue-writeback.md)** | Set up and troubleshoot opt-in task outcome write-back on imported issues or work items |
 | **[recurring-tasks.md](recurring-tasks.md)** | Recurring task schedules: cadences, when they run, and what missed and skipped runs mean |

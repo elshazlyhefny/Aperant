@@ -1,5 +1,6 @@
 import { debugLog } from '@shared/utils/debug-logger';
 import { isHoldActive, columnOverlapEntriesAreEqual, type TaskFileOverlap } from '@shared/utils/file-overlap';
+import { REVIEW_GROUPS, getReviewGroup, isStoppedInReview, orderByReviewGroup } from '@shared/utils/review-group';
 import { useStableFileOverlaps } from '../hooks/useStableFileOverlaps';
 import { useState, useMemo, useEffect, useCallback, useRef, memo } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -38,7 +39,7 @@ import { QueueCapacityBanner } from './QueueCapacityBanner';
 import { TASK_STATUS_COLUMNS, TASK_STATUS_LABELS } from '../../shared/constants';
 import { QUEUE_DIAGNOSTICS_REFRESH_MS } from '../../shared/constants/queue';
 import { cn } from '../lib/utils';
-import { persistTaskStatus, forceCompleteTask, archiveTasks, deleteTasks, useTaskStore, isQueueAtCapacity, DEFAULT_MAX_PARALLEL_TASKS } from '../stores/task-store';
+import { persistTaskStatus, forceCompleteTask, archiveTasks, deleteTasks, useTaskStore, isBlockedByRunningOverlap, isQueueAtCapacity, DEFAULT_MAX_PARALLEL_TASKS } from '../stores/task-store';
 import { updateProjectSettings, useProjectStore } from '../stores/project-store';
 import { useKanbanSettingsStore, DEFAULT_COLUMN_WIDTH, MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH, COLLAPSED_COLUMN_WIDTH_REM, MIN_COLUMN_WIDTH_REM, MAX_COLUMN_WIDTH_REM, BASE_FONT_SIZE, pxToRem } from '../stores/kanban-settings-store';
 import { useTaskQueueStore } from '../stores/task-queue-store';
@@ -171,6 +172,7 @@ function tasksAreEquivalent(prevTasks: Task[], nextTasks: Task[]): boolean {
     if (
       prev.id !== next.id ||
       prev.status !== next.status ||
+      prev.reviewReason !== next.reviewReason ||
       prev.executionProgress?.phase !== next.executionProgress?.phase ||
       prev.updatedAt !== next.updatedAt
     ) {
@@ -356,7 +358,7 @@ const DroppableColumn = memo(function DroppableColumn({ status, tasks, onTaskCli
   const taskCards = useMemo(() => {
     if (tasks.length === 0) return null;
     const isSelectable = !!onToggleSelectHandlers;
-    return tasks.map((task) => (
+    const renderCard = (task: Task) => (
       <SortableTaskCard
         key={task.id}
         task={task}
@@ -370,8 +372,31 @@ const DroppableColumn = memo(function DroppableColumn({ status, tasks, onTaskCli
         fileOverlaps={fileOverlaps?.get(task.id)}
         holdBlockerTitle={holdBlockerTitles?.get(task.id)}
       />
-    ));
-  }, [tasks, onClickHandlers, onOpenTask, onStatusChangeHandlers, onToggleSelectHandlers, selectedTaskIds, isDragDisabled, fileOverlaps, holdBlockerTitles]);
+    );
+    if (status !== 'human_review') return tasks.map(renderCard);
+
+    // zeenha fork: two labelled sections in one column. `tasks` already lists the
+    // stopped group first (see tasksByStatus), so the cards keep the order
+    // SortableContext has, and stay siblings so a card can change section in place.
+    return REVIEW_GROUPS.flatMap((group) => {
+      const groupTasks = tasks.filter((task) => getReviewGroup(task) === group);
+      if (groupTasks.length === 0) return [];
+      return [
+        <h3
+          key={`review-group-${group}`}
+          data-testid={`review-group-${group}`}
+          className={cn(
+            'flex items-center gap-2 px-1 text-xs font-semibold',
+            group === 'stopped' ? 'text-warning' : 'text-muted-foreground'
+          )}
+        >
+          {t(`kanban.reviewGroups.${group}`)}
+          <span className="column-count-badge">{groupTasks.length}</span>
+        </h3>,
+        ...groupTasks.map(renderCard),
+      ];
+    });
+  }, [status, t, tasks, onClickHandlers, onOpenTask, onStatusChangeHandlers, onToggleSelectHandlers, selectedTaskIds, isDragDisabled, fileOverlaps, holdBlockerTitles]);
 
   const getColumnBorderColor = (): string => {
     switch (status) {
@@ -921,6 +946,9 @@ export function KanbanBoard({ tasks, onTaskClick, onNewTaskClick, onRefresh, isR
       }
     });
 
+    // zeenha fork: stopped tasks sit above finished ones; the saved order applies inside each group
+    grouped.human_review = orderByReviewGroup(grouped.human_review);
+
     return grouped;
   }, [filteredTasks, taskOrder]);
 
@@ -982,12 +1010,17 @@ export function KanbanBoard({ tasks, onTaskClick, onNewTaskClick, onRefresh, isR
     return filteredTasks.filter(task => selectedTaskIds.has(task.id));
   }, [filteredTasks, selectedTaskIds]);
 
+  // zeenha fork: "Select all" in Human Review also picks tasks that stopped on a
+  // problem. Their work is not finished, so bulk PR leaves them out and says so.
+  const bulkPRTasks = useMemo(() => selectedTasks.filter((task) => !isStoppedInReview(task)), [selectedTasks]);
+  const bulkPRSkippedCount = selectedTasks.length - bulkPRTasks.length;
+
   // Handle opening the bulk PR dialog
   const handleOpenBulkPRDialog = useCallback(() => {
-    if (selectedTaskIds.size > 0) {
+    if (bulkPRTasks.length > 0) {
       setBulkPRDialogOpen(true);
     }
-  }, [selectedTaskIds.size]);
+  }, [bulkPRTasks.length]);
 
   // Handle bulk PR dialog completion - clear selection
   const handleBulkPRComplete = useCallback(() => {
@@ -1107,9 +1140,11 @@ export function KanbanBoard({ tasks, onTaskClick, onNewTaskClick, onRefresh, isR
       debugLog('[Queue] In Progress full, redirecting task to Queue');
       newStatus = 'queue';
     }
-    // zeenha fork: a task held until an overlapping task finishes cannot start yet
-    if (newStatus === 'in_progress' && task && isHoldActive(task, useTaskStore.getState().tasks)) {
-      debugLog('[Queue] Task has an active overlap hold, redirecting to Queue');
+    // zeenha fork: a task held until an overlapping task finishes cannot start yet,
+    // nor can one that touches the files of a running task
+    if (newStatus === 'in_progress' && task &&
+      (isHoldActive(task, useTaskStore.getState().tasks) || isBlockedByRunningOverlap(task))) {
+      debugLog('[Queue] Task overlaps with another task, redirecting to Queue');
       newStatus = 'queue';
     }
 
@@ -1441,6 +1476,10 @@ export function KanbanBoard({ tasks, onTaskClick, onNewTaskClick, onRefresh, isR
 
         // Same visual column: reorder within column
         if (taskVisualColumn === overTaskVisualColumn) {
+          // zeenha fork: the review reason decides the section, so a card cannot be
+          // reordered into the other one
+          if (taskVisualColumn === 'human_review' && getReviewGroup(task) !== getReviewGroup(overTask)) return;
+
           // Ensure both tasks are in the order array before reordering
           // This handles tasks that existed before ordering was enabled
           const currentColumnOrder = taskOrder?.[taskVisualColumn] ?? [];
@@ -1733,10 +1772,16 @@ export function KanbanBoard({ tasks, onTaskClick, onNewTaskClick, onRefresh, isR
               size="sm"
               className="gap-2"
               onClick={handleOpenBulkPRDialog}
+              disabled={bulkPRTasks.length === 0}
             >
               <GitPullRequest className="h-4 w-4" />
               {t('kanban.createPRs')}
             </Button>
+            {bulkPRSkippedCount > 0 && (
+              <span className="text-xs text-muted-foreground" data-testid="bulk-pr-skipped-note">
+                {t('kanban.createPRsSkipsStopped', { count: bulkPRSkippedCount })}
+              </span>
+            )}
             <Button
               variant="ghost"
               size="sm"
@@ -1851,7 +1896,7 @@ export function KanbanBoard({ tasks, onTaskClick, onNewTaskClick, onRefresh, isR
       {/* Bulk PR creation dialog */}
       <BulkPRDialog
         open={bulkPRDialogOpen}
-        tasks={selectedTasks}
+        tasks={bulkPRTasks}
         onOpenChange={setBulkPRDialogOpen}
         onComplete={handleBulkPRComplete}
       />

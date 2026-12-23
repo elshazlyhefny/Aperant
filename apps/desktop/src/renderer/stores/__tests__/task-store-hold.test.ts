@@ -97,7 +97,30 @@ describe('task-store hold', () => {
 
     mockUpdateTask.mockResolvedValue({ success: true, data: { title: 'b', description: '', metadata: {} } });
     expect(await setTaskHold('b', null)).toBe(true);
-    expect(mockUpdateTask).toHaveBeenLastCalledWith('b', { metadata: { holdUntilTaskId: undefined } });
+    expect(mockUpdateTask).toHaveBeenLastCalledWith('b', {
+      metadata: { holdUntilTaskId: undefined, allowFileOverlap: true }
+    });
     expect(useTaskStore.getState().tasks[0].metadata?.holdUntilTaskId).toBeUndefined();
+  });
+
+
+  it('queues a task that touches a running task\'s files instead of starting it', async () => {
+    const files = { affectedFiles: ['pages/product.vue'] };
+    useTaskStore.setState({ tasks: [makeTask('a', 'in_progress', files), makeTask('b', 'backlog', files)] });
+    expect(await startTaskOrQueue('b')).toEqual({ action: 'held', success: true });
+    expect(mockUpdateTaskStatus).toHaveBeenCalledWith('b', 'queue', undefined);
+    expect(mockStartTask).not.toHaveBeenCalled();
+  });
+
+  it('starts it when the other task is not running, the user stopped waiting, or it is a stuck restart', async () => {
+    const files = { affectedFiles: ['pages/product.vue'] };
+    useTaskStore.setState({ tasks: [makeTask('a', 'human_review', files), makeTask('b', 'backlog', files)] });
+    expect((await startTaskOrQueue('b')).action).toBe('started');
+    useTaskStore.setState({
+      tasks: [makeTask('a', 'in_progress', files), makeTask('b', 'backlog', { ...files, allowFileOverlap: true })]
+    });
+    expect((await startTaskOrQueue('b')).action).toBe('started');
+    useTaskStore.setState({ tasks: [makeTask('a', 'in_progress', files), makeTask('b', 'in_progress', files)] });
+    expect((await startTaskOrQueue('b')).action).toBe('started');
   });
 });

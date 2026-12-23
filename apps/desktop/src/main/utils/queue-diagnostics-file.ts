@@ -35,6 +35,7 @@ const taskSchema = z.object({
     reason: z.enum(['not_finished', 'pr_not_merged', 'failed', 'missing', 'archived'])
   })).optional(),
   holdUntilTaskId: z.string().optional(),
+  overlapsWith: z.object({ taskId: z.string(), title: z.string() }).optional(),
   retryAt: z.number().optional(),
   retryKind: z.string().optional()
 });

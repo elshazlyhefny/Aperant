@@ -64,11 +64,11 @@ A failed dependency leaves its dependents held and labelled. They stay held unti
 
 ## Explicit moves are not blocked
 
-Dependencies only gate the automatic start from the queue. If you drag a held task straight to In Progress, that is an explicit action by you, and it is not blocked.
+Dependencies only gate the automatic start from the queue. If you drag a held task straight to In Progress, that is an explicit action by you, and it is not blocked by its dependencies. (A running task that changes the same files does send it to the Queue, see [Running tasks that change the same files](#running-tasks-that-change-the-same-files).)
 
 ## Planned file overlap warnings
 
-A warning appears when tasks in the same project plan to change the same files. Two such tasks that run at the same time are likely to cause merge conflicts later. The warning is advisory: it tells you early, and you decide what to do.
+A warning appears when tasks in the same project plan to change the same files. Two such tasks that run at the same time are likely to cause merge conflicts later. The warning itself is advisory, but the queue does not start a task next to a *running* task that changes the same files, see [Running tasks that change the same files](#running-tasks-that-change-the-same-files).
 
 ### Which tasks are compared
 
@@ -90,25 +90,40 @@ Only tasks in the same project are compared with each other.
 
 Planned files come from the task's implementation plan. For each subtask, the list is the union of its `files_to_modify` and `files_to_create`. Blank entries and entries that are not text are ignored. The task's list is the deduplicated union over all its subtasks.
 
+A task created from an idea also has the idea's affected files (`metadata.affectedFiles`), and those are added to the list. They are known before the task is planned. A trailing note such as ` (new)` or a line suffix such as `:12-30` is removed. Entries that do not name one file, such as folders and `*` patterns, are ignored.
+
 Paths are normalized before they are compared: surrounding spaces are trimmed, `\` becomes `/`, and a leading `./` is removed. After that, two files match only when the paths are exactly equal:
 
 - No case folding.
 - No folder or wildcard matching.
 - `../` and absolute paths are not resolved.
 
-The list is only as good as the plan. Plans are written by an AI, so they can miss files or list extra ones. Plan files are created when the planner runs, so a task that has not been planned yet has no files.
+The list is only as good as the plan. Plans are written by an AI, so they can miss files or list extra ones. Plan files are created when the planner runs, so a task that has not been planned yet has only the files its idea named, or none.
 
 ### Unknown planned files
 
-A task with no subtasks, or none of whose subtasks lists a file, has unknown planned files. The detail view says "Planned files are unknown because the plan lists no files."
+A task whose plan and idea name no file has unknown planned files. The detail view says "Planned files are unknown because neither the plan nor the idea names a file."
 
-An unknown task never overlaps with anything, in either direction, so the warning only fires on real evidence. **No warning is not a guarantee that there will be no conflict.**
+An unknown task never overlaps with anything, in either direction, so the warning only fires on real evidence, and unknown files never keep a task in the queue. **No warning is not a guarantee that there will be no conflict.**
 
 ### What you see
 
 - **On the card.** A warning badge shows "Overlaps with *title*", or "Overlaps with *title* +N" when several tasks overlap. Hovering shows "*title*: N shared file(s)" for each task. The badge is hidden for Done and archived tasks.
 - **In the detail view.** The box "Planned files overlap with another task" lists each other task with its shared files (sorted alphabetically, in a scrollable list) and a "Wait for *title*" button.
 - **Without overlap.** The detail view says "No planned file overlap with other active tasks was found."
+
+### Running tasks that change the same files
+
+A task does not start while a running task in the same project changes one of its files. Running means In Progress, or AI Review with an agent at work.
+
+- The queue skips the task and starts the next eligible one. It checks again each time a slot frees. Two tasks that share a file are never started in the same pass.
+- If you start the task by hand or drag it to In Progress, it goes to Queue instead, with the same message as a held task.
+- The card shows "Waiting for a running task", and the detail view names the task it waits for.
+- Restarting a stuck In Progress task is always allowed.
+
+To start the task anyway, open it and press "Stop waiting". The choice is saved on the task (`metadata.allowFileOverlap`) until you press "Wait for *title*" on it.
+
+The check runs only when a task starts. If a running task is planned later and its plan adds a file that another running task also changes, both keep running.
 
 ### Waiting for the other task
 
@@ -119,6 +134,8 @@ While the hold is active:
 - The queue skips the task, like a held dependency, and starts the next eligible one.
 - If you start the task by hand or drag it to In Progress, it goes to Queue instead, with the message "Task "*title*" is held in the queue until the overlapping task finishes."
 - The task starts once the hold ends.
+
+"Stop waiting" ends the hold and also lets the task start next to a running task that changes the same files.
 
 ### When the hold ends
 
@@ -133,7 +150,7 @@ If the other task fails, the hold stays active, because Failed is not one of the
 
 ### The merge step is the final check
 
-Nothing stops two overlapping tasks from running at the same time unless you choose to wait. The merge step still detects and resolves conflicts (`apps/desktop/src/main/ai/merge/conflict-detector.ts`), and that is the final check. The warning only helps you avoid conflicts early.
+Two overlapping tasks can still run at the same time, for example when a file was unknown at the start or you pressed "Stop waiting". The merge step still detects and resolves conflicts (`apps/desktop/src/main/ai/merge/conflict-detector.ts`), and that is the final check. The warning and the queue only help you avoid conflicts early.
 
 ## `taskDependencies` and `dependencies`
 

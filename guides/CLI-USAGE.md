@@ -489,6 +489,7 @@ npm run cli -- why 001-my-spec --json
 |-------------|---------|
 | `dependencies` | One or more prerequisite tasks have not satisfied their dependency rules. |
 | `overlap_hold` | The queue is holding the task behind another task because of overlapping files. |
+| `file_overlap` | A running task changes the same files. The task starts when that one finishes. |
 | `scheduled` | The scheduler, not the normal queue, starts this task. |
 | `starting` | The queue owner is already starting the task. |
 | `promotion_failed` | The last attempt to start this task failed. |

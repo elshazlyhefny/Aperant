@@ -178,7 +178,8 @@
     "qaIssues": "QA Issues",
     "approvePlan": "Approve Plan",
     "stopped": "Stopped",
-    "tokenBudget": "Token Budget Reached"
+    "tokenBudget": "Token Budget Reached",
+    "accountRequiredHint": "The account login needs attention. Check it in Settings > Accounts, then press Resume to continue this task."
   },
   "tooltips": {
     "archiveTask": "Archive task",
@@ -224,6 +225,10 @@
     "emptyAiReviewHint": "AI will review completed tasks",
     "emptyHumanReview": "Nothing to review",
     "emptyHumanReviewHint": "Tasks await your approval here",
+    "reviewGroups": {
+      "stopped": "Stopped, needs attention",
+      "ready": "Ready for review"
+    },
     "emptyDone": "No completed tasks",
     "emptyDoneHint": "Approved tasks appear here",
     "emptyDefault": "No tasks",
@@ -249,6 +254,7 @@
     "selectedCountOne": "{{count}} task selected",
     "selectedCountOther": "{{count}} tasks selected",
     "createPRs": "Create PRs",
+    "createPRsSkipsStopped": "{{count}} stopped task(s) will be left out of PRs",
     "deleteSelected": "Delete",
     "deleteConfirmTitle": "Delete Selected Tasks",
     "deleteConfirmDescription": "Are you sure you want to permanently delete these tasks?",
@@ -324,6 +330,10 @@
       "overlap_hold": {
         "label": "Waiting for overlapping work",
         "hint": "This task is held until the task with overlapping work finishes."
+      },
+      "file_overlap": {
+        "label": "Waiting for a running task",
+        "hint": "A running task changes the same files. This task starts when it finishes. To start anyway, open the task and press Stop waiting."
       },
       "scheduled": {
         "label": "Scheduled",
@@ -820,7 +830,7 @@
     "wait": "Wait for {{title}}",
     "stopWaiting": "Stop waiting",
     "none": "No planned file overlap with other active tasks was found.",
-    "unknown": "Planned files are unknown because the plan lists no files.",
+    "unknown": "Planned files are unknown because neither the plan nor the idea names a file.",
     "holdFailed": "Could not save the wait setting"
   },
   "fileExplorer": {

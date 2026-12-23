@@ -2,9 +2,11 @@ import { AlertTriangle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '../ui/button';
 import { useToast } from '../../hooks/use-toast';
-import { useTaskStore, setTaskHold } from '../../stores/task-store';
+import { selectRunningTasks, setTaskHold, useTaskStore } from '../../stores/task-store';
+import { useTaskQueueStore } from '../../stores/task-queue-store';
 import { useStableFileOverlaps } from '../../hooks/useStableFileOverlaps';
 import {
+  findRunningOverlap,
   getPlannedFiles,
   isHoldActive,
   isOverlapCandidate
@@ -25,6 +27,7 @@ export function TaskFileOverlap({ task }: TaskFileOverlapProps) {
   const { toast } = useToast();
   const tasks = useTaskStore((state) => state.tasks);
   const { fileOverlaps } = useStableFileOverlaps(tasks);
+  const queueState = useTaskQueueStore((state) => state.statesByProject[task.projectId]);
   const current = tasks.find((x) => x.id === task.id) ?? task;
 
   if (!isOverlapCandidate(current)) return null;
@@ -41,7 +44,13 @@ export function TaskFileOverlap({ task }: TaskFileOverlapProps) {
   const overlaps = fileOverlaps.get(current.id) ?? [];
   const holdActive = isHoldActive(current, tasks);
   const blockerId = current.metadata?.holdUntilTaskId;
-  const blockerTitle = tasks.find((x) => x.id === blockerId)?.title ?? '';
+  // zeenha fork: a queued task also waits, without a hold, for a running task that
+  // touches the same files. "Stop waiting" overrides both.
+  const runningOverlap = current.status === 'queue' && !holdActive
+    ? findRunningOverlap(current, selectRunningTasks(tasks, queueState))
+    : undefined;
+  const isWaiting = holdActive || runningOverlap !== undefined;
+  const blockerTitle = runningOverlap?.title ?? tasks.find((x) => x.id === blockerId)?.title ?? '';
 
   const updateHold = async (id: string | null) => {
     const ok = await setTaskHold(current.id, id);
@@ -50,7 +59,7 @@ export function TaskFileOverlap({ task }: TaskFileOverlapProps) {
     }
   };
 
-  if (overlaps.length === 0 && !holdActive) {
+  if (overlaps.length === 0 && !isWaiting) {
     return (
       <p className="text-xs text-muted-foreground" data-testid="task-overlap-none">
         {t('tasks:overlap.none')}
@@ -77,7 +86,7 @@ export function TaskFileOverlap({ task }: TaskFileOverlapProps) {
                   <li key={file} className="break-all">{file}</li>
                 ))}
               </ul>
-              {!holdActive && (
+              {!isWaiting && (
                 <Button
                   variant="warning"
                   size="sm"
@@ -88,7 +97,7 @@ export function TaskFileOverlap({ task }: TaskFileOverlapProps) {
               )}
             </div>
           ))}
-          {holdActive && (
+          {isWaiting && (
             <div className="flex items-center justify-between gap-3">
               <span className="text-sm text-foreground">
                 {t('tasks:overlap.waitingFor', { title: blockerTitle })}

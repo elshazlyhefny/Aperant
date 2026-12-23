@@ -845,4 +845,21 @@ describe('schedule service queue lock', () => {
     expect(h.deps.createTask).not.toHaveBeenCalled();
     expect(h.schedules[0].nextRunAt).toBe(T0);
   });
+
+
+  it('zeenha fork: leaves a scheduled task queued while a running task touches the same files', async () => {
+    const { tasks, service } = setup({ maxParallel: 3 });
+    const blocker = {
+      id: 'blocker', specId: 'blocker', status: 'in_progress', createdAt: new Date(0), metadata: { affectedFiles: ['a.ts'] },
+    } as unknown as Task;
+    tasks.push(blocker, {
+      id: 'sched', specId: 'sched', status: 'queue', createdAt: new Date(1),
+      metadata: { sourceType: 'schedule', scheduleId: 's1', affectedFiles: ['a.ts'] },
+    } as unknown as Task);
+    await service.tick();
+    expect(tasks[1].status).toBe('queue');
+    blocker.status = 'human_review';
+    await service.tick();
+    expect(tasks[1].status).toBe('in_progress');
+  });
 });

@@ -429,4 +429,65 @@ describe('TaskQueueManager idle in_progress capacity', () => {
     await mgr.requestProcess('p1');
     expect(promote).not.toHaveBeenCalled();
   });
+
+
+  // zeenha fork: tasks 488 and 489 named the same page and ran together.
+  describe('running tasks that touch the same files', () => {
+    const withFiles = (id: string, status: string, files: string[], metadata: Task['metadata'] = {}): Task => ({
+      ...makeTask(id, status),
+      metadata: { affectedFiles: files, ...metadata },
+    });
+
+    it('skips an overlapping task, starts the next one, and starts the first once the slot frees', async () => {
+      const running = withFiles('running', 'in_progress', ['page.vue']);
+      const tasks = [running, withFiles('same-page', 'queue', ['page.vue']), withFiles('other-page', 'queue', ['other.vue'])];
+      const { mgr, promote } = setup([makeProject('p1', 3)], { p1: tasks });
+      await mgr.requestProcess('p1');
+      expect(promotedOrder(promote)).toEqual(['other-page']);
+      expect(mgr.getState('p1').skippedTaskIds).toEqual([]);
+
+      running.status = 'human_review';
+      await mgr.onTaskStatusChanged('running', 'human_review', 'p1');
+      expect(promotedOrder(promote)).toEqual(['other-page', 'same-page']);
+    });
+
+    it('never starts two overlapping tasks in one pass, even before a promotion reaches disk', async () => {
+      const tasks = [withFiles('a', 'queue', ['page.vue']), withFiles('b', 'queue', ['page.vue'])];
+      const { mgr, promote } = setup([makeProject('p1', 3)], { p1: tasks });
+      promote.mockImplementation(async () => ({ success: true })); // status stays 'queue'
+      await mgr.requestProcess('p1');
+      expect(promotedOrder(promote)).toEqual(['a']);
+    });
+
+    it('compares planned files too, and lets unknown files and "Stop waiting" through', async () => {
+      const running = makeTask('running', 'in_progress');
+      running.subtasks = [{ id: 's', title: 's', description: '', status: 'pending', files: ['./page.vue'] }];
+      const tasks = [
+        running,
+        withFiles('same-page', 'queue', ['page.vue']),
+        makeTask('unknown', 'queue'),
+        withFiles('forced', 'queue', ['page.vue'], { allowFileOverlap: true }),
+      ];
+      const { mgr, promote } = setup([makeProject('p1', 5)], { p1: tasks });
+      await mgr.requestProcess('p1');
+      expect(promotedOrder(promote)).toEqual(['unknown', 'forced']);
+    });
+
+    it('counts an ai_review task only while its agent runs', async () => {
+      const tasks = [withFiles('review', 'ai_review', ['page.vue']), withFiles('q', 'queue', ['page.vue'])];
+      const promote = vi.fn(async () => ({ success: false }));
+      let agentRunning = true;
+      const mgr = new TaskQueueManager({
+        getProjects: () => [makeProject('p1', 3)],
+        getTasks: () => tasks,
+        promote,
+        isRunning: (id) => id === 'review' && agentRunning,
+      });
+      await mgr.requestProcess('p1');
+      expect(promote).not.toHaveBeenCalled();
+      agentRunning = false;
+      await mgr.requestProcess('p1');
+      expect(promote).toHaveBeenCalledWith('q', 'p1');
+    });
+  });
 });

@@ -300,4 +300,23 @@ describe('TaskQueueManager queue diagnostics', () => {
       { taskId: 'same-id', projectId: 'p2', primary: 'parallel_limit', reasons: ['parallel_limit'], position: 1 }
     ]);
   });
+
+
+  it('names the running task that touches the same files and gives the waiting task no position', () => {
+    const files = { affectedFiles: ['page.vue'] };
+    const running = makeTask('running', 'in_progress', { title: 'Edits the page', metadata: files });
+    const waiting = makeTask('waiting', 'queue', { metadata: files });
+    const { mgr } = setup([running, waiting, makeTask('next', 'queue')], 3);
+
+    expect(mgr.getQueueDiagnostics('p1', OWNER).tasks).toEqual([
+      {
+        taskId: 'waiting',
+        projectId: 'p1',
+        primary: 'file_overlap',
+        reasons: ['file_overlap'],
+        overlapsWith: { taskId: 'running', title: 'Edits the page' }
+      },
+      { taskId: 'next', projectId: 'p1', primary: 'awaiting_pass', reasons: ['awaiting_pass'], position: 1 }
+    ]);
+  });
 });

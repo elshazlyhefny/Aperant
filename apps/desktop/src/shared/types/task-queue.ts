@@ -4,6 +4,7 @@ import type { DependencyBlockerReason } from '../utils/task-dependencies';
 export const QUEUE_WAIT_REASON_CODES = [
   'dependencies',
   'overlap_hold',
+  'file_overlap',
   'scheduled',
   'starting',
   'promotion_failed',
@@ -33,6 +34,8 @@ export interface QueuedTaskDiagnostic {
   position?: number;
   blockers?: QueueDependencyBlockerInfo[];
   holdUntilTaskId?: string;
+  /** The running task that touches the same files; set together with 'file_overlap'. */
+  overlapsWith?: { taskId: string; title: string };
   retryAt?: number;
   retryKind?: QueueRetryKind;
 }

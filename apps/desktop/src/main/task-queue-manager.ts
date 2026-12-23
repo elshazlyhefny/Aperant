@@ -11,7 +11,7 @@ import type {
 } from '../shared/types';
 import { DEFAULT_MAX_PARALLEL_TASKS } from '../shared/constants/queue';
 import { evaluateTaskDependencies } from '../shared/utils/task-dependencies';
-import { isHoldActive } from '../shared/utils/file-overlap';
+import { findRunningOverlap, isHoldActive } from '../shared/utils/file-overlap';
 import { extractRateLimitResetAt, isRateLimitReason } from '../shared/utils/rate-limit-reset';
 import { appLogPort } from './log-port';
 
@@ -258,7 +258,7 @@ export class TaskQueueManager {
     const deps = this.requireDeps();
     const tasks = deps.getTasks(projectId);
     const promoted = this.promotedIds.get(projectId);
-    const inProgressCount = this.countRunning(tasks, promoted);
+    const inProgressCount = this.runningTasks(tasks, promoted).length;
     const queued = this.candidates(tasks, promoted, new Set());
     return {
       projectId,
@@ -283,7 +283,8 @@ export class TaskQueueManager {
     const promoted = this.promotedIds.get(projectId);
     const skipped = new Set(this.skipped.get(projectId));
     const maxParallelTasks = this.getLimit(projectId);
-    const inProgressCount = this.countRunning(tasks, promoted);
+    const runningTasks = this.runningTasks(tasks, promoted);
+    const inProgressCount = runningTasks.length;
     const atLimit = inProgressCount >= maxParallelTasks;
     const block = this.activeCapacityBlock(projectId, now);
 
@@ -297,17 +298,19 @@ export class TaskQueueManager {
         const depsBlocked = dependencies.state !== 'ready';
         const held = isHoldActive(task, tasks);
         const starting = promoted?.has(task.id);
-        const eligible = !scheduled && !depsBlocked && !held && !starting;
+        const overlap = starting ? undefined : findRunningOverlap(task, runningTasks);
+        const eligible = !scheduled && !depsBlocked && !held && !overlap && !starting;
 
         // Insert reasons in primary-reason precedence, keeping secondary causes visible.
         const reasons: QueueWaitReasonCode[] = [];
         if (scheduled) reasons.push('scheduled');
         if (depsBlocked) reasons.push('dependencies');
         if (held) reasons.push('overlap_hold');
+        if (overlap) reasons.push('file_overlap');
         if (starting) reasons.push('starting');
         if (skipped.has(task.id)) reasons.push('promotion_failed');
 
-        const waitsForQueue = !starting && (eligible || depsBlocked || held);
+        const waitsForQueue = !starting && (eligible || depsBlocked || held || (overlap && !scheduled));
         const capacity = waitsForQueue ? block : undefined;
         if (capacity) reasons.push('account_capacity');
         if (waitsForQueue && atLimit) reasons.push('parallel_limit');
@@ -321,6 +324,7 @@ export class TaskQueueManager {
           ...(eligible ? { position: ++position } : {}),
           ...(depsBlocked ? { blockers: dependencies.blockers } : {}),
           ...(held ? { holdUntilTaskId: task.metadata?.holdUntilTaskId } : {}),
+          ...(overlap ? { overlapsWith: { taskId: overlap.taskId, title: overlap.title } } : {}),
           // Only copy timing, never the raw provider/auth error in the block.
           ...(capacity
             ? { retryAt: capacity.until, retryKind: capacity.estimated ? 'estimated_backoff' : 'known_reset' }
@@ -390,14 +394,14 @@ export class TaskQueueManager {
    * zeenha fork: likewise an in_progress task left over from a previous app run, with
    * no agent, does not count (see isIdleInProgress).
    */
-  private countRunning(tasks: Task[], promoted?: Set<string>): number {
+  private runningTasks(tasks: Task[], promoted?: Set<string>): Task[] {
     return tasks.filter(
       (t) =>
         isActive(t) &&
         ((t.status === 'in_progress' && !this.isIdleInProgress(t, promoted)) ||
           (t.status === 'queue' && promoted?.has(t.id)) ||
           this.isReviewRunning(t))
-    ).length;
+    );
   }
 
   /**
@@ -480,9 +484,15 @@ export class TaskQueueManager {
         }
         promoted = this.promotedIds.get(projectId);
 
-        const inProgressCount = this.countRunning(tasks, promoted);
-        const queued = this.candidates(tasks, promoted, attempted).filter((t) => this.isEligible(t, tasks));
-        if (inProgressCount >= limit || queued.length === 0) break;
+        const running = this.runningTasks(tasks, promoted);
+        // zeenha fork: a task that touches a running task's files stays queued and the
+        // next one is tried. `running` includes what this pass already promoted, so two
+        // overlapping tasks never start in the same pass, and every pass (a slot freed,
+        // a hold changed) checks again.
+        const queued = this.candidates(tasks, promoted, attempted).filter(
+          (t) => this.isEligible(t, tasks) && !findRunningOverlap(t, running)
+        );
+        if (running.length >= limit || queued.length === 0) break;
 
         if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
           appLogPort.warn(`[Queue] Stopping queue processing after ${MAX_CONSECUTIVE_FAILURES} consecutive failures`);

@@ -19,6 +19,7 @@ import type {
   ScheduleTemplate,
 } from '../shared/types/schedule';
 import { advancePast, computeNextRun } from '../shared/utils/schedule-time';
+import { findRunningOverlap } from '../shared/utils/file-overlap';
 import { budgetTokens } from '../shared/utils/token-budget';
 import type { ScheduleTrigger } from './schedule-occurrence';
 
@@ -298,17 +299,19 @@ export function createScheduleService(deps: ScheduleServiceDeps): ScheduleServic
         const project = deps.getProject(projectId);
         if (!project || !allowed(projectId)) continue;
         const tasks = deps.listTasks(projectId).filter((t) => !t.metadata?.archivedAt);
-        let active = tasks.filter((t) => t.status === 'in_progress' || deps.isRunning(t.id) || starting.has(t.id)).length;
+        const running = tasks.filter((t) => t.status === 'in_progress' || deps.isRunning(t.id) || starting.has(t.id));
         const limit = project.settings?.maxParallelTasks ?? DEFAULT_MAX_PARALLEL_TASKS;
         const queued = tasks
           .filter((t) => t.status === 'queue' && t.metadata?.scheduleId && !starting.has(t.id) && !deps.isRunning(t.id))
           .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
         for (const task of queued) {
-          if (active >= limit) break;
+          if (running.length >= limit) break;
+          // zeenha fork: same rule as the queue; the next tick tries again
+          if (findRunningOverlap(task, running)) continue;
           starting.add(task.id);
           try {
             await deps.startTask(task.id);
-            active++;
+            running.push(task);
           } catch {
             // Stays queued; retried on the next tick
           } finally {
