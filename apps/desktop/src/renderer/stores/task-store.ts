@@ -1,7 +1,8 @@
 import { create } from 'zustand';
 import { arrayMove } from '@dnd-kit/sortable';
+import type { TaskQueueState } from '../../shared/types/task-queue';
 import type { Task, TaskStatus, SubtaskStatus, ImplementationPlan, Subtask, TaskMetadata, ExecutionProgress, ExecutionPhase, ReviewReason, TaskDraft, ImageAttachment, TaskOrderState } from '../../shared/types';
-import { extractPlannedFiles, isHoldActive } from '../../shared/utils/file-overlap';
+import { extractPlannedFiles, findRunningOverlap, isHoldActive } from '../../shared/utils/file-overlap';
 import { debugLog, debugWarn } from '../../shared/utils/debug-logger';
 import { useProjectStore } from './project-store';
 import { useTaskQueueStore } from './task-queue-store';
@@ -823,6 +824,29 @@ export async function forceCompleteTask(taskId: string): Promise<PersistStatusRe
 }
 
 /**
+ * zeenha fork: the tasks that hold a parallel slot, matching the main-process queue
+ * count. An ai_review task whose agent is running holds one too; an in_progress card
+ * left over from a previous app run, with no agent, does not.
+ */
+export function selectRunningTasks(tasks: readonly Task[], queueState?: TaskQueueState): Task[] {
+  const reviewRunning = new Set(queueState?.reviewRunningTaskIds ?? []);
+  const idleInProgress = new Set(queueState?.idleInProgressTaskIds ?? []);
+  return tasks.filter((t) =>
+    ((t.status === 'in_progress' && !idleInProgress.has(t.id)) || (t.status === 'ai_review' && reviewRunning.has(t.id))) &&
+    !t.metadata?.archivedAt
+  );
+}
+
+/**
+ * zeenha fork: whether starting this task now must wait in the queue because a
+ * running task touches the same files. Same shared rule as the main-process queue.
+ */
+export function isBlockedByRunningOverlap(task: Task): boolean {
+  const queueState = useTaskQueueStore.getState().statesByProject[task.projectId];
+  return findRunningOverlap(task, selectRunningTasks(useTaskStore.getState().tasks, queueState)) !== undefined;
+}
+
+/**
  * Check if the in_progress queue is at capacity.
  * @param excludeTaskId - Task ID to exclude from the count (e.g., when restarting a stuck task already in in_progress)
  */
@@ -830,23 +854,13 @@ export function isQueueAtCapacity(excludeTaskId?: string): boolean {
   const activeProject = useProjectStore.getState().getActiveProject();
   const queued = activeProject ? useTaskQueueStore.getState().statesByProject[activeProject.id] : undefined;
   const maxParallelTasks = queued?.maxParallelTasks ?? activeProject?.settings?.maxParallelTasks ?? DEFAULT_MAX_PARALLEL_TASKS;
-  const currentTasks = useTaskStore.getState().tasks;
-  // zeenha fork: an ai_review task whose agent is running (per the main-process
-  // queue state) holds a slot too, matching the main-process queue count.
-  const reviewRunning = new Set(queued?.reviewRunningTaskIds ?? []);
-  // zeenha fork: an in_progress card left over from a previous app run, with no
-  // agent, does not hold a slot, matching the main-process queue count.
-  const idleInProgress = new Set(queued?.idleInProgressTaskIds ?? []);
-  const inProgressCount = currentTasks.filter((t) =>
-    ((t.status === 'in_progress' && !idleInProgress.has(t.id)) || (t.status === 'ai_review' && reviewRunning.has(t.id))) &&
-    !t.metadata?.archivedAt &&
-    (!excludeTaskId || t.id !== excludeTaskId)
-  ).length;
+  const inProgressCount = selectRunningTasks(useTaskStore.getState().tasks, queued)
+    .filter((t) => !excludeTaskId || t.id !== excludeTaskId).length;
   return inProgressCount >= maxParallelTasks;
 }
 
 export interface StartTaskOrQueueResult {
-  /** Whether the task was started ('started'), redirected to queue ('queued'), or kept in queue by an overlap hold ('held') */
+  /** Whether the task was started ('started'), redirected to queue ('queued'), or kept in queue by an overlap hold or a running task that touches the same files ('held') */
   action: 'started' | 'queued' | 'held';
   success: boolean;
   error?: string;
@@ -869,7 +883,10 @@ export async function startTaskOrQueue(taskId: string): Promise<StartTaskOrQueue
 
   // zeenha fork: a task held until an overlapping task finishes waits in the queue
   // even when capacity is free. processQueue releases it once the hold ends.
-  if (task && isHoldActive(task, useTaskStore.getState().tasks)) {
+  // So does a task that touches a running task's files. Restarting a stuck
+  // in_progress task is always allowed, as with the parallel limit.
+  if (task && (isHoldActive(task, useTaskStore.getState().tasks) ||
+    (task.status !== 'in_progress' && isBlockedByRunningOverlap(task)))) {
     const result = await persistTaskStatus(taskId, 'queue');
     if (!result.success) {
       console.error('[Queue] Failed to hold task in queue:', taskId, result.error);
@@ -1266,7 +1283,12 @@ export function getTaskProgress(task: Task): { completed: number; total: number;
  * zeenha fork: Hold a task until another task finishes (blockerId), or clear the
  * hold (null). An undefined metadata value drops the key when task_metadata.json
  * is written, so clearing removes it from disk.
+ *
+ * Clearing is the user's "Stop waiting", so it also lets the task start next to a
+ * running task that touches the same files; choosing to wait takes that back.
  */
 export function setTaskHold(taskId: string, blockerId: string | null): Promise<boolean> {
-  return persistUpdateTask(taskId, { metadata: { holdUntilTaskId: blockerId ?? undefined } });
+  return persistUpdateTask(taskId, {
+    metadata: { holdUntilTaskId: blockerId ?? undefined, allowFileOverlap: blockerId ? undefined : true }
+  });
 }

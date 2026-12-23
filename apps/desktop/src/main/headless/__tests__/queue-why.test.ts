@@ -191,4 +191,15 @@ describe('headless queue why', () => {
     expect(workers.WorkerBridgeCore).not.toHaveBeenCalled();
     expect(workers.Worker).not.toHaveBeenCalled();
   });
+
+
+  it('names the running task that changes the same files, with credentials masked', () => {
+    const { holder } = makeLock();
+    writeSnapshot(holder.token, [
+      diagnostic('002-b', 'file_overlap', { overlapsWith: { taskId: '001-a', title: 'Use Bearer abc.def' } }),
+    ]);
+    const { json, text } = explain();
+    expect(json.tasks[0]).toMatchObject({ primary: 'file_overlap', overlapsWith: { taskId: '001-a' } });
+    expect(text).toBe('002-b: waiting for running task 001-a (Use Bearer [REDACTED]), which changes the same files\n');
+  });
 });

@@ -504,6 +504,17 @@ export const TaskCard = memo(function TaskCard({
           </p>
         )}
 
+        {/* zeenha fork: nothing is wrong with the work; the account needs the user, then Resume continues it */}
+        {task.status === 'human_review' && task.reviewReason === 'account_required' && (
+          <p
+            className="mt-2 text-xs text-warning"
+            title={task.failureReason}
+            data-testid="task-card-account-required"
+          >
+            {t('reviewReason.accountRequiredHint')}
+          </p>
+        )}
+
         {/* Metadata badges */}
         {(task.metadata || hasQueueDiagnostics || held || isStuck || isIncomplete || hasActiveExecution || reviewReasonInfo || isFailed || hasOverlap || isWaiting) && (
           <div className="mt-2.5 flex flex-wrap gap-1.5">

@@ -280,6 +280,9 @@ export interface TaskMetadata {
 
   // zeenha fork: the task this one waits for because their planned files overlap
   holdUntilTaskId?: string;
+  // zeenha fork: the user pressed "Stop waiting", so the queue may start this task
+  // even while a running task touches the same files
+  allowFileOverlap?: boolean;
 }
 
 export interface Task {

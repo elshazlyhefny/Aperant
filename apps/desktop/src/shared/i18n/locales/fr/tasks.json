@@ -179,7 +179,8 @@
     "qaIssues": "Problèmes QA",
     "approvePlan": "Approuver le plan",
     "stopped": "Arrêté",
-    "tokenBudget": "Budget de jetons atteint"
+    "tokenBudget": "Budget de jetons atteint",
+    "accountRequiredHint": "La connexion du compte demande votre attention. Vérifiez-la dans Paramètres > Comptes, puis cliquez sur Reprendre pour continuer cette tâche."
   },
   "tooltips": {
     "archiveTask": "Archiver la tâche",
@@ -225,6 +226,10 @@
     "emptyAiReviewHint": "L'IA révisera les tâches terminées",
     "emptyHumanReview": "Rien à réviser",
     "emptyHumanReviewHint": "Les tâches attendent votre approbation ici",
+    "reviewGroups": {
+      "stopped": "Arrêtées, à traiter",
+      "ready": "Prêtes à réviser"
+    },
     "emptyDone": "Aucune tâche terminée",
     "emptyDoneHint": "Les tâches approuvées apparaissent ici",
     "emptyDefault": "Aucune tâche",
@@ -250,6 +255,7 @@
     "selectedCountOne": "{{count}} tâche sélectionnée",
     "selectedCountOther": "{{count}} tâches sélectionnées",
     "createPRs": "Créer les PRs",
+    "createPRsSkipsStopped": "{{count}} tâche(s) arrêtée(s) ne seront pas incluses dans les PRs",
     "deleteSelected": "Supprimer",
     "deleteConfirmTitle": "Supprimer les tâches sélectionnées",
     "deleteConfirmDescription": "Êtes-vous sûr de vouloir supprimer définitivement ces tâches ?",
@@ -324,6 +330,10 @@
       "overlap_hold": {
         "label": "En attente de travaux qui se chevauchent",
         "hint": "Cette tâche reste en attente jusqu’à la fin de la tâche dont les travaux se chevauchent."
+      },
+      "file_overlap": {
+        "label": "En attente d’une tâche en cours",
+        "hint": "Une tâche en cours modifie les mêmes fichiers. Cette tâche démarrera quand elle sera terminée. Pour démarrer quand même, ouvrez la tâche et cliquez sur « Arrêter d'attendre »."
       },
       "scheduled": {
         "label": "Planifiée",
@@ -819,7 +829,7 @@
     "wait": "Attendre {{title}}",
     "stopWaiting": "Arrêter d'attendre",
     "none": "Aucun chevauchement de fichiers prévus avec les autres tâches actives.",
-    "unknown": "Les fichiers prévus sont inconnus car le plan ne liste aucun fichier.",
+    "unknown": "Les fichiers prévus sont inconnus car ni le plan ni l'idée ne cite de fichier.",
     "holdFailed": "Impossible d'enregistrer l'attente"
   },
   "fileExplorer": {

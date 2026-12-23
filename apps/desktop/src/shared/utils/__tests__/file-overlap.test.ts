@@ -8,6 +8,7 @@ import {
   columnOverlapEntriesAreEqual,
   extractPlannedFiles,
   findFileOverlaps,
+  findRunningOverlap,
   getOverlapInputKey,
   getPlannedFiles,
   isHoldActive,
@@ -66,6 +67,58 @@ describe('getPlannedFiles', () => {
   it('is null with no subtasks or no files', () => {
     expect(getPlannedFiles(makeTask('a', null))).toBeNull();
     expect(getPlannedFiles(makeTask('a', [[], []]))).toBeNull();
+  });
+});
+
+describe('getPlannedFiles with the files an idea named', () => {
+  const idea = (affectedFiles: unknown) => makeTask('a', null, { metadata: { affectedFiles } as Task['metadata'] });
+
+  it('knows them before the task is planned, and adds them to the plan', () => {
+    expect(getPlannedFiles(idea(['./pages/[slug].vue']))).toEqual(['pages/[slug].vue']);
+    const planned = makeTask('a', [['b.ts', 'c.ts']], { metadata: { affectedFiles: ['a.ts', 'b.ts'] } });
+    expect(getPlannedFiles(planned)).toEqual(['a.ts', 'b.ts', 'c.ts']);
+  });
+
+  it('drops notes and line suffixes', () => {
+    expect(getPlannedFiles(idea(['src/a.ts (new)', 'README.md (Map table, lines 4-7)', 'src/b.ts:12-30']))).toEqual([
+      'src/a.ts',
+      'README.md',
+      'src/b.ts',
+    ]);
+  });
+
+  it('ignores folders, globs and anything that is not a file path', () => {
+    expect(getPlannedFiles(idea(['src/stores/', 'src/stores', 'locales/*.json', 'src/x/ (new a.ts)', 3, null]))).toBeNull();
+    expect(getPlannedFiles(idea('src/a.ts'))).toBeNull();
+  });
+});
+
+describe('findRunningOverlap', () => {
+  const running = makeTask('r', [['x.ts', 'y.ts']]);
+
+  it('returns the running task and the shared files', () => {
+    expect(findRunningOverlap(makeTask('q', [['y.ts', 'z.ts']]), [makeTask('o', [['q.ts']]), running])).toEqual({
+      taskId: 'r', title: 'Task r', files: ['y.ts'],
+    });
+  });
+
+  it('never blocks on unknown files, itself or another project', () => {
+    expect(findRunningOverlap(makeTask('q', null), [running])).toBeUndefined();
+    expect(findRunningOverlap(makeTask('q', [['x.ts']]), [makeTask('r', null)])).toBeUndefined();
+    expect(findRunningOverlap(running, [running])).toBeUndefined();
+    expect(findRunningOverlap(makeTask('q', [['x.ts']], { projectId: 'p2' }), [running])).toBeUndefined();
+  });
+
+  it('lets a task start once the user stopped waiting', () => {
+    const task = makeTask('q', [['x.ts']], { metadata: { allowFileOverlap: true } });
+    expect(findRunningOverlap(task, [running])).toBeUndefined();
+  });
+});
+
+describe('getOverlapInputKey with affected files', () => {
+  it('changes when they change', () => {
+    const key = (file: string) => getOverlapInputKey([makeTask('a', null, { metadata: { affectedFiles: [file] } })]);
+    expect(key('a.ts')).not.toBe(key('b.ts'));
   });
 });
 

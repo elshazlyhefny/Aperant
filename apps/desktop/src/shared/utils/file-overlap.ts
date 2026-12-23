@@ -2,8 +2,9 @@
  * zeenha fork: spotting parallel tasks that plan to change the same files.
  *
  * Two tasks that run at once and edit the same file produce merge conflicts
- * later. Each task's planned files are the union of its subtasks' file lists.
- * A task with no known planned files is "unknown" and never overlaps with
+ * later. Each task's planned files are the union of its subtasks' file lists and
+ * the files its idea named (metadata.affectedFiles), which are known before
+ * planning. The queue also uses this rule to keep such tasks apart. A task with no known planned files is "unknown" and never overlaps with
  * anything, so the warning only fires on real evidence.
  *
  * Pure functions only, so the renderer and the main process share one rule.
@@ -57,13 +58,33 @@ export function extractPlannedFiles(subtask: {
 }
 
 /**
- * Deduped, normalized union of every subtask's files. Null ("unknown") when
- * the task has no subtasks or no file in any of them.
+ * One `metadata.affectedFiles` entry as a comparable path, or null when it does
+ * not name a single file. Ideation agents annotate these by hand ("a.ts (new)",
+ * "a.ts:12-30") and also list folders and globs. A shared folder is not evidence
+ * that two tasks edit the same file, so those entries are dropped.
  */
-export function getPlannedFiles(task: Pick<Task, 'subtasks'>): string[] | null {
-  if (!task.subtasks || task.subtasks.length === 0) return null;
+function normalizeAffectedFile(entry: unknown): string | null {
+  if (typeof entry !== 'string') return null;
+  const path = normalizePlannedPath(entry.replace(/\s+\(.*$/, '')).replace(/:\d+(-\d+)?$/, '');
+  const baseName = path.slice(path.lastIndexOf('/') + 1);
+  return baseName.includes('.') && !path.includes('*') ? path : null;
+}
+
+/**
+ * Deduped, normalized union of every subtask's files and the idea's affected
+ * files. Null ("unknown") when neither names a file.
+ *
+ * zeenha fork: ideation tasks have affectedFiles before they are planned. Tasks
+ * 488 and 489 of one project both named the same page there and ran together.
+ */
+export function getPlannedFiles(task: Pick<Task, 'subtasks' | 'metadata'>): string[] | null {
   const files = new Set<string>();
-  for (const subtask of task.subtasks) {
+  const affected = task.metadata?.affectedFiles;
+  for (const entry of Array.isArray(affected) ? affected : []) {
+    const normalized = normalizeAffectedFile(entry);
+    if (normalized) files.add(normalized);
+  }
+  for (const subtask of task.subtasks ?? []) {
     for (const file of subtask.files ?? []) {
       if (typeof file !== 'string') continue;
       const normalized = normalizePlannedPath(file);
@@ -110,6 +131,25 @@ export function findFileOverlaps(tasks: readonly Task[]): Map<string, TaskFileOv
 }
 
 /**
+ * zeenha fork: the first of `running` that touches a file this task also plans to
+ * change, or undefined when the task may start. The caller decides what counts as
+ * running. Unknown files never block, and neither does a task whose user pressed
+ * "Stop waiting" (metadata.allowFileOverlap).
+ */
+export function findRunningOverlap(task: Task, running: readonly Task[]): TaskFileOverlap | undefined {
+  if (task.metadata?.allowFileOverlap) return undefined;
+  const files = getPlannedFiles(task);
+  if (!files) return undefined;
+  const fileSet = new Set(files);
+  for (const other of running) {
+    if (other.id === task.id || other.projectId !== task.projectId) continue;
+    const shared = (getPlannedFiles(other) ?? []).filter((f) => fileSet.has(f)).sort();
+    if (shared.length > 0) return { taskId: other.id, title: other.title, files: shared };
+  }
+  return undefined;
+}
+
+/**
  * True while the task waits for the task named in metadata.holdUntilTaskId.
  * A blocker that is missing, archived or finished no longer holds the task.
  */
@@ -138,8 +178,10 @@ export function getOverlapInputKey(tasks: readonly Task[]): string {
       task.title,
       task.metadata?.holdUntilTaskId ?? '',
     ].join('\u0001');
-    if (isOverlapCandidate(task) && task.subtasks) {
-      for (const subtask of task.subtasks) {
+    if (isOverlapCandidate(task)) {
+      const affected = task.metadata?.affectedFiles;
+      if (Array.isArray(affected)) part += `\u0004${affected.join('\u0000')}`;
+      for (const subtask of task.subtasks ?? []) {
         part += `\u0002${(subtask.files ?? []).join('\u0000')}`;
       }
     }

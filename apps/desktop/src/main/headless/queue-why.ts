@@ -88,6 +88,9 @@ export function explainQueue({
       projectId: base.projectId,
       blockers: task.blockers?.map((blocker) => ({ ...blocker, taskId: clean(blocker.taskId), title: clean(blocker.title) })),
       holdUntilTaskId: task.holdUntilTaskId === undefined ? undefined : clean(task.holdUntilTaskId),
+      overlapsWith: task.overlapsWith && {
+        taskId: clean(task.overlapsWith.taskId), title: clean(task.overlapsWith.title),
+      },
     }));
   return {
     ...base, state: 'ok', evaluatedAt, maxParallelTasks, inProgressCount, tasks,
@@ -137,6 +140,10 @@ function reasonMessage(
     }
     case 'overlap_hold':
       return task.holdUntilTaskId ? `held until ${task.holdUntilTaskId} finishes` : 'held behind another task';
+    case 'file_overlap':
+      return task.overlapsWith
+        ? `waiting for running task ${task.overlapsWith.taskId} (${task.overlapsWith.title}), which changes the same files`
+        : 'waiting for a running task that changes the same files';
     case 'scheduled': return 'waiting for the scheduler';
     case 'starting': return 'the queue owner is starting this task';
     case 'promotion_failed': return 'the last start attempt failed';

@@ -5,10 +5,11 @@
  * nothing overlaps, and which tasks share files.
  */
 import '@testing-library/jest-dom/vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 let mockTasks: unknown[] = [];
+const setTaskHold = vi.fn(async (..._args: unknown[]) => true);
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -17,7 +18,8 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 vi.mock('../../../stores/task-store', () => ({
-  setTaskHold: vi.fn(),
+  setTaskHold: (...args: unknown[]) => setTaskHold(...args),
+  selectRunningTasks: (tasks: { status: string }[]) => tasks.filter((t) => t.status === 'in_progress'),
   useTaskStore: (selector: (s: { tasks: unknown[] }) => unknown) => selector({ tasks: mockTasks }),
 }));
 vi.mock('../../../hooks/use-toast', () => ({ useToast: () => ({ toast: vi.fn() }) }));
@@ -57,5 +59,15 @@ describe('TaskFileOverlap', () => {
     const warning = screen.getByTestId('task-overlap-warning');
     expect(warning).toHaveTextContent('Other');
     expect(warning).toHaveTextContent('src/a.ts');
+  });
+
+
+  it('lets a queued task stop waiting for a running task that touches its files', () => {
+    const mine = task('t1', 'Mine', ['src/a.ts'], { status: 'queue' });
+    mockTasks = [mine, task('t2', 'Runner', ['src/a.ts'], { status: 'in_progress' })];
+    render(<TaskFileOverlap task={mine} />);
+    expect(screen.getByText('tasks:overlap.waitingFor|{"title":"Runner"}')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('tasks:overlap.stopWaiting'));
+    expect(setTaskHold).toHaveBeenCalledWith('t1', null);
   });
 });
