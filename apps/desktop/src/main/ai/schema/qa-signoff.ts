@@ -107,3 +107,42 @@ export const QASignoffSchema = z.preprocess(coerceSignoff, z.object({
 
 export type ValidatedQASignoff = z.infer<typeof QASignoffSchema>;
 export type ValidatedQAIssue = z.infer<typeof QAIssueSchema>;
+
+// =============================================================================
+// Follow-ups
+// =============================================================================
+
+/** zeenha fork: a known issue QA approved with (prompts/qa_reviewer.md, PHASE 9). */
+export interface QAFollowUp {
+  title: string;
+  description: string;
+  location?: string;
+  suggestedFix?: string;
+}
+
+const text = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
+
+/**
+ * zeenha fork: the follow-ups of an approving qa_signoff. Read apart from
+ * QASignoffSchema on purpose: a badly written follow-up is skipped, and must
+ * never make the verdict itself invalid. An entry without a title is skipped.
+ */
+export function readQAFollowUps(signoff: unknown): QAFollowUp[] {
+  if (!signoff || typeof signoff !== 'object') return [];
+  const raw = signoff as Record<string, unknown>;
+  if (normalizeQAStatus(raw.status) !== 'approved' || !Array.isArray(raw.follow_ups)) return [];
+  return raw.follow_ups.flatMap((entry): QAFollowUp[] => {
+    if (!entry || typeof entry !== 'object') return [];
+    const item = entry as Record<string, unknown>;
+    const title = text(item.title).split('\n')[0].trim();
+    if (!title) return [];
+    const location = text(item.location);
+    const suggestedFix = text(item.suggested_fix) || text(item.fix_required);
+    return [{
+      title,
+      description: text(item.description) || title,
+      ...(location ? { location } : {}),
+      ...(suggestedFix ? { suggestedFix } : {}),
+    }];
+  });
+}

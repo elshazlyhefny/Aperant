@@ -480,6 +480,14 @@ export function App() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [activeView, openProjectTab]);
 
+  // zeenha fork: the main process creates tasks from QA follow-ups; show them at once.
+  useEffect(() => {
+    const currentProjectId = activeProjectId || selectedProjectId;
+    return window.electronAPI.onTaskListChanged((projectId) => {
+      if (projectId === currentProjectId) void loadTasks(projectId);
+    });
+  }, [activeProjectId, selectedProjectId]);
+
   // Load tasks when project changes
   useEffect(() => {
     const currentProjectId = activeProjectId || selectedProjectId;

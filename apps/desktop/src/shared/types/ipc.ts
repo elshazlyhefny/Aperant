@@ -283,6 +283,8 @@ export interface ElectronAPI extends ScheduleAPI {
   onTaskError: (callback: (taskId: string, error: string, projectId?: string) => void) => () => void;
   onTaskLog: (callback: (taskId: string, log: string, projectId?: string) => void) => () => void;
   onTaskStatusChange: (callback: (taskId: string, status: TaskStatus, projectId?: string, reviewReason?: ReviewReason, failureReason?: string) => void) => () => void;
+  // zeenha fork: tasks were created without a user action (QA follow-ups); reload the list.
+  onTaskListChanged: (callback: (projectId: string) => void) => () => void;
   onTaskExecutionProgress: (callback: (taskId: string, progress: ExecutionProgress, projectId?: string) => void) => () => void;
   getTaskQueueState: (projectId: string) => Promise<IPCResult<TaskQueueState>>;
   // zeenha fork: refresh per-task wait reasons without running a queue pass.

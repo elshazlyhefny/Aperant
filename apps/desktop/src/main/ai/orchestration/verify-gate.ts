@@ -28,6 +28,8 @@ const DEFAULT_COMMAND_TIMEOUT_MS = 30 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 2 * 60 * 1000;
 const GIT_TIMEOUT_MS = 60 * 1000;
 export const OUTPUT_TAIL_CHARS = 4000;
+/** Set for every verify command: the base commit the task is checked against. */
+export const VERIFY_BASE_COMMIT_ENV = 'APERANT_BASE_COMMIT';
 /** Output kept in memory while a command runs; only the tail is reported. */
 const OUTPUT_BUFFER_CHARS = 64 * 1024;
 
@@ -210,7 +212,13 @@ async function runCommands(
   context: { base: string | null; baseMerged: boolean; notes: string[]; facts: VerifyGateFacts },
 ): Promise<VerifyGateResult> {
   const { commands = [], signal, timeoutMs = DEFAULT_COMMAND_TIMEOUT_MS } = options;
-  const env = options.env ?? buildChildEnv(process.env);
+  // zeenha fork: a command that checks only the files a task changed needs to know
+  // what it changed them against. This is the exact base commit merged in here,
+  // which the local base branch name may not point at.
+  const env: NodeJS.ProcessEnv = {
+    ...(options.env ?? buildChildEnv(process.env)),
+    ...(context.facts.baseCommit ? { [VERIFY_BASE_COMMIT_ENV]: context.facts.baseCommit } : {}),
+  };
   await (options.waitForLoad ?? ((s) => waitForHostLoad({ signal: s })))(signal);
 
   for (const [failedCommandIndex, command] of commands.entries()) {

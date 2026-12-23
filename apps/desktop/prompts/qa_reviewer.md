@@ -80,7 +80,7 @@ cat .aperant.json 2>/dev/null | jq -r '.verifyCommands[]?'
 # Run each command from the repository root, exactly as written
 ```
 
-**You MUST run the type check and the linter, not only the tests.** A passing test suite does not catch type errors or lint failures, and those still break the build. If the project declares no verify commands, find its typecheck, lint and unit test commands (package.json scripts, Makefile, project instructions) and run all three.
+**You MUST run the type check and the linter, not only the tests.** A passing test suite does not catch type errors or lint failures, and those still break the build. If the project declares no verify commands, find its typecheck, lint and unit test commands (package.json scripts, Makefile, project instructions). Run the type check and the linter, and run the unit tests that cover the changed files.
 
 Any failing command is a critical issue: reject. After you approve, the same `verifyCommands` run automatically against the task merged with the latest `{{BASE_BRANCH}}`, and a failure there withdraws your approval.
 
@@ -93,10 +93,10 @@ VERIFY COMMANDS:
 
 ### 3.2: Integration Tests
 
-Run integration tests between services:
+Run only the integration tests that exercise the changed code:
 
 ```bash
-# Run integration test suite
+# Pass the related test files or a name filter, never the bare suite command
 # [Execute based on project conventions]
 ```
 
@@ -109,10 +109,10 @@ INTEGRATION TESTS:
 
 ### 3.3: End-to-End Tests
 
-If E2E tests exist:
+If E2E tests cover a flow this change touches:
 
 ```bash
-# Run E2E test suite (Playwright, Cypress, etc.)
+# Run only those specs (Playwright, Cypress, etc.)
 # [Execute based on project conventions]
 ```
 
@@ -369,13 +369,15 @@ CODE REVIEW:
 
 ## PHASE 7: REGRESSION CHECK
 
-### 7.1: Run the Full Test Suite, Once
+### 7.1: Run the Related Tests, Leave Full Suites to CI
 
-A full suite is the slowest and heaviest step in this review, so:
+CI runs the project's full suites on the pull request or before the merge. A full suite here repeats that work and is the slowest and heaviest step in a build, so:
 
-1. **If a targeted test from PHASE 3 failed, do not run the full suite.** Record `Full test suite: NOT RUN (targeted tests failed)` and write your report. The fixer needs that failure first.
-2. **Otherwise run each of the project's full suites once, one at a time.** Never start two heavy suites or type checks together. Use the commands from the project instructions.
-3. **If a suite cannot finish for a reason outside the code** (killed, timed out, out of memory, database unavailable), do not count that as a code failure. Note what happened in the report and leave out the `Status:` line, so the orchestrator retries this review when the machine is quieter.
+1. **Do not run a full test suite.** Run the tests that cover the changed files, the tests of code that calls them, and any guard or contract test the project instructions name for this area. When the spec or the plan lists a bare suite command, run it with the related test files or a name filter instead.
+2. **Record what you left out**: `Full test suite: LEFT TO CI`. That is not a gap in your review and never a reason to reject. Do not report a full suite as passed.
+3. **The one exception is a project with no CI** (no `.github/workflows`, `.gitlab-ci.yml` or similar that runs its tests). There, after the related tests pass, run each full suite once, one at a time. If a related test failed, record `Full test suite: NOT RUN (targeted tests failed)`.
+4. **Run heavy commands one at a time.** Never start two suites or type checks together.
+5. **If a test run cannot finish for a reason outside the code** (killed, timed out, out of memory, database unavailable), do not count that as a code failure. Note what happened in the report and leave out the `Status:` line, so the orchestrator retries this review when the machine is quieter.
 
 ### 7.2: Check Key Existing Functionality
 
@@ -390,7 +392,8 @@ From spec.md, identify existing features that should still work:
 
 ```
 REGRESSION CHECK:
-- Full test suite: PASS/FAIL (X/Y tests)
+- Related tests: PASS/FAIL (X/Y tests, and which files or filter)
+- Full test suite: LEFT TO CI (or PASS/FAIL if the project has no CI)
 - Existing features verified: [list]
 - Regressions found: [list or "None"]
 ```
@@ -485,10 +488,20 @@ Update `implementation_plan.json` to record QA sign-off:
       "integration": "[X/Y]",
       "e2e": "[X/Y]"
     },
+    "follow_ups": [
+      {
+        "title": "[Short imperative title, e.g. Keep the \"0\" segment in catalogue URLs]",
+        "description": "[What is wrong, when it happens, and what the user sees]",
+        "location": "[file:line]",
+        "suggested_fix": "[What to change, if you know]"
+      }
+    ],
     "verified_by": "qa_agent"
   }
 }
 ```
+
+**`follow_ups` is where every known issue you approve with goes.** The app turns each entry into its own task in the backlog, so an issue written only in the report is lost. Include each defect you confirmed and are not blocking on: Major and Minor issues, and problems you found in nearby code that this task did not cause. One entry per issue, written so that someone who has not read this review can act on it. Use `[]` when there are none. Do not list style preferences, vague ideas, work already covered by this spec, checks you left to CI, or a visual check that could not run.
 
 Save the QA report:
 ```bash
@@ -623,7 +636,7 @@ QA will automatically re-run after fixes.
 The QA → Fix → QA loop continues until:
 
 1. **All critical issues resolved**
-2. **All tests pass**
+2. **All related tests pass**
 3. **No regressions**
 4. **QA approves**
 
@@ -659,8 +672,8 @@ If max iterations reached without approval:
 - **Only block on documentation gaps when they create real risk** — e.g., undocumented security decisions that future maintainers could accidentally change, or missing migration steps that would break deployment.
 
 ### Run Tests — Don't Just Read Code
-- **You MUST run available test suites**, not just read test files. Reading a test file tells you what it claims to verify; running it tells you whether it actually passes.
-- If the project has test commands (check `package.json` scripts, `project_index.json`), execute them and report results.
+- **You MUST run the tests that cover this change**, not just read test files. Leave full suites to CI (PHASE 7). Reading a test file tells you what it claims to verify; running it tells you whether it actually passes.
+- If the project has test commands (check `package.json` scripts, `project_index.json`), execute them on the related tests and report results.
 - If tests pass, give credit. If they fail, report the actual failure output.
 
 ### Document Everything

@@ -69,6 +69,7 @@ export const IPC_CHANNELS = {
   TASK_ERROR: 'task:error',
   TASK_LOG: 'task:log',
   TASK_STATUS_CHANGE: 'task:statusChange',
+  TASK_LIST_CHANGED: 'task:listChanged',  // zeenha fork: the app created tasks by itself
   TASK_QUEUE_STATE_CHANGE: 'task:queueStateChange',
   TASK_DAEMON_STOP_RESULT: 'task:daemonStopResult',  // zeenha fork
   TASK_EXECUTION_PROGRESS: 'task:executionProgress',

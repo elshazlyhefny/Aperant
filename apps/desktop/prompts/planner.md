@@ -440,7 +440,7 @@ Look for the `validation_recommendations` section:
 | **low** | Unit tests only | No | No |
 | **medium** | Unit + Integration tests | No | No |
 | **high** | Unit + Integration + E2E | Yes | Maybe |
-| **critical** | Full test suite + Manual review | Yes | Yes |
+| **critical** | Unit + Integration + E2E for every affected area + Manual review | Yes | Yes |
 
 ### Add verification_strategy to implementation_plan.json
 
@@ -456,14 +456,14 @@ Include this section in your implementation plan:
     "security_scanning_required": false,
     "staging_deployment_required": false,
     "acceptance_criteria": [
-      "All existing tests pass",
+      "Tests related to the changed files pass",
       "New code has test coverage",
       "No security vulnerabilities detected"
     ],
     "verification_steps": [
       {
         "name": "Unit Tests",
-        "command": "pytest tests/",
+        "command": "pytest tests/test_analytics.py",
         "expected_outcome": "All tests pass",
         "type": "test",
         "required": true,
@@ -471,7 +471,7 @@ Include this section in your implementation plan:
       },
       {
         "name": "Integration Tests",
-        "command": "pytest tests/integration/",
+        "command": "pytest tests/integration/test_analytics_api.py",
         "expected_outcome": "All integration tests pass",
         "type": "test",
         "required": true,
@@ -485,7 +485,9 @@ Include this section in your implementation plan:
 
 ### Project-Specific Verification Commands
 
-Adapt verification steps based on project type (from `project_index.json`):
+Adapt verification steps based on project type (from `project_index.json`).
+
+**Name the related tests, not the whole suite.** Pass each command the test files or a name filter for the code this plan changes. CI runs the full suites before the merge, so a plan must not ask an agent to. Plan a full suite only for a project with no CI. The table lists the base commands to narrow:
 
 | Project Type | Unit Test Command | Integration Command | E2E Command |
 |--------------|-------------------|---------------------|-------------|
@@ -554,14 +556,14 @@ Include the summary, verification strategy, and QA configuration:
     "security_scanning_required": false,
     "staging_deployment_required": false,
     "acceptance_criteria": [
-      "All existing tests pass",
+      "Tests related to the changed files pass",
       "New code has test coverage",
       "No security vulnerabilities detected"
     ],
     "verification_steps": [
       {
         "name": "Unit Tests",
-        "command": "pytest tests/",
+        "command": "pytest tests/test_analytics.py",
         "expected_outcome": "All tests pass",
         "type": "test",
         "required": true,
@@ -573,12 +575,12 @@ Include the summary, verification strategy, and QA configuration:
   "qa_acceptance": {
     "unit_tests": {
       "required": true,
-      "commands": ["pytest tests/", "npm test"],
+      "commands": ["pytest tests/test_analytics.py", "npm test -- src/components/Dashboard.test.tsx"],
       "minimum_coverage": null
     },
     "integration_tests": {
       "required": true,
-      "commands": ["pytest tests/integration/"],
+      "commands": ["pytest tests/integration/test_analytics_api.py"],
       "services_to_test": ["backend", "worker"]
     },
     "e2e_tests": {

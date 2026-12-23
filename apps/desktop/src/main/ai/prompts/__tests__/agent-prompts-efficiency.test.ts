@@ -31,7 +31,19 @@ describe('agent prompts', () => {
     expect(planner).not.toContain('auto-claude/run.py');
   });
 
-  it('qa reviewer: full suites once, only after targeted tests pass, and one at a time', () => {
+  it('leaves full suites to CI in every build agent', () => {
+    expect(prompt('coder.md')).toContain('Run only the tests that cover the code you changed');
+    expect(prompt('planner.md')).toContain('Name the related tests, not the whole suite');
+    expect(prompt('planner.md')).not.toContain('All existing tests pass');
+    expect(prompt('qa_reviewer.md')).toContain('Do not run a full test suite');
+    expect(prompt('qa_reviewer.md')).toContain('Full test suite: LEFT TO CI');
+  });
+
+  it('qa reviewer: records known issues as follow_ups, which become tasks', () => {
+    expect(prompt('qa_reviewer.md')).toContain('"follow_ups": [');
+  });
+
+  it('qa reviewer: without CI, full suites once, only after related tests pass, and one at a time', () => {
     const reviewer = prompt('qa_reviewer.md');
     expect(reviewer).toContain('NOT RUN (targeted tests failed)');
     expect(reviewer).toContain('one at a time');
@@ -42,7 +54,7 @@ describe('agent prompts', () => {
     expect(prompt('qa_reviewer.md')).toContain('leave out the `Status:` line');
   });
 
-  it('qa fixer: leaves full suites to the reviewer', () => {
+  it('qa fixer: leaves full suites to CI', () => {
     const fixer = prompt('qa_fixer.md');
     expect(fixer).toContain('Do not run full test suites');
     expect(fixer).not.toContain('Run full suite');
