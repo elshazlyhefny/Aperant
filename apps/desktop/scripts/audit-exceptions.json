@@ -42,10 +42,10 @@
     "scope": "runtime"
   },
   {
-    "id": "GHSA-fc5q-39xc-vjpf",
-    "package": "picomatch",
-    "reason": "no patched release exists (all versions <= 4.0.7 affected); picomatch is only pulled in by dev tooling (vite, vitest, lint-staged) and is not shipped in the app. Remove once a fixed version is released.",
-    "reviewed": "2026-11-18",
+    "id": "GHSA-rwwr-mcmf-whxp",
+    "package": "plist",
+    "reason": "the flaw is in the binary parser (parseBinary), which plist 3.1.0 does not have; it only parses XML. plist is only pulled in by electron-builder's macOS packaging and is not shipped in the app. Remove once app-builder-lib moves to plist 5.0.1 or later.",
+    "reviewed": "2026-12-22",
     "scope": "build-only"
   }
 ]
