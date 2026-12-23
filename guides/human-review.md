@@ -9,6 +9,8 @@ Human Review holds two kinds of tasks, in two sections. Each section shows its o
 
 Both sections belong to the same column and the same status. The section follows from the reason the task is there, so a card cannot be dragged from one section to the other. You can still reorder cards inside a section and drag them to other columns.
 
+On a card in the stopped section, **Plan**, **Code** and **QA** show how far the task got: finished steps have a tick, and the step where it stopped is highlighted. The step is worked out from the subtasks: none yet means planning, some unfinished means coding, all finished means QA.
+
 A task that failed before doing any work is not here. It is in the Failed column.
 
 ## Account needed
