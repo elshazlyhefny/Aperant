@@ -52,6 +52,8 @@ export interface RawIdea extends Record<string, unknown> {
   compliance?: string[];
 
   // Performance specific
+  /** zeenha fork: { what, method, value }; required on new ideas, absent on ideas saved earlier. */
+  measurement?: unknown;
   impact?: string;
   current_metric?: string;
   currentMetric?: string;

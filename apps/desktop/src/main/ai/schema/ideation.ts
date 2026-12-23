@@ -10,6 +10,7 @@
  * - the renderer's `taskId` spelling of `linked_task_id`
  *
  * Category-specific fields (severity, metrics, ...) are not validated; they pass through.
+ * The exception is `measurement` on performance ideas (see PerformanceIdeaSchema).
  */
 
 import { z } from 'zod';
@@ -51,18 +52,56 @@ function normalizeIdeaInput(input: unknown): unknown {
 
 const nonEmptyString = z.string().trim().min(1, 'must not be empty');
 
-export const IdeaSchema = z.preprocess(
-  normalizeIdeaInput,
-  z
-    .object({
-      id: nonEmptyString,
-      type: nonEmptyString,
-      title: nonEmptyString,
-      description: nonEmptyString,
-      rationale: nonEmptyString,
-    })
-    .passthrough(),
+const IdeaObject = z
+  .object({
+    id: nonEmptyString,
+    type: nonEmptyString,
+    title: nonEmptyString,
+    description: nonEmptyString,
+    rationale: nonEmptyString,
+  })
+  .passthrough();
+
+export const IdeaSchema = z.preprocess(normalizeIdeaInput, IdeaObject);
+
+const ESTIMATED_VALUE =
+  /[~≈]|\b(approx(?:\.|imately)?|about|around|roughly|estimate[sd]?|likely|probably|maybe|assum\w*|up to|unknown|tbd|n\/a)\b/i;
+const NOT_A_METHOD = /\b(estimat\w*|assum\w*|guess\w*|unmeasured|not measured|typical(?:ly)?)\b/i;
+
+/** zeenha fork: the measured starting point of a performance idea. */
+const MeasurementSchema = z.object(
+  {
+    what: nonEmptyString,
+    method: nonEmptyString.refine((v) => !NOT_A_METHOD.test(v), {
+      message: 'must be the command you ran, or the files you counted in; an estimate is not a measurement',
+    }),
+    value: nonEmptyString
+      .refine((v) => /\d/.test(v), { message: 'must contain the measured number' })
+      .refine((v) => !ESTIMATED_VALUE.test(v), { message: 'must be the exact measured number, not an estimate' }),
+  },
+  { message: 'a performance idea needs a measurement { what, method, value }; measure it, or remove the idea' },
 );
+
+/**
+ * zeenha fork: performance ideas used to need no evidence, and the prompt's own
+ * example claimed a "90% bundle reduction" nobody had measured. Checked only when
+ * ideas are generated: ideas saved earlier have no measurement and still load.
+ */
+const PerformanceIdeaSchema = z.preprocess(
+  normalizeIdeaInput,
+  IdeaObject.extend({ measurement: MeasurementSchema }),
+);
+
+const schemaFor = (ideationType: string): typeof IdeaSchema =>
+  ideationType === 'performance_optimizations' ? (PerformanceIdeaSchema as unknown as typeof IdeaSchema) : IdeaSchema;
+
+/** zeenha fork: a measurement as text for the idea card and the task; '' when absent or malformed. */
+export function formatMeasurement(value: unknown): string {
+  if (!isPlainObject(value)) return '';
+  const { what, method, value: measured } = value;
+  if (typeof what !== 'string' || typeof method !== 'string' || typeof measured !== 'string') return '';
+  return `${what}: ${measured}\nMeasured with: ${method}`;
+}
 
 export type ValidatedIdea = z.infer<typeof IdeaSchema>;
 
@@ -110,7 +149,7 @@ export function validateIdeasData(data: unknown, ideationType: string): IdeasVal
       }
       if (type !== ideationType) return;
 
-      const result = IdeaSchema.safeParse(item);
+      const result = schemaFor(ideationType).safeParse(item);
       if (result.success) {
         ideas.push(result.data);
       } else {
@@ -142,3 +181,19 @@ export const IDEATION_SCHEMA_HINT = `\`\`\`
 \`\`\`
 
 Category-specific fields (e.g. severity, affected_files, metrics) are allowed in addition to the required ones.`;
+
+/** zeenha fork: the retry hint for one category; performance ideas also need a measurement. */
+export function ideationSchemaHint(ideationType: string): string {
+  if (ideationType !== 'performance_optimizations') return IDEATION_SCHEMA_HINT;
+  return `${IDEATION_SCHEMA_HINT}
+
+Every performance idea also needs a measurement you took yourself in this session:
+\`\`\`
+"measurement": {
+  "what": "string (what was measured)",
+  "method": "string (the exact command you ran, or the files and lines you counted)",
+  "value": "string (the measured number with its unit; no estimates)"
+}
+\`\`\`
+Never invent a number to pass this check. Remove an idea you cannot measure; an empty array is a valid result.`;
+}

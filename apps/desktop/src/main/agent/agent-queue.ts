@@ -7,18 +7,19 @@ import { AgentProcessManager } from './agent-process';
 import { RoadmapConfig } from './types';
 import type { IdeationConfig, Idea } from '../../shared/types';
 import { AUTO_BUILD_PATHS } from '../../shared/constants';
+import { DEFAULT_MAX_IDEAS_PER_TYPE } from '../../shared/constants/ideation';
 import { detectRateLimit, createSDKRateLimitInfo } from '../rate-limit-detector';
 import { debugLog, debugError } from '../../shared/utils/debug-logger';
 import { transformIdeaFromSnakeCase, transformSessionFromSnakeCase } from '../ipc-handlers/ideation/transformers';
 import { loadRoadmapFromDisk } from '../ipc-handlers/roadmap/transformers';
 import type { RawIdea } from '../ipc-handlers/ideation/types';
-import { readIdeasByType, syncIdeationFile } from '../ipc-handlers/ideation/file-utils';
+import { pruneGeneratedIdeas, syncIdeationFile } from '../ipc-handlers/ideation/file-utils';
 import { debounce } from '../utils/debounce';
 import { writeFileWithRetry } from '../utils/atomic-file';
 import { runIdeation, IDEATION_TYPES } from '../ai/runners/ideation';
 import type { IdeationType, IdeationStreamEvent } from '../ai/runners/ideation';
 import { checkoutUpdateLog, fastForwardCheckout, findUnpulledCommits, unpulledCommitsNote } from '../ideation-freshness';
-import { priorWorkNote, readPriorWork, roadmapPriorWorkNote } from '../ideation-prior-work';
+import { priorWorkNote, readPriorWork, roadmapPriorWorkNote, type PriorIdea } from '../ideation-prior-work';
 import { runRoadmapGeneration } from '../ai/runners/roadmap';
 import type { RoadmapStreamEvent } from '../ai/runners/roadmap';
 import type { ModelShorthand, ThinkingLevel } from '../ai/config/types';
@@ -246,6 +247,11 @@ export class AgentQueueManager {
         `The project checkout is ${unpulled.count} commit(s) behind ${unpulled.upstream}; the agents are told to check those commits. Pull it for the most accurate ideas.\n`);
     }
 
+    const maxIdeas = config.maxIdeasPerType || DEFAULT_MAX_IDEAS_PER_TYPE;
+    // zeenha fork: ideation.json is only written when the run ends, so later
+    // categories were not told about the ideas of earlier ones.
+    const generatedThisRun: PriorIdea[] = [];
+
     // Run each ideation type sequentially (matches Python runner behavior)
     for (const ideationType of enabledTypes) {
       if (abortController.signal.aborted) {
@@ -263,6 +269,8 @@ export class AgentQueueManager {
       this.emitter.emit('ideation-log', projectId, `Starting ${ideationType}...`);
 
       try {
+        const priorWork = readPriorWork(projectPath);
+        priorWork.ideas.push(...generatedThisRun);
         const result = await runIdeation(
           {
             projectDir: projectPath,
@@ -271,11 +279,10 @@ export class AgentQueueManager {
             ideationType: ideationType as IdeationType,
             modelShorthand: (config.model || 'sonnet') as ModelShorthand,
             thinkingLevel: (config.thinkingLevel || 'medium') as ThinkingLevel,
-            maxIdeasPerType: config.maxIdeasPerType || 5,
+            maxIdeasPerType: maxIdeas,
             abortSignal: abortController.signal,
             checkoutNote,
-            // read per category: ideation.json changes as each category finishes
-            priorWorkNote: priorWorkNote(readPriorWork(projectPath), ideationType),
+            priorWorkNote: priorWorkNote(priorWork, ideationType),
           },
           (event: IdeationStreamEvent) => {
             if (event.type === 'text-delta') {
@@ -292,7 +299,21 @@ export class AgentQueueManager {
           // (`ui_ux_ideas.json` holds `ui_ux_improvements`), so read by the
           // ideas' own type rather than by file name.
           try {
-            const rawIdeas: RawIdea[] = readIdeasByType(outputDir).get(ideationType) ?? [];
+            // zeenha fork: repeats and ideas past the cap are removed from the file first.
+            const pruned = pruneGeneratedIdeas(outputDir, ideationType, {
+              projectDir: projectPath, maxIdeas, runTypes: enabledTypes, finishedTypes: completedTypes,
+            });
+            const rawIdeas: RawIdea[] = pruned.kept;
+            generatedThisRun.push(...rawIdeas.map((i) => ({ type: i.type, title: i.title, status: 'draft' })));
+            if (pruned.duplicates.length > 0) {
+              this.emitter.emit('ideation-log', projectId,
+                `Dropped ${pruned.duplicates.length} ${ideationType} idea(s) that repeat existing work: ${pruned.duplicates
+                  .map((d) => `"${d.title}" (${d.of.kind} ${d.of.id})`).join('; ')}\n`);
+            }
+            if (pruned.overCap.length > 0) {
+              this.emitter.emit('ideation-log', projectId,
+                `Dropped ${pruned.overCap.length} ${ideationType} idea(s) past the maximum of ${maxIdeas}: ${pruned.overCap.map((t) => `"${t}"`).join('; ')}\n`);
+            }
             const ideas: Idea[] = rawIdeas.map(transformIdeaFromSnakeCase);
             this.emitter.emit('ideation-type-complete', projectId, ideationType, ideas);
           } catch (err) {

@@ -51,6 +51,8 @@ import { runVerifyGate, type VerifyGateResult } from '../orchestration/verify-ga
 import { readProjectRepoConfig } from '../worktree/project-repo-config';
 import { SpecOrchestrator } from '../orchestration/spec-orchestrator';
 import type { SpecPhase } from '../orchestration/spec-orchestrator';
+import { planningSharesSpecProvider, type FastPathMetadata } from '../orchestration/spec-fast-path';
+import { readTaskMetadata } from './task-session';
 import type { AgentType } from '../config/agent-configs';
 import type { Phase } from '../config/types';
 import type { ExecutionPhase } from '../../../shared/constants/phase-protocol';
@@ -1191,7 +1193,11 @@ async function runSpecOrchestrator(
     postLog(`Project index generation failed (non-fatal): ${error instanceof Error ? error.message : String(error)}`);
   }
 
+  // zeenha fork: the task's metadata (kind of work, size, routing) picks the pipeline length.
+  const taskMetadata = readTaskMetadata(session.specDir);
   const orchestrator = new SpecOrchestrator({
+    taskMetadata: taskMetadata as FastPathMetadata | null,
+    planningSharesSpecProvider: planningSharesSpecProvider(taskMetadata),
     specDir: session.specDir,
     projectDir: session.projectDir,
     taskDescription,

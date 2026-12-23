@@ -4,18 +4,23 @@
  * wiring here could be dropped without any test failing.
  */
 import { EventEmitter } from 'node:events';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const runs = vi.hoisted(() => [] as Array<{ ideationType: string; checkoutNote?: string; priorWorkNote?: string }>);
+const runs = vi.hoisted(() => [] as Array<{ ideationType: string; checkoutNote?: string; priorWorkNote?: string; maxIdeasPerType?: number }>);
+const writeIdeas = vi.hoisted(() => ({ fn: null as null | ((ideationType: string) => void) }));
 
 vi.mock('../ai/runners/ideation', () => ({
   IDEATION_TYPES: ['security_hardening', 'code_quality'],
   runIdeation: vi.fn(async (config: (typeof runs)[number]) => {
     runs.push(config);
+    if (writeIdeas.fn) {
+      writeIdeas.fn(config.ideationType);
+      return { success: true, text: '' };
+    }
     return { success: false, text: '', error: 'stopped by the test' };
   }),
 }));
@@ -30,6 +35,7 @@ import { AgentQueueManager } from './agent-queue';
 let project: string;
 beforeEach(() => {
   runs.length = 0;
+  writeIdeas.fn = null;
   project = mkdtempSync(path.join(tmpdir(), 'queue-ideation-'));
   const spec = path.join(project, '.auto-claude', 'specs', '007-restrict-telescope');
   mkdirSync(spec, { recursive: true });
@@ -51,5 +57,32 @@ describe('ideation queue context', () => {
       expect(run.checkoutNote).toBe('CHECKOUT NOTE: 5 behind origin/main');
       expect(run.priorWorkNote).toContain('- 007-restrict-telescope: Restrict the Telescope gate');
     }
+  });
+
+  it('drops repeats and ideas past the cap before they are shown or saved, and logs them', async () => {
+    const dir = path.join(project, '.auto-claude', 'ideation');
+    const topics = ['Export payroll rows', 'Zebra login theme', 'Retry failed webhooks', 'Arabic hotkey layout'];
+    writeIdeas.fn = (type) => {
+      mkdirSync(dir, { recursive: true });
+      const list = (type === 'security_hardening' ? ['Restrict the Telescope gate', ...topics] : [topics[0], 'Merge duplicate clients'])
+        .map((title, n) => ({ id: `${type}-${n}`, type, title, description: `${title} details`, rationale: title }));
+      writeFileSync(path.join(dir, `${type}_ideas.json`), JSON.stringify({ [type]: list }));
+    };
+    const emitter = new EventEmitter();
+    const logs: string[] = [];
+    const shown: Record<string, string[]> = {};
+    emitter.on('ideation-log', (_id: string, line: string) => logs.push(line));
+    emitter.on('ideation-type-complete', (_id: string, type: string, ideas: Array<{ title: string }>) => { shown[type] = ideas.map((i) => i.title); });
+    const queue = new AgentQueueManager(stub() as never, stub() as never, stub() as never, emitter);
+
+    await queue.startIdeationGeneration('p1', project, { enabledTypes: ['security_hardening', 'code_quality'] } as never);
+
+    expect(runs[0].maxIdeasPerType).toBe(3);
+    expect(runs[1].priorWorkNote).toContain(topics[0]);
+    expect(shown).toEqual({ security_hardening: topics.slice(0, 3), code_quality: ['Merge duplicate clients'] });
+    const saved = JSON.parse(readFileSync(path.join(dir, 'ideation.json'), 'utf-8')).ideas as Array<{ title: string }>;
+    expect(saved.map((i) => i.title).sort()).toEqual([...topics.slice(0, 3), 'Merge duplicate clients'].sort());
+    expect(logs.join('')).toContain('Dropped 1 security_hardening idea(s) that repeat existing work: "Restrict the Telescope gate" (task 007-restrict-telescope)');
+    expect(logs.join('')).toContain(`past the maximum of 3: "${topics[3]}"`);
   });
 });

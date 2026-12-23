@@ -242,12 +242,7 @@ Discard ideas that:
 
 ## PHASE 5: GENERATE IDEAS (MANDATORY)
 
-Generate 3-7 concrete code improvement ideas across different effort levels.
-
-Aim for a mix:
-- 1-2 trivial/small (quick wins for momentum)
-- 2-3 medium (solid improvements)
-- 1-2 large/complex (bigger opportunities the code enables)
+Generate at most **Max Ideas** (given at the end of this prompt) concrete code improvement ideas. Pick the most valuable ones you verified, whatever their effort level. Fewer is fine.
 
 ---
 

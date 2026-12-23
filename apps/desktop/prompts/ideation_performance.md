@@ -106,6 +106,27 @@ Identify performance opportunities across these categories:
    - Review payload sizes
    - Identify caching opportunities
 
+## Measure Before You Propose (MANDATORY)
+
+Every idea needs a `measurement` you took yourself in this session. An idea without one is rejected.
+
+You have a read-only shell, Grep and Read. You cannot build, install, start services, or change files, so measure what you can really observe:
+
+| What | How |
+|------|-----|
+| Size of a file or an existing build output | `wc -c <file>`, `gzip -c <file> \| wc -c`, `du -sb <dir>` |
+| How often something is imported, called or repeated | `grep -rn <pattern> <dir> \| wc -l` |
+| Queries, requests or renders for one action | Trace the code path and count them; name every file and line you counted |
+| Timings and larger metrics | Only from output that already exists in the repository (benchmark, profile, CI or bundle report); name the file |
+
+- `what`: what the number describes, on which path or input.
+- `method`: the exact command you ran, or the files and lines you counted. Someone else must be able to repeat it.
+- `value`: the exact number from the output, with its unit. No `~`, "about", "up to" or "estimated".
+
+Never invent a number, and never quote a package's typical size from memory. If you cannot measure a problem, leave the idea out. If nothing is left, write an empty array: that is a valid result.
+
+`expected_improvement` is a prediction, so say how the same measurement should change and why. Do not state a percentage or a time you did not derive from the measurement.
+
 ## Output Format
 
 Write your findings to `{output_dir}/performance_optimizations_ideas.json`:
@@ -116,24 +137,25 @@ Write your findings to `{output_dir}/performance_optimizations_ideas.json`:
     {
       "id": "perf-001",
       "type": "performance_optimizations",
-      "title": "Replace moment.js with date-fns for 90% bundle reduction",
-      "description": "The project uses moment.js (300KB) for simple date formatting. date-fns is tree-shakeable and would reduce the date utility footprint to ~30KB.",
-      "rationale": "moment.js is the largest dependency in the bundle and only 3 functions are used: format(), add(), and diff(). This is low-hanging fruit for bundle size reduction.",
-      "category": "bundle_size",
-      "impact": "high",
-      "affected_areas": ["src/utils/date.ts", "src/components/Calendar.tsx", "package.json"],
-      "current_metric": "Bundle includes 300KB for moment.js",
-      "expected_improvement": "~270KB reduction in bundle size, ~20% faster initial load",
-      "implementation": "1. Install date-fns\n2. Replace moment imports with date-fns equivalents\n3. Update format strings to date-fns syntax\n4. Remove moment.js dependency",
-      "tradeoffs": "date-fns format strings differ from moment.js, requiring updates",
+      "title": "Load the staff of all listed bookings in one query",
+      "description": "The bookings list loads the staff member of each booking inside the loop that builds the response, so one page runs one extra query per booking.",
+      "rationale": "src/api/bookings.ts:48 calls findStaff() inside the map over the page of bookings, and nothing caches it. The page size is fixed at 50 in src/api/bookings.ts:12.",
+      "category": "database",
+      "impact": "medium",
+      "affected_areas": ["src/api/bookings.ts"],
+      "measurement": {
+        "what": "Database queries for one full page of GET /bookings",
+        "method": "Counted in src/api/bookings.ts: 1 list query (line 41) + 1 findStaff() query per booking (line 48) x page size 50 (line 12)",
+        "value": "51 queries"
+      },
+      "expected_improvement": "The same count drops to 2 queries: the list, and one query for all staff ids on the page",
+      "implementation": "1. Collect the staff ids of the page\n2. Load them with one query\n3. Read each booking's staff member from the result",
+      "tradeoffs": "None for this page size",
       "estimated_effort": "small"
     }
   ],
   "metadata": {
-    "total_bundle_size": "2.4MB",
-    "largest_dependencies": ["react-dom", "moment", "lodash"],
     "files_analyzed": 145,
-    "potential_savings": "~400KB",
     "generated_at": "2024-12-11T10:00:00Z"
   }
 }
@@ -207,8 +229,8 @@ LEFT JOIN posts p ON p.user_id = u.id;
 
 ## Guidelines
 
-- **Measure First**: Suggest profiling before and after when possible
-- **Quantify Impact**: Include expected improvements (%, ms, KB)
+- **Measure First**: No measurement, no idea (see above)
+- **Quantify Honestly**: Report what you measured; mark predictions as predictions
 - **Consider Tradeoffs**: Note any downsides (complexity, maintenance)
 - **Prioritize User Impact**: Focus on user-facing performance
 - **Avoid Premature Optimization**: Don't suggest micro-optimizations

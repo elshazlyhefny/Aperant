@@ -78,6 +78,7 @@ vi.mock('../../tools/build-registry', () => ({
 
 import { runIdeation, IDEATION_EVIDENCE_RULES, IDEATION_MAX_STEPS, IDEATION_TYPES, IDEATION_TYPE_LABELS } from '../ideation';
 import type { IdeationConfig, IdeationStreamEvent } from '../ideation';
+import { DEFAULT_MAX_IDEAS_PER_TYPE } from '../../../../shared/constants/ideation';
 
 // =============================================================================
 // Helpers
@@ -187,6 +188,14 @@ describe('runIdeation', () => {
   const goodFile = (type: string) => JSON.stringify({ [type]: [goodIdea(type)] });
   const noRationaleFile = (type: string) =>
     JSON.stringify({ [type]: [{ id: 'x-001', type, title: 'T', description: 'D' }] });
+
+  it('accepts an empty list as "nothing qualified", but only from the category\'s own file', async () => {
+    ideasFile = null;
+    mockStreamText.mockReturnValue(streamThatWrites({ name: 'performance_optimizations_ideas.json', content: '{"performance_optimizations": [], "metadata": {}}' }));
+    expect((await runIdeation(baseConfig({ ideationType: 'performance_optimizations' }))).success).toBe(true);
+    expect(mockStreamText).toHaveBeenCalledTimes(1);
+    expect((await runIdeation(baseConfig({ ideationType: 'code_quality' }))).success).toBe(false);
+  });
 
   it('repairs a trailing comma without a second agent run', async () => {
     ideasFile = null;
@@ -540,6 +549,12 @@ describe('runIdeation', () => {
     const streamArgs = mockStreamText.mock.calls[0][0];
     const systemPrompt = streamArgs.system as string;
     expect(systemPrompt).toContain('/my/project');
+  });
+
+  it('asks for the shared default number of ideas', async () => {
+    mockStreamText.mockReturnValue(makeStream([]));
+    await runIdeation(baseConfig());
+    expect(mockStreamText.mock.calls[0][0].system).toContain(`**Max Ideas**: ${DEFAULT_MAX_IDEAS_PER_TYPE}\n`);
   });
 
   it('injects maxIdeasPerType into the context', async () => {

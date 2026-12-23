@@ -2,7 +2,7 @@
  * File system utilities for ideation operations
  */
 
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'fs';
+import { existsSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'fs';
 import path from 'path';
 import { DuplicateDetector, SIMILAR_THRESHOLD } from '../../ai/runners/github/duplicate-detector';
 import { normalizeIdeaKeys } from '../../ai/schema/ideation';
@@ -61,9 +61,14 @@ export function updateIdeationTimestamp(data: RawIdeationData): void {
 /** Fields the app writes onto an idea after generation; kept when the same idea is generated again. */
 const STATE_FIELDS = ['status', 'linked_task_id'] as const;
 
-/** Converted to a task (stored as `archived` with `linked_task_id`) or archived: never dropped by a regeneration. */
+/**
+ * Converted to a task (stored as `archived` with `linked_task_id`), archived or
+ * dismissed: never dropped by a regeneration. zeenha fork: dismissed ideas used to
+ * be dropped, so the record that one was turned down was lost after the next run
+ * and the run after that could propose it again.
+ */
 function isPreservedIdea(idea: RawIdea): boolean {
-  return Boolean(idea.linked_task_id) || idea.status === 'archived' || idea.status === 'converted';
+  return Boolean(idea.linked_task_id) || idea.status === 'archived' || idea.status === 'converted' || idea.status === 'dismissed';
 }
 
 /**
@@ -119,6 +124,37 @@ export function normalizeIdea(idea: RawIdea, createdAt: string): RawIdea {
   return out as RawIdea;
 }
 
+interface CategoryFile {
+  file: string;
+  mtime: number;
+  data: Record<string, unknown>;
+}
+
+/** The readable `*_ideas.json` files, oldest first. */
+function readCategoryFiles(ideationDir: string): CategoryFile[] {
+  if (!existsSync(ideationDir)) return [];
+  const files = readdirSync(ideationDir)
+    .filter((name) => name.endsWith('_ideas.json')) // backups are *.bak.json, so never match
+    .map((name) => path.join(ideationDir, name))
+    .map((file) => ({ file, mtime: statSync(file).mtimeMs }))
+    .sort((a, b) => a.mtime - b.mtime);
+
+  const out: CategoryFile[] = [];
+  for (const { file, mtime } of files) {
+    let raw: string;
+    try {
+      raw = readFileSync(file, 'utf-8');
+    } catch {
+      continue; // an unreadable file must not block the others
+    }
+    // Repairs trailing commas, fences and missing commas; an unrepairable file is skipped.
+    const data = safeParseJson<unknown>(raw);
+    if (typeof data !== 'object' || data === null) continue;
+    out.push({ file, mtime, data: data as Record<string, unknown> });
+  }
+  return out;
+}
+
 /**
  * Ideas from the current `*_ideas.json` files, grouped by the idea's own
  * `type`. File names are chosen by the prompts and do not match the type
@@ -127,25 +163,10 @@ export function normalizeIdea(idea: RawIdea, createdAt: string): RawIdea {
  * newest file wins.
  */
 export function readIdeasByType(ideationDir: string): Map<string, RawIdea[]> {
-  if (!existsSync(ideationDir)) return new Map();
-  const files = readdirSync(ideationDir)
-    .filter((name) => name.endsWith('_ideas.json')) // backups are *.bak.json, so never match
-    .map((name) => ({ name, mtime: statSync(path.join(ideationDir, name)).mtimeMs }))
-    .sort((a, b) => a.mtime - b.mtime);
-
   const byType = new Map<string, RawIdea[]>();
-  for (const { name, mtime } of files) {
-    let raw: string;
-    try {
-      raw = readFileSync(path.join(ideationDir, name), 'utf-8');
-    } catch {
-      continue; // an unreadable file must not block the others
-    }
-    // Repairs trailing commas, fences and missing commas; an unrepairable file is skipped.
-    const data = safeParseJson<unknown>(raw);
-    if (typeof data !== 'object' || data === null) continue;
+  for (const { data, mtime } of readCategoryFiles(ideationDir)) {
     const fromFile = new Map<string, RawIdea[]>();
-    for (const value of Object.values(data as Record<string, unknown>)) {
+    for (const value of Object.values(data)) {
       if (!Array.isArray(value)) continue;
       for (const item of value) {
         if (!isIdea(item)) continue;
@@ -171,7 +192,12 @@ interface DuplicateCandidate {
  * zeenha fork: what a new idea could be repeating: the project's tasks and
  * the ideas already turned down or acted on. Never throws.
  */
-function loadDuplicateCandidates(projectDir: string, previousIdeas: readonly RawIdea[]): DuplicateCandidate[] {
+function loadDuplicateCandidates(
+  projectDir: string,
+  previousIdeas: readonly RawIdea[],
+  isSettled: (idea: RawIdea) => boolean = (idea) =>
+    idea.status === 'dismissed' || idea.status === 'archived' || idea.status === 'converted',
+): DuplicateCandidate[] {
   const candidates: DuplicateCandidate[] = [];
   try {
     for (const task of readTaskOverviews(projectDir)) candidates.push({ kind: 'task', ...task });
@@ -179,15 +205,111 @@ function loadDuplicateCandidates(projectDir: string, previousIdeas: readonly Raw
     // a broken spec folder must not fail the sync
   }
   for (const idea of previousIdeas) {
-    if (idea.status !== 'dismissed' && idea.status !== 'archived' && idea.status !== 'converted') continue;
-    candidates.push({
-      kind: 'idea',
-      id: idea.id,
-      title: idea.title,
-      body: `${idea.description ?? ''}\n${idea.rationale ?? ''}`,
-    });
+    if (!isSettled(idea)) continue;
+    candidates.push({ kind: 'idea', id: idea.id, title: idea.title, body: ideaBody(idea) });
   }
   return candidates;
+}
+
+function ideaBody(idea: RawIdea): string {
+  return `${idea.description ?? ''}\n${idea.rationale ?? ''}`;
+}
+
+const titleKey = (title: string): string => title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
+export interface PrunedIdeas {
+  kept: RawIdea[];
+  duplicates: Array<{ title: string; of: { kind: 'task' | 'idea'; id: string } }>;
+  /** Titles of ideas past the per-run cap. */
+  overCap: string[];
+}
+
+/**
+ * zeenha fork: drop the repeats and the ideas past the cap from what a category's
+ * agent just wrote, before anything reads or saves it. The prompt already lists the
+ * existing work and the maximum, but nothing enforced either.
+ *
+ * An idea is a repeat when its title equals, or its text scores SIMILAR_THRESHOLD or
+ * more against, a task, a dismissed/archived/converted idea, a saved draft of a
+ * category this run does not replace, an idea from a category already finished in
+ * this run, or an earlier idea of the same file. That threshold is safe: across the
+ * 374 saved ideas and 466 tasks of a real project no two different pieces of work
+ * scored above 0.50. A saved draft of the same category is not a repeat, because this
+ * run replaces it.
+ *
+ * The category files are rewritten, keeping their modification times (the newest file
+ * wins in readIdeasByType). Older files lose their superseded ideas of this type, so
+ * they cannot come back when every new idea was dropped.
+ */
+export function pruneGeneratedIdeas(
+  ideationDir: string,
+  type: string,
+  options: { projectDir: string; maxIdeas: number; runTypes: readonly string[]; finishedTypes: Iterable<string> },
+): PrunedIdeas {
+  const files = readCategoryFiles(ideationDir);
+  const ofType = (value: unknown): value is RawIdea => isIdea(value) && value.type === type;
+  const holdsType = ({ data }: CategoryFile) => Object.values(data).some((v) => Array.isArray(v) && v.some(ofType));
+  const current = files.filter(holdsType).at(-1);
+  if (!current) return { kept: [], duplicates: [], overCap: [] };
+
+  let saved: RawIdea[] = [];
+  try {
+    const data = JSON.parse(readFileSync(path.join(ideationDir, 'ideation.json'), 'utf-8')) as RawIdeationData;
+    saved = (data.ideas ?? []).map((idea) => normalizeIdea(idea, ''));
+  } catch {
+    // no combined file yet
+  }
+  const candidates = loadDuplicateCandidates(
+    options.projectDir,
+    saved,
+    (idea) => isPreservedIdea(idea) || !options.runTypes.includes(idea.type),
+  );
+  const asCandidate = (idea: RawIdea): DuplicateCandidate => ({
+    kind: 'idea', id: idea.id, title: idea.title, body: ideaBody(idea),
+  });
+  const byType = readIdeasByType(ideationDir);
+  for (const finished of options.finishedTypes) {
+    if (finished !== type) candidates.push(...(byType.get(finished) ?? []).map(asCandidate));
+  }
+
+  const detector = new DuplicateDetector();
+  const result: PrunedIdeas = { kept: [], duplicates: [], overCap: [] };
+  const keep = new Set<unknown>();
+  for (const value of Object.values(current.data)) {
+    if (!Array.isArray(value)) continue;
+    for (const idea of value) {
+      if (!ofType(idea)) continue;
+      const text = asCandidate(idea);
+      const repeated =
+        candidates.find((c) => titleKey(c.title) !== '' && titleKey(c.title) === titleKey(idea.title)) ??
+        detector.findMostSimilar(text, candidates, SIMILAR_THRESHOLD, { ignoreEmptyEntities: true })?.candidate;
+      if (repeated) {
+        result.duplicates.push({ title: idea.title, of: { kind: repeated.kind, id: repeated.id } });
+      } else if (result.kept.length >= options.maxIdeas) {
+        result.overCap.push(idea.title);
+      } else {
+        keep.add(idea);
+        candidates.push(text);
+        result.kept.push(normalizeIdea(idea, new Date(current.mtime).toISOString()));
+      }
+    }
+  }
+
+  for (const entry of files) {
+    if (!holdsType(entry)) continue;
+    let changed = false;
+    for (const [key, value] of Object.entries(entry.data)) {
+      if (!Array.isArray(value)) continue;
+      const remaining = value.filter((item) => !ofType(item) || keep.has(item));
+      if (remaining.length === value.length) continue;
+      entry.data[key] = remaining;
+      changed = true;
+    }
+    if (!changed) continue;
+    writeFileSync(entry.file, JSON.stringify(entry.data, null, 2), 'utf-8');
+    utimesSync(entry.file, entry.mtime / 1000, entry.mtime / 1000);
+  }
+  return result;
 }
 
 /**
@@ -199,8 +321,8 @@ function loadDuplicateCandidates(projectDir: string, previousIdeas: readonly Raw
  *   made in the app are not undone.
  *
  * A regenerated idea with the same title as a saved one of its type keeps the
- * saved id, status and task link. A saved idea that was converted to a task or
- * archived is kept even when the new run did not produce it again; a new idea
+ * saved id, status and task link. A saved idea that was converted to a task,
+ * archived or dismissed is kept even when the new run did not produce it again; a new idea
  * whose id it holds gets a free id instead. Returns the written data, or null
  * when there are no ideas at all (nothing is written then).
  */
@@ -223,7 +345,6 @@ export function syncIdeationFile(
   const savedAt = existing?.generated_at ?? new Date().toISOString();
   const previousIdeas = (existing?.ideas ?? []).map((idea) => normalizeIdea(idea, savedAt));
   const kept = previousIdeas.filter((idea) => !replaced.has(idea.type));
-  // Built before the replaced types are dropped: a dismissed idea of a regenerated type is in neither `kept` nor `retained`.
   const candidates = options.projectDir ? loadDuplicateCandidates(options.projectDir, previousIdeas) : [];
   const detector = new DuplicateDetector();
   const fresh: RawIdea[] = [];

@@ -3,7 +3,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { IdeaSchema, validateIdeasData, normalizeIdeaKeys, IDEATION_SCHEMA_HINT } from '../ideation';
+import { IdeaSchema, validateIdeasData, normalizeIdeaKeys, formatMeasurement, ideationSchemaHint, IDEATION_SCHEMA_HINT } from '../ideation';
 
 const base = {
   id: 'sec-001',
@@ -127,5 +127,43 @@ describe('IDEATION_SCHEMA_HINT', () => {
     for (const f of ['id', 'type', 'title', 'description', 'rationale']) {
       expect(IDEATION_SCHEMA_HINT).toContain(`"${f}"`);
     }
+  });
+});
+
+describe('performance ideas need a measurement', () => {
+  const perf = { ...base, id: 'perf-001', type: 'performance_optimizations' };
+  const measurement = { what: 'Size of the date chunk', method: 'wc -c out/date.js', value: '301244 bytes' };
+  const check = (extra: object) =>
+    validateIdeasData({ performance_optimizations: [{ ...perf, ...extra }] }, 'performance_optimizations');
+
+  it('accepts a measured value', () => {
+    expect(check({ measurement }).valid).toBe(true);
+    expect(check({ measurement: { ...measurement, method: 'du -sb ~/build/out' } }).valid).toBe(true);
+  });
+
+  it.each([
+    ['no measurement', {}],
+    ['the old free-text metric', { current_metric: '300KB' }],
+    ['no method', { measurement: { ...measurement, method: ' ' } }],
+    ['an estimated method', { measurement: { ...measurement, method: 'Estimated from the package size' } }],
+    ['no number', { measurement: { ...measurement, value: 'slow' } }],
+    ['an approximate number', { measurement: { ...measurement, value: '~300KB' } }],
+    ['a range guess', { measurement: { ...measurement, value: 'up to 300 KB' } }],
+  ])('rejects %s', (_name, extra) => {
+    const result = check(extra);
+    expect(result.valid).toBe(false);
+    expect(result.errors.join()).toContain('measurement');
+  });
+
+  it('asks nothing of other categories', () => {
+    expect(validateIdeasData({ security_hardening: [base] }, 'security_hardening').valid).toBe(true);
+    expect(ideationSchemaHint('security_hardening')).toBe(IDEATION_SCHEMA_HINT);
+    expect(ideationSchemaHint('performance_optimizations')).toContain('"measurement"');
+  });
+
+  it('formats a measurement, and nothing for ideas saved without one', () => {
+    expect(formatMeasurement(measurement)).toBe('Size of the date chunk: 301244 bytes\nMeasured with: wc -c out/date.js');
+    expect(formatMeasurement(undefined)).toBe('');
+    expect(formatMeasurement({ what: 'x' })).toBe('');
   });
 });
