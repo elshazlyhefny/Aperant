@@ -14,6 +14,8 @@ interface PhaseProgressIndicatorProps {
   phaseProgress?: number;
   isStuck?: boolean;
   isRunning?: boolean;
+  /** zeenha fork: the phase a stopped task was in; marks that step instead of ticking all of them */
+  stoppedPhase?: ExecutionPhase;
   className?: string;
 }
 
@@ -45,6 +47,7 @@ export const PhaseProgressIndicator = memo(function PhaseProgressIndicator({
   phaseProgress,
   isStuck = false,
   isRunning = false,
+  stoppedPhase,
   className,
 }: PhaseProgressIndicatorProps) {
   const { t } = useTranslation('tasks');
@@ -245,7 +248,11 @@ export const PhaseProgressIndicator = memo(function PhaseProgressIndicator({
 
       {/* Phase steps indicator (shows overall flow) */}
       {(isRunning || phase !== 'idle') && (
-        <PhaseStepsIndicator currentPhase={phase} isStuck={isStuck} isVisible={isVisible} />
+        <PhaseStepsIndicator
+          currentPhase={stoppedPhase ?? phase}
+          isStuck={isStuck || stoppedPhase !== undefined}
+          isVisible={isVisible}
+        />
       )}
     </div>
   );

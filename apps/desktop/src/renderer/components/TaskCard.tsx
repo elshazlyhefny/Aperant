@@ -15,6 +15,7 @@ import {
   DropdownMenuTrigger,
 } from './ui/dropdown-menu';
 import { cn, formatRelativeTime, sanitizeMarkdownForDisplay } from '../lib/utils';
+import { getStoppedPhase } from '@shared/utils/review-group';
 import { PhaseProgressIndicator } from './PhaseProgressIndicator';
 import { QueueWaitBadge } from './QueueWaitBadge';
 import { useTaskQueueStore } from '../stores/task-queue-store';
@@ -727,6 +728,7 @@ export const TaskCard = memo(function TaskCard({
               phaseProgress={task.executionProgress?.phaseProgress}
               isStuck={isStuck}
               isRunning={isRunning}
+              stoppedPhase={isRunning ? undefined : getStoppedPhase(task)}
             />
           </div>
         )}
