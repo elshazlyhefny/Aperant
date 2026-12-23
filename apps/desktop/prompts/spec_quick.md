@@ -60,6 +60,8 @@ Use the **Write tool** to create `spec.md` in the spec directory:
 
 **Keep it short!** A simple spec should be 20-50 lines, not 200+.
 
+**But lose nothing the task already states.** If the task description or an existing `spec.md` stub gives a proposed change, remediation, affected files, or a measured baseline, carry each one into your spec. The coder sees your spec, not the original.
+
 ---
 
 ## PHASE 3: CREATE IMPLEMENTATION PLAN

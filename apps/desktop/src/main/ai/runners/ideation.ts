@@ -22,7 +22,8 @@ import type { ToolContext } from '../tools/types';
 import type { ModelShorthand, ThinkingLevel } from '../config/types';
 import type { SecurityProfile } from '../security/bash-validator';
 import { safeParseJson } from '../../utils/json-repair';
-import { validateIdeasData, IDEATION_SCHEMA_HINT } from '../schema/ideation';
+import { validateIdeasData, ideationSchemaHint } from '../schema/ideation';
+import { DEFAULT_MAX_IDEAS_PER_TYPE } from '../../../shared/constants/ideation';
 import { buildValidationRetryPrompt } from '../schema/structured-output';
 
 // =============================================================================
@@ -82,7 +83,7 @@ export interface IdeationConfig {
   modelShorthand?: ModelShorthand;
   /** Thinking level (defaults to 'medium') */
   thinkingLevel?: ThinkingLevel;
-  /** Maximum ideas per type (defaults to 5) */
+  /** Maximum ideas per type (defaults to DEFAULT_MAX_IDEAS_PER_TYPE) */
   maxIdeasPerType?: number;
   /** Abort signal for cancellation */
   abortSignal?: AbortSignal;
@@ -165,6 +166,8 @@ const UNPARSEABLE_JSON_ERRORS = [
 /** Result of looking for, and validating, the ideas file of one category. */
 export type IdeasFileCheck =
   | { status: 'missing' }
+  /** zeenha fork: the agent looked and wrote an empty list. */
+  | { status: 'empty'; file: string }
   | { status: 'valid'; file: string }
   | { status: 'invalid'; file: string; fileName: string; errors: string[] };
 
@@ -175,6 +178,16 @@ function holdsIdeasOfType(data: unknown, ideationType: string): boolean {
       Array.isArray(value) &&
       value.some((idea) => typeof idea === 'object' && idea !== null && (idea as { type?: unknown }).type === ideationType),
   );
+}
+
+/**
+ * zeenha fork: a category file whose lists are all empty. With a measurement
+ * required, "nothing qualified" has to be an answer, or the agent makes one up.
+ */
+function isEmptyIdeasList(data: unknown): boolean {
+  if (data === null || typeof data !== 'object' || Array.isArray(data)) return false;
+  const lists = Object.values(data).filter(Array.isArray);
+  return lists.length > 0 && lists.every((list) => list.length === 0);
 }
 
 /**
@@ -192,6 +205,7 @@ export function checkIdeasFile(outputDir: string, ideationType: string, since: n
   const ownPrefix = (IDEATION_OUTPUT_FILES[ideationType as IdeationType] ?? '').replace(IDEAS_FILE_SUFFIX, '');
   const attributed: Array<{ file: string; fileName: string; data: unknown }> = [];
   const unparseable: Array<{ file: string; fileName: string }> = [];
+  let empty: string | null = null;
 
   for (const name of readdirSync(outputDir)) {
     if (!name.endsWith(IDEAS_FILE_SUFFIX)) continue;
@@ -206,6 +220,8 @@ export function checkIdeasFile(outputDir: string, ideationType: string, since: n
           unparseable.push({ file, fileName: name });
         } else if (holdsIdeasOfType(data, ideationType)) {
           attributed.push({ file, fileName: name, data });
+        } else if (ownPrefix && name.startsWith(ownPrefix) && isEmptyIdeasList(data)) {
+          empty = file;
         }
       } finally {
         closeSync(fd);
@@ -229,6 +245,7 @@ export function checkIdeasFile(outputDir: string, ideationType: string, since: n
     const own = unparseable.find((entry) => entry.fileName.startsWith(ownPrefix));
     if (own) return { status: 'invalid', file: own.file, fileName: own.fileName, errors: [...UNPARSEABLE_JSON_ERRORS] };
   }
+  if (empty) return { status: 'empty', file: empty };
   return { status: 'missing' };
 }
 
@@ -262,7 +279,7 @@ export async function runIdeation(
     ideationType,
     modelShorthand = 'sonnet',
     thinkingLevel = 'medium',
-    maxIdeasPerType = 5,
+    maxIdeasPerType = DEFAULT_MAX_IDEAS_PER_TYPE,
     abortSignal,
     checkoutNote,
     priorWorkNote,
@@ -295,6 +312,8 @@ export async function runIdeation(
   prompt += `\n\n---\n\n**Output Directory**: ${outputDir}\n`;
   prompt += `**Project Directory**: ${projectDir}\n`;
   prompt += `**Max Ideas**: ${maxIdeasPerType}\n`;
+  // zeenha fork: ideas past the cap and repeats are dropped in code (pruneGeneratedIdeas), so say how to spend the slots.
+  prompt += `Write the most valuable ideas first; anything past ${maxIdeasPerType} is discarded. Fewer is fine, and an empty array is a valid result when nothing qualifies.\n`;
   if (checkoutNote) prompt += `\n${checkoutNote}\n`;
   prompt += `\n${IDEATION_EVIDENCE_RULES}\n`;
   if (priorWorkNote) prompt += `\n${priorWorkNote}\n`;
@@ -407,13 +426,13 @@ export async function runIdeation(
       const retryPrompt = `${buildValidationRetryPrompt(
         check.fileName,
         check.errors.slice(0, MAX_RETRY_PROMPT_ERRORS),
-        IDEATION_SCHEMA_HINT,
+        ideationSchemaHint(ideationType),
       )}\n\nThe file is in the output directory: ${outputDir}`;
       await consume(run(retryPrompt));
       check = checkIdeasFile(outputDir, ideationType, since);
     }
 
-    if (check.status !== 'valid') {
+    if (check.status !== 'valid' && check.status !== 'empty') {
       const label = IDEATION_TYPE_LABELS[ideationType];
       let error: string;
       if (check.status === 'invalid') {

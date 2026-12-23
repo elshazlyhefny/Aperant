@@ -34,6 +34,7 @@ import {
 import type { ZodSchema } from 'zod';
 import type { SessionResult } from '../session/types';
 import { pauseForRateLimit } from './pause-handler';
+import { fastPathReason, hasLargerExplicitSize, type FastPathMetadata } from './spec-fast-path';
 
 // =============================================================================
 // Constants
@@ -127,7 +128,15 @@ const SPEC_WRITING_PHASES: ReadonlySet<SpecPhase> = new Set<SpecPhase>(['spec_wr
 
 /** Configuration for the spec orchestrator */
 export interface SpecOrchestratorConfig {
+  /** Planning runs on its own routed connection instead of the spec phase's. */
   separatePlanning?: boolean;
+  /**
+   * zeenha fork: that connection uses the same provider as the spec phase, so one
+   * quick_spec session on it can write both the spec and the plan.
+   */
+  planningSharesSpecProvider?: boolean;
+  /** zeenha fork: the task's metadata; decides the fast path (see spec-fast-path.ts). */
+  taskMetadata?: FastPathMetadata | null;
   /** Spec directory path */
   specDir: string;
   /** Project root directory */
@@ -292,8 +301,20 @@ export class SpecOrchestrator extends EventEmitter {
       let complexity: ComplexityTier;
 
       // Fast-path heuristic: catch obviously simple tasks before expensive AI assessment
-      const heuristicResult = this.assessComplexityHeuristic(this.config.taskDescription ?? '');
-      if (heuristicResult) {
+      // zeenha fork: metadata decides first (documentation, small fixes), and a tier
+      // or size the user chose beats both it and the wording heuristic.
+      const { taskMetadata, complexityOverride } = this.config;
+      const fastPath = complexityOverride ? null : fastPathReason(taskMetadata, this.config.taskDescription);
+      const heuristicResult = complexityOverride || hasLargerExplicitSize(taskMetadata)
+        ? null
+        : this.assessComplexityHeuristic(this.config.taskDescription ?? '');
+      if (fastPath) {
+        complexity = 'simple';
+        this.assessment = { complexity, confidence: 0.9, reasoning: `Fast path: ${fastPath}` };
+        this.emitTyped('log', `Fast path: ${fastPath} (skipping AI assessment)`);
+        phasesExecuted.push('complexity_assessment');
+        await this.persistAssessment();
+      } else if (heuristicResult) {
         complexity = heuristicResult;
         this.assessment = {
           complexity: heuristicResult,
@@ -342,11 +363,15 @@ export class SpecOrchestrator extends EventEmitter {
       // ===================================================================
       const phasesToRun = [...COMPLEXITY_PHASES[complexity]];
 
-      // zeenha fork: a routed task plans on its own planning connection, so quick_spec
-      // splits into spec_writing + planning. spec_writer needs context.json and
-      // requirements.json (without them it writes a greenfield spec), so run
-      // discovery and requirements first.
-      if (this.config.separatePlanning && phasesToRun.includes('quick_spec')) {
+      // zeenha fork: a routed task plans on its own planning connection. When that
+      // is another provider than the spec's, quick_spec cannot honour both choices,
+      // so it splits into spec_writing + planning. spec_writer needs context.json and
+      // requirements.json (without them it writes a greenfield spec), so discovery
+      // and requirements run first. Every task is routed now, so splitting whenever
+      // planning was routed gave simple tasks the whole standard pipeline; with the
+      // same provider, one quick_spec session on the planning connection (its model,
+      // its account) writes both files instead.
+      if (this.config.separatePlanning && !this.config.planningSharesSpecProvider && phasesToRun.includes('quick_spec')) {
         phasesToRun.splice(phasesToRun.indexOf('quick_spec'), 1, 'discovery', 'requirements', 'spec_writing', 'planning');
       }
 
@@ -482,7 +507,8 @@ export class SpecOrchestrator extends EventEmitter {
 
       const result = await this.config.runSession({
         agentType,
-        phase: this.config.separatePlanning && phase === 'planning' ? 'planning' : 'spec',
+        // zeenha fork: both phases write the plan, so both run on the planning connection.
+        phase: this.config.separatePlanning && isPlanningPhase ? 'planning' : 'spec',
         specPhase: phase,
         systemPrompt: prompt,
         specDir: this.config.specDir,

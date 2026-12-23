@@ -17,7 +17,9 @@ import type {
   IdeationSession,
   PossibleDuplicateOf
 } from '../../../shared/types';
+import { DEFAULT_MAX_IDEAS_PER_TYPE } from '../../../shared/constants/ideation';
 import { debugLog } from '../../../shared/utils/debug-logger';
+import { formatMeasurement } from '../../ai/schema/ideation';
 import type { RawIdea } from './types';
 
 const VALID_IDEATION_TYPES: ReadonlySet<IdeationType> = new Set([
@@ -170,7 +172,8 @@ function transformIdeaFields(idea: RawIdea): Idea {
       category: idea.category || 'runtime',
       impact: idea.impact || 'medium',
       affectedAreas: idea.affected_areas || idea.affectedAreas || [],
-      currentMetric: idea.current_metric || idea.currentMetric || '',
+      // zeenha fork: new ideas carry a structured `measurement`; the card shows it as the current metric.
+      currentMetric: formatMeasurement(idea.measurement) || idea.current_metric || idea.currentMetric || '',
       expectedImprovement: idea.expected_improvement || idea.expectedImprovement || '',
       implementation: idea.implementation || '',
       tradeoffs: idea.tradeoffs || '',
@@ -279,7 +282,7 @@ export function transformSessionFromSnakeCase(
       enabledTypes,
       includeRoadmapContext: rawSession.config?.include_roadmap_context ?? rawSession.config?.includeRoadmapContext ?? true,
       includeKanbanContext: rawSession.config?.include_kanban_context ?? rawSession.config?.includeKanbanContext ?? true,
-      maxIdeasPerType: rawSession.config?.max_ideas_per_type || rawSession.config?.maxIdeasPerType || 5
+      maxIdeasPerType: rawSession.config?.max_ideas_per_type || rawSession.config?.maxIdeasPerType || DEFAULT_MAX_IDEAS_PER_TYPE
     },
     ideas: (rawSession.ideas || []).map(idea => transformIdeaFromSnakeCase(idea)),
     projectContext: {

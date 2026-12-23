@@ -78,7 +78,10 @@ describe('ideation.json from the per-category files', () => {
 
     write('code_quality_ideas.json', { code_quality: [idea('cq-001', 'code_quality', 'New idea')] });
     syncIdeationFile(dir, ['code_quality']);
-    expect(combined().ideas[0]).toMatchObject({ title: 'New idea', status: 'draft' });
+    const byTitle = Object.fromEntries(combined().ideas.map((i: { title: string }) => [i.title, i]));
+    expect(byTitle['New idea']).toMatchObject({ id: 'cq-002', status: 'draft' });
+    // The dismissed idea stays on record, so later runs still know it was turned down.
+    expect(byTitle['Old idea']).toMatchObject({ id: 'cq-001', status: 'dismissed' });
   });
 
   // zeenha fork: ids are positional, so a regenerated category reuses

@@ -132,6 +132,21 @@ describe('converted ideas', () => {
     for (const section of expected) expect(description).toContain(section);
   });
 
+  it('hands the measured baseline of a performance idea to the task and the card', () => {
+    const idea = {
+      ...base, id: 'p', type: 'performance_optimizations', title: 'T',
+      measurement: { what: 'Queries per page', method: 'Counted in api.ts:48', value: '51 queries' },
+    } as RawIdea;
+    const description = buildTaskDescription(idea);
+    expect(description).toContain('## Measured Baseline\nQueries per page: 51 queries\nMeasured with: Counted in api.ts:48');
+    expect(description).toContain('Repeat this measurement before and after the change');
+    expect(transformIdeaFromSnakeCase(idea)).toMatchObject({ currentMetric: expect.stringContaining('51 queries') });
+
+    const saved = { ...base, id: 'old', type: 'performance_optimizations', title: 'T', current_metric: '300KB' } as RawIdea;
+    expect(buildTaskDescription(saved)).not.toContain('Measured Baseline');
+    expect(transformIdeaFromSnakeCase(saved)).toMatchObject({ currentMetric: '300KB' });
+  });
+
   it('leaves out empty sections instead of printing "undefined"', () => {
     const description = buildTaskDescription({ ...base, id: 'u', type: 'ui_ux_improvements', title: 'T', breaking_change: false } as RawIdea);
     expect(description).not.toContain('undefined');

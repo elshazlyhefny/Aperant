@@ -182,11 +182,17 @@ export const CODE_QUALITY_SEVERITY_COLORS: Record<string, string> = {
 // Default Configuration
 // ============================================
 
+/**
+ * zeenha fork: ideas asked for (and kept) per category in one run. Was 5, repeated
+ * in five places; a run over every category made more ideas than anyone reviewed.
+ */
+export const DEFAULT_MAX_IDEAS_PER_TYPE = 3;
+
 // Default ideation config
 // Note: high_value_features removed, low_hanging_fruit renamed to code_improvements
 export const DEFAULT_IDEATION_CONFIG = {
   enabledTypes: ['code_improvements', 'ui_ux_improvements', 'security_hardening'] as const,
   includeRoadmapContext: true,
   includeKanbanContext: true,
-  maxIdeasPerType: 5
+  maxIdeasPerType: DEFAULT_MAX_IDEAS_PER_TYPE
 };

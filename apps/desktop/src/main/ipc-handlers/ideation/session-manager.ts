@@ -5,6 +5,7 @@
 import path from 'path';
 import type { IpcMainInvokeEvent } from 'electron';
 import { AUTO_BUILD_PATHS } from '../../../shared/constants';
+import { DEFAULT_MAX_IDEAS_PER_TYPE } from '../../../shared/constants/ideation';
 import type { IPCResult, IdeationSession } from '../../../shared/types';
 import { projectStore } from '../../project-store';
 import { transformIdeaFromSnakeCase } from './transformers';
@@ -44,7 +45,7 @@ export async function getIdeationSession(
         enabledTypes: enabledTypes as IdeationSession['config']['enabledTypes'],
         includeRoadmapContext: rawIdeation.config?.include_roadmap_context ?? rawIdeation.config?.includeRoadmapContext ?? true,
         includeKanbanContext: rawIdeation.config?.include_kanban_context ?? rawIdeation.config?.includeKanbanContext ?? true,
-        maxIdeasPerType: rawIdeation.config?.max_ideas_per_type || rawIdeation.config?.maxIdeasPerType || 5
+        maxIdeasPerType: rawIdeation.config?.max_ideas_per_type || rawIdeation.config?.maxIdeasPerType || DEFAULT_MAX_IDEAS_PER_TYPE
       },
       ideas: (rawIdeation.ideas || []).map(idea => transformIdeaFromSnakeCase(idea)),
       projectContext: {

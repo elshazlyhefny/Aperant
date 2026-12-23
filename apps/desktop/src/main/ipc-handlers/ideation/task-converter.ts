@@ -19,6 +19,7 @@ import type {
 import { projectStore } from '../../project-store';
 import { normalizeIdea, readIdeationFile, writeIdeationFile, updateIdeationTimestamp } from './file-utils';
 import type { RawIdea } from './types';
+import { formatMeasurement } from '../../ai/schema/ideation';
 import { allocateSpecDir } from '../../utils/spec-number-lock';
 import { applyDefaultTaskAgent } from '../../utils/default-task-agent';
 import { readSettingsFile } from '../../settings-utils';
@@ -109,6 +110,11 @@ export function buildTaskDescription(rawIdea: RawIdea): string {
   let description = `# ${idea.title}\n\n`;
   description += `## Overview\n\n${idea.description}\n\n`;
   description += `## Rationale\n${idea.rationale}\n\n`;
+  // zeenha fork: the implementer has to be able to repeat the measurement and compare.
+  const baseline = formatMeasurement(idea.measurement);
+  if (baseline) {
+    description += `## Measured Baseline\n${baseline}\n\nRepeat this measurement before and after the change and report both values.\n\n`;
+  }
   for (const [field, heading] of TASK_SECTIONS[idea.type] ?? []) {
     description += formatSection(heading, idea[field]);
   }
