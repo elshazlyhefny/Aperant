@@ -342,6 +342,23 @@ Based on the workflow type and services involved, create the implementation plan
 }
 ```
 
+### Another Task Must Land First
+
+If this task cannot be built until another task's change is on the base branch, add `blocked_by` at the top level of the plan:
+
+```json
+{
+  "blocked_by": [
+    { "spec_id": "041-add-user-lookup", "reason": "adds findUserByName(), which this plan calls" }
+  ]
+}
+```
+
+- `spec_id` is the other task's folder name in the project's specs directory. Check that the code you need really is missing from the base branch.
+- The app stops before coding and tells the user what to merge. A note or a "check first" subtask does not stop anything, so do not write one instead.
+- Still write the full plan. It is used once the other task has landed.
+- Leave `blocked_by` out when the other task only touches the same files, or when this task can be built without it.
+
 ### Valid Phase Types
 
 Use ONLY these values for the `type` field in phases:

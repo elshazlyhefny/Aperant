@@ -89,6 +89,45 @@ describe('createFollowUpTasks', () => {
     expect(results.flat()).toHaveLength(1);
   });
 
+  // Two reviews describing one failing test in their own words.
+  const failingTest = [
+    {
+      title: 'Fix the failing runner contract test on the base branch',
+      description: "RunnerContractTest::test_scripts_sync_before_tests fails on the base commit. It looks for the string 'npm run unit' in scripts/run-tests.sh, which now calls npm with an argument array. indexOf returns -1 and the order assertion fails.",
+    },
+    {
+      title: 'Correct the RunnerContractTest script assertion',
+      description: "RunnerContractTest::test_scripts_sync_before_tests fails on main: it expects the literal 'npm run unit' in scripts/run-tests.sh, but the script now calls npm with an argument array. The full suite therefore has one failure.",
+    },
+  ];
+  const reviewOf = (specId: string, followUps: unknown[]) => {
+    const dir = path.join(root, '.auto-claude', 'specs', specId);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, 'implementation_plan.json'), JSON.stringify({ qa_signoff: { status: 'approved', follow_ups: followUps } }));
+    return { ...parent, id: specId, specId, title: `Task ${specId}` } as Task;
+  };
+
+  it('skips the same issue reported by another review in other words', async () => {
+    expect(await createFollowUpTasks(project, reviewOf('490-a', [failingTest[0]]))).toHaveLength(1);
+    expect(await createFollowUpTasks(project, reviewOf('492-b', [failingTest[1]]))).toEqual([]);
+  });
+
+  it('reports the issue again once the task for it is Done', async () => {
+    await createFollowUpTasks(project, reviewOf('490-a', [failingTest[0]]));
+    tasks[tasks.length - 1].status = 'done';
+    expect(await createFollowUpTasks(project, reviewOf('492-b', [failingTest[1]]))).toHaveLength(1);
+  });
+
+  it('keeps similar entries of one review apart, and different issues in the same code', async () => {
+    expect(await createFollowUpTasks(project, reviewOf('490-a', failingTest))).toHaveLength(2);
+    const exportIssues = [
+      { title: 'Add the total to the report.exported event', description: 'When a report is exported in parts, report.exported does not say how many rows it holds (report.created does, as row_count).' },
+      { title: 'Name the archive path in the export guide', description: 'The guide says report.exported is sent by exportOnce() and exportAll() but omits exportArchive(), which sends row_count too.' },
+    ];
+    expect(await createFollowUpTasks(project, reviewOf('496-c', [exportIssues[0]]))).toHaveLength(1);
+    expect(await createFollowUpTasks(project, reviewOf('497-d', [exportIssues[1]]))).toHaveLength(1);
+  });
+
   it('ignores a rejected review, malformed entries and a plan without follow-ups', async () => {
     writeSignoff({ status: 'rejected', follow_ups: [zeroSegment] });
     expect(await createFollowUpTasks(project, parent)).toEqual([]);

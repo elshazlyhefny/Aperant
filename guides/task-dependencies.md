@@ -62,6 +62,20 @@ A failed dependency leaves its dependents held and labelled. They stay held unti
 - remove the dependency from the dependent task, or
 - move the dependent task.
 
+## When the plan finds a dependency
+
+The planner can find that a task needs another task's code, even though nobody set a dependency. It then lists that task in `blocked_by` in `implementation_plan.json`:
+
+```json
+"blocked_by": [{ "spec_id": "506-other-task", "reason": "adds the method this plan calls" }]
+```
+
+The build stops before coding while a listed task is not Done. The task shows as failed, with a message that names the task to merge. Merge it, mark it Done and start the stopped task again. If the task's branch has no commits yet, it is first moved up to the latest base branch, so it has the merged code.
+
+This check runs on every start, also when you start the task by hand. To build anyway, remove the `blocked_by` entry from the plan in the task's worktree. An entry whose spec folder does not exist is ignored.
+
+The code is in `apps/desktop/src/main/ai/orchestration/plan-blockers.ts`.
+
 ## Explicit moves are not blocked
 
 Dependencies only gate the automatic start from the queue. If you drag a held task straight to In Progress, that is an explicit action by you, and it is not blocked by its dependencies. (A running task that changes the same files does send it to the Queue, see [Running tasks that change the same files](#running-tasks-that-change-the-same-files).)

@@ -22,6 +22,7 @@ import { join, resolve } from 'path';
 import { promisify } from 'util';
 
 import { getSpecsDir } from '../../../shared/constants';
+import { readPlanBlockersFrom } from '../orchestration/plan-blockers';
 import { linkWorktreeDependencies } from './worktree-dependency-links';
 
 // ---------------------------------------------------------------------------
@@ -109,6 +110,14 @@ export async function createOrGetWorktree(
       console.warn(
         `[WorktreeManager] Using existing worktree: ${specId} on branch ${branchName}`,
       );
+      // zeenha fork: a plan with blocked_by was stopped before coding, and the task it
+      // waited for has landed since. Without this the worktree still lacks that work.
+      // --ff-only changes nothing once the branch has commits of its own.
+      const worktreeSpecDir = join(worktreePath, getSpecsDir(autoBuildPath), specId);
+      if ((await readPlanBlockersFrom(worktreeSpecDir)).length > 0) {
+        const base = await resolveStartPoint(projectPath, baseBranch, useLocalBranch);
+        await git(['merge', '--ff-only', base], worktreePath, /* allowFailure */ true);
+      }
       await linkWorktreeDependencies(projectPath, worktreePath);
       return { worktreePath: resolve(worktreePath), branch: branchName };
     }
@@ -281,6 +290,14 @@ export async function createOrGetWorktree(
 // ---------------------------------------------------------------------------
 // Internal helpers (not exported)
 // ---------------------------------------------------------------------------
+
+/** zeenha fork: the freshly fetched remote base branch, or the local one when asked for or when there is no remote. */
+async function resolveStartPoint(projectPath: string, baseBranch: string, useLocalBranch: boolean): Promise<string> {
+  if (useLocalBranch) return baseBranch;
+  await git(['fetch', 'origin', baseBranch], projectPath, /* allowFailure */ true);
+  const remoteRef = `origin/${baseBranch}`;
+  return (await git(['rev-parse', '--verify', remoteRef], projectPath, /* allowFailure */ true)) ? remoteRef : baseBranch;
+}
 
 /**
  * Returns true when the given path appears in `git worktree list --porcelain`
