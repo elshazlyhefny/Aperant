@@ -127,6 +127,8 @@ Complexity: SIMPLE
 Ready for implementation.
 ```
 
+If the task cannot be built until another task's change is on the base branch, also add `"blocked_by": [{ "spec_id": "[that task's spec folder name]", "reason": "[what is missing]" }]` at the top level. The app then stops before coding. Otherwise leave it out.
+
 ---
 
 ## CRITICAL RULES

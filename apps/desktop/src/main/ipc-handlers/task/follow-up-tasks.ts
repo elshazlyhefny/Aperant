@@ -60,6 +60,37 @@ function locationFile(location: string | undefined): string[] {
 
 const normalizeTitle = (title: string) => title.toLowerCase().replace(/\s+/g, ' ').trim();
 
+// zeenha fork: two reviews word the same issue differently, so whole-text similarity
+// stays far below DUPLICATE_THRESHOLD: one failing test became six tasks. Between
+// follow-ups, a similar description that names the same code is the same issue. Over
+// the 44 follow-ups that showed this, repeats scored 0.65 or more and others 0.39 or less.
+const SAME_ISSUE_BODY_SCORE = 0.6;
+const SAME_ISSUE_SHARED_NAMES = 2;
+
+/** The issue itself, without the sections buildFollowUpDescription adds. */
+const issueText = (description: string) => description.split(/\n\n## (?:Location|Suggested fix|Origin)\n/)[0];
+
+/** Identifiers and file names in a text: closeShift, outbox_pending, Foo::bar, scripts/test.sh. */
+function codeNames(value: string): Set<string> {
+  const words = value.match(/[A-Za-z_$][\w$]*(?:(?:::|->|[./-])[A-Za-z_$][\w$]*)*/g) ?? [];
+  return new Set(words.filter((w) => w.length > 5 && /[a-z][A-Z]|_|::|\.[a-z]/.test(w)).map((w) => w.toLowerCase()));
+}
+
+/** An open follow-up of any task that reports the same issue in other words. */
+function findSameIssue(followUp: QAFollowUp, tasks: readonly Task[], detector: DuplicateDetector): Task | undefined {
+  const names = codeNames(`${followUp.title} ${followUp.description}`);
+  return tasks.find((t) => {
+    if (t.metadata?.sourceType !== 'follow_up' || t.status === 'done') return false;
+    const body = issueText(t.description);
+    const shared = [...codeNames(`${t.title} ${body}`)].filter((name) => names.has(name));
+    if (shared.length < SAME_ISSUE_SHARED_NAMES) return false;
+    const { bodyScore } = detector.compareTexts(
+      { title: followUp.title, body: followUp.description }, { title: t.title, body }, { ignoreEmptyEntities: true },
+    );
+    return bodyScore >= SAME_ISSUE_BODY_SCORE;
+  });
+}
+
 /** Whether a task already covers the follow-up: the same one from an earlier review, or a near-identical task. */
 function isKnown(followUp: QAFollowUp, parent: Task, tasks: readonly Task[], detector: DuplicateDetector): boolean {
   const title = normalizeTitle(followUp.title);
@@ -88,7 +119,15 @@ async function createMissing(project: Project, task: Task): Promise<string[]> {
   const created: string[] = [];
   for (const followUp of followUps) {
     // Read again each time: createTaskSpec adds to the list.
-    if (isKnown(followUp, task, projectStore.getTasks(project.id), detector)) {
+    const tasks = projectStore.getTasks(project.id);
+    // Entries of one review are separate issues by the reviewer's own account, so
+    // this review's own tasks are left out of the looser check.
+    const same = findSameIssue(followUp, tasks.filter((t) => !created.includes(t.id)), detector);
+    if (same) {
+      appLogPort.info(`[QA follow-ups] ${task.specId}: "${followUp.title}" is the same issue as ${same.specId}; skipped`);
+      continue;
+    }
+    if (isKnown(followUp, task, tasks, detector)) {
       appLogPort.info(`[QA follow-ups] ${task.specId}: "${followUp.title}" is already a task; skipped`);
       continue;
     }

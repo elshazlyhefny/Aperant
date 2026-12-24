@@ -41,6 +41,7 @@ import {
 } from './verify-gate';
 import { delay, iterateSubtasks } from './subtask-iterator';
 import { pauseForRateLimit } from './pause-handler';
+import { findOpenBlockers, planBlockedMessage, readPlanBlockersFrom } from './plan-blockers';
 import type { SubtaskIteratorConfig, SubtaskResult } from './subtask-iterator';
 
 // =============================================================================
@@ -307,6 +308,15 @@ export class BuildOrchestrator extends EventEmitter {
         return this.buildOutcome(true, Date.now() - startTime);
       }
 
+      // zeenha fork: the plan says another task must land first (plan-blockers.ts).
+      // Checked on every start, so the task runs once that task is Done.
+      const blockers = await findOpenBlockers(this.config.specDir, this.config.sourceSpecDir);
+      if (blockers.length > 0) {
+        const message = planBlockedMessage(blockers);
+        this.emitTyped('log', message);
+        return this.buildOutcome(false, Date.now() - startTime, message);
+      }
+
       // Coding phase
       const codingResult = await this.runCodingPhase();
       if (!codingResult.success) {
@@ -412,7 +422,13 @@ export class BuildOrchestrator extends EventEmitter {
       if (result.structuredOutput) {
         const structuredPlanPath = join(this.config.specDir, 'implementation_plan.json');
         try {
-          await writeFile(structuredPlanPath, JSON.stringify(result.structuredOutput, null, 2));
+          // zeenha fork: the output schema has no blocked_by, so keep the planner's from the file.
+          const blockers = await readPlanBlockersFrom(this.config.specDir);
+          const blockedBy = blockers.map((b) => ({ spec_id: b.specId, reason: b.reason }));
+          const structuredPlan = blockers.length > 0
+            ? { ...result.structuredOutput, blocked_by: blockedBy }
+            : result.structuredOutput;
+          await writeFile(structuredPlanPath, JSON.stringify(structuredPlan, null, 2));
           this.emitTyped('log', 'Wrote implementation plan from structured output (schema-guaranteed)');
         } catch {
           // Non-fatal — fall through to file-based validation

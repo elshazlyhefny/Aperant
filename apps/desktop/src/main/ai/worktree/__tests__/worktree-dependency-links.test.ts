@@ -77,6 +77,42 @@ describe('project repo config and dependency links', () => {
     const spec = '001-task';
     const create = () => createOrGetWorktree(project, spec, 'main', true, false);
 
+    // zeenha fork: a build stopped by blocked_by resumes on a base that has the other task's work.
+    const landOnMain = () => {
+      writeFileSync(join(project, 'landed.txt'), 'x');
+      git(project, 'add', 'landed.txt');
+      git(project, 'commit', '-q', '-m', 'land the other task');
+    };
+    const writePlan = (plan: unknown) => {
+      const dir = join(project, '.auto-claude/specs', spec);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'implementation_plan.json'), JSON.stringify(plan));
+    };
+
+    it('brings an unstarted worktree up to the base when its plan waited for another task', async () => {
+      writePlan({ blocked_by: [{ spec_id: '000-other' }], phases: [] });
+      const { worktreePath } = await create();
+      landOnMain();
+      await create();
+      expect(existsSync(join(worktreePath, 'landed.txt'))).toBe(true);
+    });
+
+    it('leaves a worktree alone when it has its own commits or no blocked_by', async () => {
+      writePlan({ phases: [] });
+      const { worktreePath } = await create();
+      landOnMain();
+      await create();
+      expect(existsSync(join(worktreePath, 'landed.txt'))).toBe(false);
+
+      writeFileSync(join(worktreePath, '.auto-claude/specs', spec, 'implementation_plan.json'), JSON.stringify({ blocked_by: ['000-other'] }));
+      writeFileSync(join(worktreePath, 'work.txt'), 'x');
+      git(worktreePath, 'add', 'work.txt');
+      git(worktreePath, 'commit', '-q', '-m', 'work');
+      const head = git(worktreePath, 'rev-parse', 'HEAD');
+      await create();
+      expect(git(worktreePath, 'rev-parse', 'HEAD')).toBe(head);
+    });
+
     it('leaves a project that declares nothing without links', async () => {
       const { worktreePath } = await create();
       expect(existsSync(join(worktreePath, 'node_modules'))).toBe(false);
