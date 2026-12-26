@@ -831,7 +831,7 @@ export const TaskCard = memo(function TaskCard({
                 <RotateCcw className="mr-1.5 h-3 w-3" />
                 {t('failedTask.retry')}
               </Button>
-            ) : task.status === 'done' && task.metadata?.prUrl ? (
+            ) : (task.status === 'done' || task.status === 'pr_created') && task.metadata?.prUrl ? (
               <div className="flex gap-1">
                 {task.metadata?.prUrl && (
                   <Button

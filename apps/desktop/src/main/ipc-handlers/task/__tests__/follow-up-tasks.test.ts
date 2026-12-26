@@ -1,16 +1,18 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Project, Task, TaskMetadata } from '../../../../shared/types';
 
-const { tasks, createTaskSpec } = vi.hoisted(() => ({
+const { tasks, createTaskSpec, persistPlanStatus } = vi.hoisted(() => ({
+  persistPlanStatus: vi.fn(),
   tasks: [] as Array<Record<string, unknown>>,
   createTaskSpec: vi.fn(),
 }));
-vi.mock('../../../project-store', () => ({ projectStore: { getTasks: () => tasks } }));
+vi.mock('../../../project-store', () => ({ projectStore: { getTasks: () => tasks, invalidateTasksCache: () => {} } }));
 vi.mock('../create-task', () => ({ createTaskSpec }));
+vi.mock('../plan-file-utils', async (original) => ({ ...(await original<typeof import('../plan-file-utils')>()), persistPlanStatus }));
 
 import { createFollowUpTasks } from '../follow-up-tasks';
 
@@ -148,5 +150,67 @@ describe('createFollowUpTasks', () => {
     writeSignoff({ status: 'approved', follow_ups: [zeroSegment, { title: 'Show an error when the export fails' }] });
     createTaskSpec.mockResolvedValueOnce({ success: false, error: 'disk full' });
     expect(await createFollowUpTasks(project, parent)).toHaveLength(1);
+  });
+
+  describe('by kind', () => {
+    const queued = vi.fn();
+    const withAutoQueue = () => ({ ...project, settings: { autoQueueFollowUps: true } }) as Project;
+    const cleanup = (title: string) => ({ kind: 'cleanup', title, description: `Comment about ${title}.` });
+    const specFile = (id: string, name: string) => path.join(root, '.auto-claude', 'specs', id, name);
+    const readSpec = (id: string, name: string) => JSON.parse(readFileSync(specFile(id, name), 'utf-8'));
+
+    beforeEach(() => {
+      queued.mockReset();
+      persistPlanStatus.mockReset();
+      persistPlanStatus.mockImplementation(async (file: string, status: string) => queued(path.basename(path.dirname(file)), status));
+      createTaskSpec.mockImplementation(async (_p: string, title: string, description: string, metadata: TaskMetadata) => {
+        const id = `${500 + tasks.length}-new`;
+        const task = { id, specId: id, title, description, metadata, status: 'backlog' };
+        mkdirSync(path.dirname(specFile(id, 'x')), { recursive: true });
+        writeFileSync(specFile(id, 'implementation_plan.json'), JSON.stringify({ description, status: 'pending' }));
+        writeFileSync(specFile(id, 'requirements.json'), JSON.stringify({ task_description: description }));
+        writeFileSync(specFile(id, 'task_metadata.json'), JSON.stringify(metadata));
+        tasks.push(task);
+        return { success: true, data: task };
+      });
+    });
+
+    it('queues a bug only when the project asks for it', async () => {
+      const bug = { ...zeroSegment, kind: 'bug' };
+      await createFollowUpTasks(project, reviewOf('490-a', [bug]));
+      expect(queued).not.toHaveBeenCalled();
+      const [id] = await createFollowUpTasks(withAutoQueue(), reviewOf('491-b', [{ ...bug, title: 'Lock the row', description: 'Two sales can take one seat.' }]));
+      expect(queued).toHaveBeenCalledExactlyOnceWith(id, 'queue');
+    });
+
+    it('leaves decisions, unknown kinds and long chains for a person', async () => {
+      const auto = withAutoQueue();
+      await createFollowUpTasks(auto, reviewOf('490-a', [{ kind: 'decision', title: 'Choose who pays the fee' }, { title: 'No kind given' }]));
+      const second = { ...reviewOf('491-b', [{ kind: 'bug', title: 'Third in a row' }]), metadata: { sourceType: 'follow_up', followUpDepth: 2 } } as Task;
+      const [id] = await createFollowUpTasks(auto, second);
+      expect(tasks.find((t) => t.id === id)?.metadata).toMatchObject({ followUpDepth: 3 });
+      expect(queued).not.toHaveBeenCalled();
+    });
+
+    it('collects cleanups of several reviews in one task that waits for all of them', async () => {
+      const [id] = await createFollowUpTasks(withAutoQueue(), reviewOf('490-a', [cleanup('old engine name')]));
+      Object.assign(tasks.at(-1) as object, { description: readSpec(id, 'implementation_plan.json').description });
+      expect(await createFollowUpTasks(withAutoQueue(), reviewOf('491-b', [cleanup('stale line number')]))).toEqual([]);
+
+      expect(createTaskSpec).toHaveBeenCalledTimes(1);
+      const { description } = readSpec(id, 'implementation_plan.json');
+      expect(description).toContain('## 1. old engine name');
+      expect(description).toContain('## 2. stale line number');
+      expect(readSpec(id, 'requirements.json').task_description).toBe(description);
+      expect(readSpec(id, 'task_metadata.json').taskDependencies).toEqual(['490-a', '491-b']);
+      expect(queued).not.toHaveBeenCalled();
+    });
+
+    it('starts a new cleanup task when the open one was queued meanwhile', async () => {
+      const [id] = await createFollowUpTasks(project, reviewOf('490-a', [cleanup('old engine name')]));
+      writeFileSync(specFile(id, 'implementation_plan.json'), JSON.stringify({ description: 'x', status: 'queue' }));
+      expect(await createFollowUpTasks(project, reviewOf('491-b', [cleanup('stale line number')]))).toHaveLength(1);
+      expect(readSpec(id, 'implementation_plan.json').description).toBe('x');
+    });
   });
 });

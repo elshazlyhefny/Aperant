@@ -52,7 +52,16 @@ A blocked task shows this hint: "This task stays held until you remove the depen
 
 ### Tasks that land through a pull request
 
-A task that lands through a pull request stays in **PR Created** while the PR is open. After the PR is merged, the task counts as finished once you move it to Done. Nothing moves it automatically today, so you do that move yourself.
+A task that lands through a pull request stays in **PR Created** while the PR is open. Aperant checks a minute after it starts and then every 15 minutes, and moves the task to Done when either holds:
+
+- its GitHub pull request is merged, or
+- its branch reached the base branch another way, for example inside one batch pull request for many tasks. This also covers tasks in Human Review with the reason Completed that never had a pull request. A task with uncommitted changes in its worktree is left alone.
+
+A branch that was squashed or fast-forwarded without its own pull request cannot be recognised. Move that task to Done yourself.
+
+This works for GitHub. A task whose pull request is on GitLab, Bitbucket or Azure DevOps goes to Done as soon as the request is opened, so its dependents can start before the merge.
+
+The code is in `apps/desktop/src/main/merged-task-sync.ts`.
 
 ### Failed dependencies
 

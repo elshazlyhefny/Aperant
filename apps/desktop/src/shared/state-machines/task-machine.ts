@@ -142,6 +142,8 @@ export const taskMachine = createMachine(
       human_review: {
         on: {
           CREATE_PR: 'creating_pr',
+          // zeenha fork: Create PR reports only the finished PR, never CREATE_PR first.
+          PR_CREATED: 'pr_created',
           MARK_DONE: 'done',
           USER_RESUMED: { target: 'coding', actions: 'clearReviewReason' },
           // Allow restarting planning from human_review (e.g., incomplete task with no subtasks)

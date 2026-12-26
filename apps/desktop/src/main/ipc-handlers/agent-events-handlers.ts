@@ -24,6 +24,7 @@ import { getClaudeProfileManager } from "../claude-profile-manager";
 import { taskStateManager } from "../task-state-manager";
 import { createDefaultFinalizerDeps, finalizePRFollowUp } from "./task/pr-followup-finalizer";
 import { createFollowUpTasks } from "./task/follow-up-tasks";
+import { openPullRequestWhenDone } from "./task/auto-pull-request";
 
 // Timeout for fallback safety net to check if task is still stuck after process exit
 const STUCK_TASK_FALLBACK_TIMEOUT_MS = 500;
@@ -267,10 +268,21 @@ export function registerAgenteventsHandlers(
         .then((created) => {
           if (created.length === 0) return;
           safeSendToRenderer(getMainWindow, IPC_CHANNELS.TASK_LIST_CHANGED, project.id);
-          safeSendToRenderer(getMainWindow, IPC_CHANNELS.TASK_LOG, taskId, `[QA follow-ups] Added to the backlog: ${created.join(", ")}`, project.id);
+          safeSendToRenderer(getMainWindow, IPC_CHANNELS.TASK_LOG, taskId, `[QA follow-ups] New tasks: ${created.join(", ")}`, project.id);
         })
         .catch((err) => {
           console.error(`[agent-events-handlers] Creating follow-up tasks failed for ${taskId}:`, err);
+        })
+        // After the follow-ups: opening the PR changes the status they are read under.
+        .then(() => {
+          const now = findTaskAndProject(taskId, project.id);
+          return now.task && now.project ? openPullRequestWhenDone(now.task, now.project) : null;
+        })
+        .then((line) => {
+          if (line) safeSendToRenderer(getMainWindow, IPC_CHANNELS.TASK_LOG, taskId, line, project.id);
+        })
+        .catch((err) => {
+          console.error(`[agent-events-handlers] Automatic pull request failed for ${taskId}:`, err);
         });
     }
 

@@ -112,13 +112,24 @@ export type ValidatedQAIssue = z.infer<typeof QAIssueSchema>;
 // Follow-ups
 // =============================================================================
 
+/**
+ * bug: users, data, money or security are affected, or a test cannot catch what it is for.
+ * cleanup: comments, docs, names; behaviour does not change.
+ * decision: a person has to choose before anyone can build it.
+ */
+export type QAFollowUpKind = 'bug' | 'cleanup' | 'decision';
+
 /** zeenha fork: a known issue QA approved with (prompts/qa_reviewer.md, PHASE 9). */
 export interface QAFollowUp {
   title: string;
+  /** Missing when the reviewer gave none or an unknown one: such a follow-up waits for a person. */
+  kind?: QAFollowUpKind;
   description: string;
   location?: string;
   suggestedFix?: string;
 }
+
+const FOLLOW_UP_KINDS: readonly QAFollowUpKind[] = ['bug', 'cleanup', 'decision'];
 
 const text = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
 
@@ -136,11 +147,13 @@ export function readQAFollowUps(signoff: unknown): QAFollowUp[] {
     const item = entry as Record<string, unknown>;
     const title = text(item.title).split('\n')[0].trim();
     if (!title) return [];
+    const kind = FOLLOW_UP_KINDS.find((k) => k === text(item.kind).toLowerCase());
     const location = text(item.location);
     const suggestedFix = text(item.suggested_fix) || text(item.fix_required);
     return [{
       title,
       description: text(item.description) || title,
+      ...(kind ? { kind } : {}),
       ...(location ? { location } : {}),
       ...(suggestedFix ? { suggestedFix } : {}),
     }];

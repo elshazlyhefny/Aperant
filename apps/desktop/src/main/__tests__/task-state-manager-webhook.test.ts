@@ -198,6 +198,17 @@ describe('TaskStateManager PR opened webhook', () => {
     expect(manager.getCurrentState('t1')).toBe('coding');
   });
 
+  it('does not announce the PR again when the follow-up is pushed, and waits for its merge', () => {
+    const manager = make();
+    const withPr = { ...task, metadata: { prUrl: 'https://github.com/o/r/pull/2' } } as Task;
+    manager.startPRFollowUp('t1', withPr, project);
+    send(manager, { type: 'QA_PASSED', iteration: 1, testsRun: {} });
+    dispatch.mockClear();
+    manager.finishPRFollowUp('t1', withPr, project);
+    expect(manager.getCurrentState('t1')).toBe('pr_created');
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
   it('dispatches pr_created with the metadata prUrl when driven through CREATE_PR and PR_CREATED', () => {
     const manager = make();
     const prUrl = 'https://github.com/o/r/pull/2';

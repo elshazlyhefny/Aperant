@@ -12,6 +12,7 @@ import { getSpecsDir, AUTO_BUILD_PATHS } from '../shared/constants';
 import { existsSync } from 'fs';
 import path from 'path';
 import { failedBeforeAnyWork } from '../shared/utils/task-failure';
+import { statusAfterPullRequest } from '../shared/utils/pull-request-status';
 import { readFailureReason, readSubtaskStatuses, taskHasCodeChanges, taskSpecDirs } from './task-failure-facts';
 
 import { appLog } from './app-logger';
@@ -266,6 +267,16 @@ export class TaskStateManager {
     }
   }
 
+  /** zeenha fork: the follow-up was pushed to the same PR, so it is not announced as opened again. */
+  finishPRFollowUp(taskId: string, task: Task, project: Project): void {
+    this.prFollowUpInProgress.add(taskId);
+    try {
+      this.handleManualStatusChange(taskId, statusAfterPullRequest(task.metadata?.prUrl ?? ''), task, project);
+    } finally {
+      this.prFollowUpInProgress.delete(taskId);
+    }
+  }
+
   clearTask(taskId: string): void {
     this.lastSequenceByTask.delete(taskId);
     this.lastStateByTask.delete(taskId);
@@ -396,10 +407,7 @@ export class TaskStateManager {
       // a dispatcher must not affect persistence, the renderer event or the
       // other dispatcher, hence the separate try/catch blocks. PR opened is
       // webhook-only: write-back ignores it.
-      // PR opened: the real status change arrives via renderer updateStatus ->
-      // handleManualStatusChange('pr_created'). worktree-pr.ts writes prUrl to
-      // metadata on disk, so the in-memory task may not have it yet; then the
-      // message goes out without the link (prUrl is optional).
+      // PR opened: Create PR passes the task with its new prUrl, so the message has the link.
       const outcomeEvent = isRestoredState ? null : mapOutcomeToWebhookEvent(status, reviewReason);
       if (outcomeEvent) {
         // zeenha fork: worktree tasks write history at the registered project root too.

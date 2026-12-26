@@ -478,6 +478,36 @@ export function GitHubIntegration({
                 />
               </div>
 
+              <div className="flex items-center justify-between">
+                <div className="space-y-0.5">
+                  <Label className="font-normal text-foreground">
+                    {t('settings:projectSections.github.autoCreatePullRequests.label')}
+                  </Label>
+                  <p className="text-xs text-muted-foreground">
+                    {t('settings:projectSections.github.autoCreatePullRequests.description')}
+                  </p>
+                </div>
+                <Switch
+                  checked={settings?.autoCreatePullRequests === true}
+                  onCheckedChange={(checked) => setSettings(prev => ({ ...prev, autoCreatePullRequests: checked }))}
+                />
+              </div>
+
+              <div className="flex items-center justify-between">
+                <div className="space-y-0.5">
+                  <Label className="font-normal text-foreground">
+                    {t('settings:projectSections.github.autoQueueFollowUps.label')}
+                  </Label>
+                  <p className="text-xs text-muted-foreground">
+                    {t('settings:projectSections.github.autoQueueFollowUps.description')}
+                  </p>
+                </div>
+                <Switch
+                  checked={settings?.autoQueueFollowUps === true}
+                  onCheckedChange={(checked) => setSettings(prev => ({ ...prev, autoQueueFollowUps: checked }))}
+                />
+              </div>
+
               {/* zeenha fork: default token budget per task */}
               <Separator />
               <div className="space-y-2">

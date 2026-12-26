@@ -1,9 +1,10 @@
 /**
- * zeenha fork: remove worktrees whose PR has merged.
+ * zeenha fork: after a merge, move the task to Done and remove its worktree.
  *
  * Runs a minute after start, then every 15 minutes, and on demand from the
  * Worktrees page (when it opens and from its "Clean up merged" button). All
- * the checks are in main/worktree-auto-cleanup.ts.
+ * the checks are in main/worktree-auto-cleanup.ts. The move to Done
+ * (main/merged-task-sync.ts) runs first, on the timer only.
  */
 
 import path from 'node:path';
@@ -14,6 +15,9 @@ import { IPC_CHANNELS } from '../../../shared/constants';
 import type { IPCResult, MergedCleanupOutcome } from '../../../shared/types';
 import { projectStore } from '../../project-store';
 import { cleanupWorktree } from '../../utils/worktree-cleanup';
+import { taskStateManager } from '../../task-state-manager';
+import { resolveTaskBaseBranchAsync } from '../../base-branch';
+import { commitWasMergedInto, fetchBaseBranch, syncMergedTasks, type MergedTaskSyncDeps } from '../../merged-task-sync';
 import { findTaskWorktree } from '../../worktree-paths';
 import { dockerVolumesForWorktree, removeDockerVolumes } from '../../worktree-docker-volumes';
 import {
@@ -63,6 +67,23 @@ export function createMergedCleanupDeps(agentManager: AgentManager): MergedClean
   };
 }
 
+function createMergedTaskSyncDeps(agentManager: AgentManager): MergedTaskSyncDeps {
+  return {
+    listProjects: () => projectStore.getProjects(),
+    listTasks: (projectId) => projectStore.getTasks(projectId),
+    isRunning: (taskId) => agentManager.isRunning(taskId),
+    prState: readPullRequestState,
+    findWorktree: findTaskWorktree,
+    hasUncommittedChanges: worktreeHasUncommittedChanges,
+    baseBranch: (project, specId) => resolveTaskBaseBranchAsync({ project, specId }),
+    fetchBase: fetchBaseBranch,
+    branchTip: branchTipInRepo,
+    wasMergedInto: commitWasMergedInto,
+    // The state machine saves the status and tells the queue, which releases the dependents.
+    markDone: (task, project) => taskStateManager.handleManualStatusChange(task.id, 'done', task, project),
+  };
+}
+
 function logOutcomes(outcomes: MergedCleanupOutcome[]): void {
   for (const o of outcomes) {
     if (o.status === 'removed') console.warn(`[MERGED_CLEANUP] removed worktree ${o.specId} (${o.prUrl})`);
@@ -88,8 +109,13 @@ export function registerMergedCleanupHandlers(agentManager: AgentManager): void 
     },
   );
 
+  const syncDeps = createMergedTaskSyncDeps(agentManager);
   const tick = () => {
-    runMergedWorktreeCleanup(deps)
+    syncMergedTasks(syncDeps)
+      .then((ids) => {
+        if (ids.length > 0) console.warn(`[MERGED_SYNC] moved to Done after their merge: ${ids.join(', ')}`);
+        return runMergedWorktreeCleanup(deps);
+      })
       .then(logOutcomes)
       .catch((error) => console.warn('[MERGED_CLEANUP] run failed:', error));
   };
