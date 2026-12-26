@@ -1,6 +1,7 @@
 import path from 'path';
 import { AUTO_BUILD_PATHS, getSpecsDir } from '../../../shared/constants';
 import type { WorktreeCreatePROptions } from '../../../shared/types';
+import { statusAfterPullRequest } from '../../../shared/utils/pull-request-status';
 import { persistPlanStatus, updateTaskMetadataPrUrl } from './plan-file-utils';
 import { GIT_BRANCH_REGEX } from './worktree-git-utils';
 
@@ -152,11 +153,14 @@ export async function updateTaskStatusAfterPRCreation(
   const planPath = path.join(specDir, AUTO_BUILD_PATHS.IMPLEMENTATION_PLAN);
   const metadataPath = path.join(specDir, 'task_metadata.json');
 
+  // zeenha fork: a GitHub PR is not Done until it merges (see statusAfterPullRequest)
+  const status = statusAfterPullRequest(prUrl);
+
   // Await status persistence to ensure completion before resolving
   try {
-    const persisted = await persistPlanStatus(planPath, 'done');
+    const persisted = await persistPlanStatus(planPath, status);
     result.mainProjectStatus = persisted;
-    debug('Main project status persisted to done:', persisted);
+    debug('Main project status persisted:', status, persisted);
   } catch (err) {
     debug('Failed to persist main project status:', err);
   }
@@ -173,9 +177,9 @@ export async function updateTaskStatusAfterPRCreation(
     const worktreeMetadataPath = path.join(worktreePath, specsBaseDir, specId, 'task_metadata.json');
 
     try {
-      const persisted = await persistPlanStatus(worktreePlanPath, 'done');
+      const persisted = await persistPlanStatus(worktreePlanPath, status);
       result.worktreeStatus = persisted;
-      debug('Worktree status persisted to done:', persisted);
+      debug('Worktree status persisted:', status, persisted);
     } catch (err) {
       debug('Failed to persist worktree status:', err);
     }

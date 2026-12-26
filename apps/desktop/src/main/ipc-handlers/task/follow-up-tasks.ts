@@ -4,8 +4,18 @@
  * The reviewer used to list them in qa_report.md only. The pull request text
  * repeated them as "Known minor issue (follow-up)" and nobody picked them up
  * after the merge. The reviewer now writes them to `qa_signoff.follow_ups`, and
- * each one becomes a task here. The tasks are not started: they wait in the
- * backlog, and depend on the reviewed task because they describe its code.
+ * each one becomes a task here, which depends on the reviewed task because it
+ * describes its code.
+ *
+ * 34 reviewed tasks once left 46 follow-ups, a third of them one-line comment
+ * fixes, each needing its own build, review and merge. So the reviewer's `kind`
+ * decides where a follow-up goes:
+ *   - cleanup: added to one shared task instead of a task each
+ *   - bug: its own task, queued when the project's `autoQueueFollowUps` is on
+ *   - decision, or no kind: its own task, waiting in the backlog for a person
+ *
+ * A follow-up's own review reports follow-ups too. Beyond MAX_AUTO_DEPTH they
+ * wait for a person, so the chain cannot keep itself going.
  */
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -18,8 +28,16 @@ import { appLogPort } from '../../log-port';
 import { projectStore } from '../../project-store';
 import { safeParseJson } from '../../utils/json-repair';
 import { findTaskWorktree } from '../../worktree-paths';
+import { writeFileAtomicSync } from '../../utils/atomic-file';
 import { createTaskSpec } from './create-task';
-import { getPlanPath } from './plan-file-utils';
+import { getPlanPath, persistPlanStatus } from './plan-file-utils';
+
+const MAX_AUTO_DEPTH = 2;
+const MAX_BUNDLE_ITEMS = 10;
+const BUNDLE_TITLE = 'Clean up comments and docs noted by QA reviews';
+const BUNDLE_INTRO = 'Small cleanups that QA reviews reported and approved without fixing. Behaviour must not change. ' +
+  'Check that each one still applies before changing anything.';
+const ITEM_HEADING = /^## \d+\. /gm;
 
 /** The approving review is in the worktree's plan; a task without one has only the main plan. */
 function readFollowUps(project: Project, task: Task): QAFollowUp[] {
@@ -113,6 +131,55 @@ export function createFollowUpTasks(project: Project, task: Task): Promise<strin
   return run;
 }
 
+const followUpDepth = (parent: Task): number =>
+  (parent.metadata?.followUpDepth ?? (parent.metadata?.sourceType === 'follow_up' ? 1 : 0)) + 1;
+
+function bundleItem(followUp: QAFollowUp, parent: Task, index: number): string {
+  const lines = [`## ${index}. ${followUp.title}`, followUp.description];
+  if (followUp.location) lines.push(`Location: ${followUp.location}`);
+  if (followUp.suggestedFix) lines.push(`Suggested fix: ${followUp.suggestedFix}`);
+  lines.push(`Found while reviewing ${parent.specId}.`);
+  return lines.join('\n\n');
+}
+
+/** A cleanup task nobody has started or queued yet, on the same base branch and with room left. */
+function findOpenBundle(parent: Task, tasks: readonly Task[]): Task | undefined {
+  return tasks.find(
+    (t) =>
+      t.metadata?.followUpBundle &&
+      t.status === 'backlog' &&
+      !t.metadata.archivedAt &&
+      t.metadata.baseBranch === parent.metadata?.baseBranch &&
+      (t.description.match(ITEM_HEADING)?.length ?? 0) < MAX_BUNDLE_ITEMS,
+  );
+}
+
+/** Add a cleanup to an open bundle. False when its files could not be read or it has left the backlog. */
+function addToBundle(project: Project, bundle: Task, followUp: QAFollowUp, parent: Task): boolean {
+  const planPath = getPlanPath(project, bundle);
+  const dir = path.dirname(planPath);
+  const files = [planPath, path.join(dir, AUTO_BUILD_PATHS.REQUIREMENTS), path.join(dir, 'task_metadata.json')];
+  try {
+    const [plan, requirements, metadata] = files.map((f) => JSON.parse(readFileSync(f, 'utf-8')) as Record<string, unknown>);
+    // The list can be a moment old; the file says whether the task has been queued since.
+    if (plan.status !== 'pending' && plan.status !== 'backlog') return false;
+    const description = String(plan.description ?? '');
+    const next = `${description}\n\n${bundleItem(followUp, parent, (description.match(ITEM_HEADING)?.length ?? 0) + 1)}`;
+    plan.description = next;
+    plan.updated_at = new Date().toISOString();
+    requirements.task_description = next;
+    metadata.taskDependencies = [...new Set([...((metadata.taskDependencies as string[] | undefined) ?? []), parent.id])];
+    [plan, requirements, metadata].forEach((content, i) => {
+      writeFileAtomicSync(files[i], JSON.stringify(content, null, 2));
+    });
+    projectStore.invalidateTasksCache(project.id);
+    return true;
+  } catch (error) {
+    appLogPort.error(`[QA follow-ups] Could not add to ${bundle.specId}:`, error);
+    return false;
+  }
+}
+
 async function createMissing(project: Project, task: Task): Promise<string[]> {
   const followUps = readFollowUps(project, task);
   const detector = new DuplicateDetector();
@@ -131,18 +198,35 @@ async function createMissing(project: Project, task: Task): Promise<string[]> {
       appLogPort.info(`[QA follow-ups] ${task.specId}: "${followUp.title}" is already a task; skipped`);
       continue;
     }
-    const affectedFiles = locationFile(followUp.location);
+    const cleanup = followUp.kind === 'cleanup';
+    if (cleanup) {
+      if (tasks.some((t) => t.metadata?.followUpBundle && t.status !== 'done' && t.description.includes(`. ${followUp.title}\n`))) continue;
+      const bundle = findOpenBundle(task, tasks);
+      if (bundle && addToBundle(project, bundle, followUp, task)) {
+        appLogPort.info(`[QA follow-ups] ${task.specId}: "${followUp.title}" added to ${bundle.specId}`);
+        continue;
+      }
+    }
+    const depth = followUpDepth(task);
+    const affectedFiles = cleanup ? [] : locationFile(followUp.location);
     const metadata: TaskMetadata = {
       sourceType: 'follow_up',
       followUpOf: task.specId,
-      category: 'bug_fix',
+      followUpDepth: depth,
+      ...(cleanup ? { followUpBundle: true } : {}),
+      category: cleanup ? 'documentation' : 'bug_fix',
       taskDependencies: [task.id],
       ...(affectedFiles.length > 0 ? { affectedFiles } : {}),
       ...(task.metadata?.baseBranch ? { baseBranch: task.metadata.baseBranch } : {}),
     };
-    const result = await createTaskSpec(project.id, followUp.title, buildFollowUpDescription(followUp, task), metadata);
+    const result = cleanup
+      ? await createTaskSpec(project.id, BUNDLE_TITLE, `${BUNDLE_INTRO}\n\n${bundleItem(followUp, task, 1)}`, metadata)
+      : await createTaskSpec(project.id, followUp.title, buildFollowUpDescription(followUp, task), metadata);
     if (result.success && result.data) {
       created.push(result.data.id);
+      if (followUp.kind === 'bug' && depth <= MAX_AUTO_DEPTH && project.settings?.autoQueueFollowUps) {
+        await persistPlanStatus(getPlanPath(project, result.data), 'queue', project.id);
+      }
     } else {
       appLogPort.error(`[QA follow-ups] ${task.specId}: could not create "${followUp.title}": ${result.error ?? 'unknown error'}`);
     }

@@ -30,6 +30,7 @@ import {
 } from '../../ai/runners/github/pr-creator';
 import { readProjectRepoConfig } from '../../ai/worktree/project-repo-config';
 import { capPRTitle } from '../../../shared/utils/pr-title';
+import { statusAfterPullRequest } from '../../../shared/utils/pull-request-status';
 import { findTaskAndProject } from './shared';
 import { updateRoadmapFeatureOutcome } from '../../utils/roadmap-utils';
 import { getToolPath } from '../../cli-tool-manager';
@@ -137,6 +138,240 @@ export function readSubtaskProgress(specDirs: string[]): { completed: number; to
   return undefined;
 }
 
+
+/**
+ * Create a Pull Request from the worktree branch
+ * Pushes the branch to origin and creates a GitHub PR using gh CLI,
+ * or a GitLab merge request when the project's GitLab instance is its origin.
+ * zeenha fork: a function of its own, so a finished task can open its PR without a click
+ * (auto-pull-request.ts).
+ */
+export async function createTaskPullRequest(
+  taskId: string,
+  options?: WorktreeCreatePROptions
+): Promise<IPCResult<WorktreeCreatePRResult>> {
+  const isDebugMode = process.env.DEBUG === 'true' || process.env.NODE_ENV === 'development';
+  const debug = (...args: unknown[]) => {
+    if (isDebugMode) {
+      console.warn('[CREATE_PR DEBUG]', ...args);
+    }
+  };
+
+  // zeenha fork: report when a project relies on human approval alone, even
+  // if the runner fails after branch preparation and omits the notice.
+  let checksNotice: { automatedChecksConfigured?: false } = {};
+
+  // zeenha fork: top-level success/error stay as before; the code and
+  // structured details ride in data so callers need not parse the message.
+  const fail = (
+    errorCode: WorktreeCreatePRErrorCode,
+    error: string,
+    extras?: Pick<WorktreeCreatePRResult, 'conflictFiles' | 'verification' | 'automatedChecksConfigured'>
+  ): IPCResult<WorktreeCreatePRResult> => ({
+    success: false,
+    error,
+    data: { success: false, error, errorCode, ...checksNotice, ...extras }
+  });
+
+  try {
+    debug('Handler called with taskId:', taskId, 'options:', options);
+
+    const { task, project } = findTaskAndProject(taskId);
+    if (!task || !project) {
+      debug('Task or project not found');
+      return fail('TASK_NOT_FOUND', 'Task not found');
+    }
+
+    debug('Found task:', task.specId, 'project:', project.path);
+
+    const specDir = path.join(project.path, project.autoBuildPath || '.auto-claude', 'specs', task.specId);
+
+    // Use EAFP pattern - try to read specDir and catch ENOENT
+    try {
+      statSync(specDir);
+    } catch (err) {
+      if (err && typeof err === 'object' && 'code' in err && err.code === 'ENOENT') {
+        debug('Spec directory not found:', specDir);
+        return fail('SPEC_DIR_NOT_FOUND', 'Spec directory not found');
+      }
+      throw err; // Re-throw unexpected errors
+    }
+
+    // Check worktree exists before creating PR
+    const worktreePath = findTaskWorktree(project.path, task.specId);
+    if (!worktreePath) {
+      debug('No worktree found for spec:', task.specId);
+      return fail('NO_WORKTREE', 'No worktree found for this task');
+    }
+    debug('Worktree path:', worktreePath);
+
+    // Validate options
+    if (options?.targetBranch && !GIT_BRANCH_REGEX.test(options.targetBranch)) {
+      return fail('INVALID_TARGET_BRANCH', 'Invalid target branch name');
+    }
+    if (options?.title) {
+      if (options.title.length > MAX_PR_TITLE_LENGTH) {
+        return fail('INVALID_TITLE_LENGTH', `PR title exceeds maximum length of ${MAX_PR_TITLE_LENGTH} characters`);
+      }
+      if (!PRINTABLE_CHARS_REGEX.test(options.title)) {
+        return fail('INVALID_TITLE_CHARS', 'PR title contains invalid characters');
+      }
+    }
+
+    // Determine base branch and branch name
+    const baseBranch = resolveTaskBaseBranch({ project, specId: task.specId, override: options?.targetBranch });
+    const branchName = `auto-claude/${task.specId}`;
+
+    // zeenha fork: use the project's commands and the resolved PR target to
+    // bind verification to the same configuration for every forge.
+    const worktreeSpecDir = path.join(worktreePath, project.autoBuildPath || '.auto-claude', 'specs', task.specId);
+    const commands = filterVerifyCommands(readProjectRepoConfig(project.path).verifyCommands);
+    let verification: NonNullable<CreatePRConfig['verification']>;
+    if (commands.length === 0) {
+      verification = { configured: false };
+      checksNotice = { automatedChecksConfigured: false };
+    } else {
+      const [worktreeRead, mainRead] = await Promise.all([
+        readVerificationEvidence(worktreeSpecDir),
+        readVerificationEvidence(specDir),
+      ]);
+      verification = {
+        configured: true,
+        evidence: selectEvidenceCopy(worktreeRead, mainRead),
+        configFingerprint: computeVerificationConfigFingerprint({ commands, baseBranch }),
+      };
+    }
+
+    // zeenha fork: no title sent (the bulk dialog) -> createPR asks the model
+    // once the pending work is committed, then falls back to the task title.
+    // It used to be `auto-claude: <specId>`.
+    const typedTitle = options?.title || undefined;
+    // The task title is often the spec's whole first line (200+ chars), so it
+    // is capped to its first sentence / lead clause (≤ 100, shared/utils/pr-title).
+    const fallbackTitle = capPRTitle(task.title) || `auto-claude: ${task.specId}`;
+
+    debug('Using base branch for PR:', baseBranch);
+
+    // Get tool paths
+    const gitPath = getToolPath('git');
+
+    // zeenha fork: open a GitLab merge request only when GitLab is configured
+    // AND origin is on that instance's host. A project may keep GitLab
+    // configured for issues while its origin lives on GitHub; that stays a gh PR.
+    // Bitbucket works the same way and is checked first.
+    let gitlabConfig = await getGitLabConfig(project);
+    let bitbucketConfig = await getBitbucketConfig(project);
+    let azureDevOpsConfig = await getAzureDevOpsConfig(project);
+    if (gitlabConfig || bitbucketConfig || azureDevOpsConfig) {
+      let originUrl = '';
+      try {
+        const { stdout } = await promisify(execFile)(gitPath, ['remote', 'get-url', 'origin'], {
+          cwd: project.path,
+          timeout: 10000,
+        });
+        originUrl = String(stdout).trim();
+      } catch (err) {
+        debug('Could not read origin URL; using GitHub:', err);
+      }
+      if (!originUrl || !bitbucketConfig || !originMatchesInstance(originUrl, 'https://bitbucket.org')) {
+        bitbucketConfig = null;
+      }
+      if (!originUrl || !azureDevOpsConfig || !azureDevOpsRemoteMatchesConfig(originUrl, azureDevOpsConfig)) {
+        azureDevOpsConfig = null;
+      }
+      if (!originUrl || !gitlabConfig || !originMatchesInstance(originUrl, gitlabConfig.instanceUrl)) {
+        gitlabConfig = null;
+      }
+    }
+
+    const prConfig = {
+      projectDir: project.path,
+      worktreePath,
+      specId: task.specId,
+      branchName,
+      baseBranch,
+      title: typedTitle,
+      fallbackTitle,
+      taskTitle: task.title ?? '',
+      draft: options?.draft,
+      gitPath,
+      subtaskProgress: readSubtaskProgress([worktreeSpecDir, specDir]),
+      verification,
+    };
+
+    debug('Creating PR via TypeScript runner:', { branchName, baseBranch, typedTitle, gitlab: !!gitlabConfig, bitbucket: !!bitbucketConfig, azureDevOps: !!azureDevOpsConfig });
+
+    // Run the TypeScript PR/MR creator
+    const result = azureDevOpsConfig
+      ? await createAzureDevOpsPR({ ...prConfig, azureDevOps: azureDevOpsConfig })
+      : bitbucketConfig
+      ? await createBitbucketPR({ ...prConfig, bitbucket: bitbucketConfig })
+      : gitlabConfig
+      ? await createMR({ ...prConfig, gitlab: gitlabConfig })
+      : await createPR({ ...prConfig, ghPath: getToolPath('gh') });
+
+    debug('PR creation result:', result);
+
+    // zeenha fork: an existing PR for this task's own branch is still this
+    // task's PR (a lost reply on the first attempt, or Create PR again after
+    // the merge queue sent it back). Record it, or the task stays in Human
+    // Review with no link and every later click only says "already exists".
+    if (result.success && result.prUrl) {
+      // Update task status after successful PR creation
+      await updateTaskStatusAfterPRCreation(
+        specDir,
+        worktreePath,
+        result.prUrl,
+        project.autoBuildPath,
+        task.specId,
+        debug
+      );
+
+      // zeenha fork: tell the task's state machine too. The plan file now says
+      // `done`, but the in-memory actor stayed in human_review, so it kept
+      // writing xstateState "human_review" next to status "done" and, until the
+      // next restart, still accepted "resume" on a task whose PR was open.
+      try {
+        const withPr = { ...task, metadata: { ...task.metadata, prUrl: result.prUrl } };
+          taskStateManager.handleManualStatusChange(taskId, statusAfterPullRequest(result.prUrl), withPr, project);
+      } catch (err) {
+        debug('Failed to move the task state machine to done after PR creation:', err);
+      }
+
+      // Update linked roadmap feature
+      if (project.path && task.specId) {
+        const roadmapFile = path.join(project.path, AUTO_BUILD_PATHS.ROADMAP_DIR, AUTO_BUILD_PATHS.ROADMAP_FILE);
+        updateRoadmapFeatureOutcome(roadmapFile, [task.specId], 'completed', '[PR_CREATE]').catch((err) => {
+          debug('Failed to update roadmap feature after PR creation:', err);
+        });
+      }
+    } else if (result.alreadyExists) {
+      debug('PR already exists but its URL could not be read; task status unchanged');
+    }
+
+    if (result.success) {
+      return {
+        success: true,
+        data: {
+          success: true,
+          prUrl: result.prUrl,
+          alreadyExists: result.alreadyExists,
+          ...checksNotice,
+        }
+      };
+    }
+
+    const { conflictFiles, verification: verificationDetails, automatedChecksConfigured } = result;
+    return fail(result.errorCode ?? 'UNKNOWN', result.error || 'Failed to create PR', {
+      ...(conflictFiles ? { conflictFiles } : {}),
+      ...(verificationDetails ? { verification: verificationDetails } : {}),
+      ...(automatedChecksConfigured !== undefined ? { automatedChecksConfigured } : {}),
+    });
+  } catch (error) {
+    console.error('[CREATE_PR] Exception in handler:', error);
+    return fail('UNKNOWN', error instanceof Error ? error.message : 'Failed to create PR');
+  }
+}
 
 /**
  * Register worktree management handlers
@@ -945,235 +1180,8 @@ export function registerWorktreeHandlers(
     }
   );
 
-  /**
-   * Create a Pull Request from the worktree branch
-   * Pushes the branch to origin and creates a GitHub PR using gh CLI,
-   * or a GitLab merge request when the project's GitLab instance is its origin
-   */
-  ipcMain.handle(
-    IPC_CHANNELS.TASK_WORKTREE_CREATE_PR,
-    async (_, taskId: string, options?: WorktreeCreatePROptions): Promise<IPCResult<WorktreeCreatePRResult>> => {
-      const isDebugMode = process.env.DEBUG === 'true' || process.env.NODE_ENV === 'development';
-      const debug = (...args: unknown[]) => {
-        if (isDebugMode) {
-          console.warn('[CREATE_PR DEBUG]', ...args);
-        }
-      };
-
-      // zeenha fork: report when a project relies on human approval alone, even
-      // if the runner fails after branch preparation and omits the notice.
-      let checksNotice: { automatedChecksConfigured?: false } = {};
-
-      // zeenha fork: top-level success/error stay as before; the code and
-      // structured details ride in data so callers need not parse the message.
-      const fail = (
-        errorCode: WorktreeCreatePRErrorCode,
-        error: string,
-        extras?: Pick<WorktreeCreatePRResult, 'conflictFiles' | 'verification' | 'automatedChecksConfigured'>
-      ): IPCResult<WorktreeCreatePRResult> => ({
-        success: false,
-        error,
-        data: { success: false, error, errorCode, ...checksNotice, ...extras }
-      });
-
-      try {
-        debug('Handler called with taskId:', taskId, 'options:', options);
-
-        const { task, project } = findTaskAndProject(taskId);
-        if (!task || !project) {
-          debug('Task or project not found');
-          return fail('TASK_NOT_FOUND', 'Task not found');
-        }
-
-        debug('Found task:', task.specId, 'project:', project.path);
-
-        const specDir = path.join(project.path, project.autoBuildPath || '.auto-claude', 'specs', task.specId);
-
-        // Use EAFP pattern - try to read specDir and catch ENOENT
-        try {
-          statSync(specDir);
-        } catch (err) {
-          if (err && typeof err === 'object' && 'code' in err && err.code === 'ENOENT') {
-            debug('Spec directory not found:', specDir);
-            return fail('SPEC_DIR_NOT_FOUND', 'Spec directory not found');
-          }
-          throw err; // Re-throw unexpected errors
-        }
-
-        // Check worktree exists before creating PR
-        const worktreePath = findTaskWorktree(project.path, task.specId);
-        if (!worktreePath) {
-          debug('No worktree found for spec:', task.specId);
-          return fail('NO_WORKTREE', 'No worktree found for this task');
-        }
-        debug('Worktree path:', worktreePath);
-
-        // Validate options
-        if (options?.targetBranch && !GIT_BRANCH_REGEX.test(options.targetBranch)) {
-          return fail('INVALID_TARGET_BRANCH', 'Invalid target branch name');
-        }
-        if (options?.title) {
-          if (options.title.length > MAX_PR_TITLE_LENGTH) {
-            return fail('INVALID_TITLE_LENGTH', `PR title exceeds maximum length of ${MAX_PR_TITLE_LENGTH} characters`);
-          }
-          if (!PRINTABLE_CHARS_REGEX.test(options.title)) {
-            return fail('INVALID_TITLE_CHARS', 'PR title contains invalid characters');
-          }
-        }
-
-        // Determine base branch and branch name
-        const baseBranch = resolveTaskBaseBranch({ project, specId: task.specId, override: options?.targetBranch });
-        const branchName = `auto-claude/${task.specId}`;
-
-        // zeenha fork: use the project's commands and the resolved PR target to
-        // bind verification to the same configuration for every forge.
-        const worktreeSpecDir = path.join(worktreePath, project.autoBuildPath || '.auto-claude', 'specs', task.specId);
-        const commands = filterVerifyCommands(readProjectRepoConfig(project.path).verifyCommands);
-        let verification: NonNullable<CreatePRConfig['verification']>;
-        if (commands.length === 0) {
-          verification = { configured: false };
-          checksNotice = { automatedChecksConfigured: false };
-        } else {
-          const [worktreeRead, mainRead] = await Promise.all([
-            readVerificationEvidence(worktreeSpecDir),
-            readVerificationEvidence(specDir),
-          ]);
-          verification = {
-            configured: true,
-            evidence: selectEvidenceCopy(worktreeRead, mainRead),
-            configFingerprint: computeVerificationConfigFingerprint({ commands, baseBranch }),
-          };
-        }
-
-        // zeenha fork: no title sent (the bulk dialog) -> createPR asks the model
-        // once the pending work is committed, then falls back to the task title.
-        // It used to be `auto-claude: <specId>`.
-        const typedTitle = options?.title || undefined;
-        // The task title is often the spec's whole first line (200+ chars), so it
-        // is capped to its first sentence / lead clause (≤ 100, shared/utils/pr-title).
-        const fallbackTitle = capPRTitle(task.title) || `auto-claude: ${task.specId}`;
-
-        debug('Using base branch for PR:', baseBranch);
-
-        // Get tool paths
-        const gitPath = getToolPath('git');
-
-        // zeenha fork: open a GitLab merge request only when GitLab is configured
-        // AND origin is on that instance's host. A project may keep GitLab
-        // configured for issues while its origin lives on GitHub; that stays a gh PR.
-        // Bitbucket works the same way and is checked first.
-        let gitlabConfig = await getGitLabConfig(project);
-        let bitbucketConfig = await getBitbucketConfig(project);
-        let azureDevOpsConfig = await getAzureDevOpsConfig(project);
-        if (gitlabConfig || bitbucketConfig || azureDevOpsConfig) {
-          let originUrl = '';
-          try {
-            const { stdout } = await promisify(execFile)(gitPath, ['remote', 'get-url', 'origin'], {
-              cwd: project.path,
-              timeout: 10000,
-            });
-            originUrl = String(stdout).trim();
-          } catch (err) {
-            debug('Could not read origin URL; using GitHub:', err);
-          }
-          if (!originUrl || !bitbucketConfig || !originMatchesInstance(originUrl, 'https://bitbucket.org')) {
-            bitbucketConfig = null;
-          }
-          if (!originUrl || !azureDevOpsConfig || !azureDevOpsRemoteMatchesConfig(originUrl, azureDevOpsConfig)) {
-            azureDevOpsConfig = null;
-          }
-          if (!originUrl || !gitlabConfig || !originMatchesInstance(originUrl, gitlabConfig.instanceUrl)) {
-            gitlabConfig = null;
-          }
-        }
-
-        const prConfig = {
-          projectDir: project.path,
-          worktreePath,
-          specId: task.specId,
-          branchName,
-          baseBranch,
-          title: typedTitle,
-          fallbackTitle,
-          taskTitle: task.title ?? '',
-          draft: options?.draft,
-          gitPath,
-          subtaskProgress: readSubtaskProgress([worktreeSpecDir, specDir]),
-          verification,
-        };
-
-        debug('Creating PR via TypeScript runner:', { branchName, baseBranch, typedTitle, gitlab: !!gitlabConfig, bitbucket: !!bitbucketConfig, azureDevOps: !!azureDevOpsConfig });
-
-        // Run the TypeScript PR/MR creator
-        const result = azureDevOpsConfig
-          ? await createAzureDevOpsPR({ ...prConfig, azureDevOps: azureDevOpsConfig })
-          : bitbucketConfig
-          ? await createBitbucketPR({ ...prConfig, bitbucket: bitbucketConfig })
-          : gitlabConfig
-          ? await createMR({ ...prConfig, gitlab: gitlabConfig })
-          : await createPR({ ...prConfig, ghPath: getToolPath('gh') });
-
-        debug('PR creation result:', result);
-
-        // zeenha fork: an existing PR for this task's own branch is still this
-        // task's PR (a lost reply on the first attempt, or Create PR again after
-        // the merge queue sent it back). Record it, or the task stays in Human
-        // Review with no link and every later click only says "already exists".
-        if (result.success && result.prUrl) {
-          // Update task status after successful PR creation
-          await updateTaskStatusAfterPRCreation(
-            specDir,
-            worktreePath,
-            result.prUrl,
-            project.autoBuildPath,
-            task.specId,
-            debug
-          );
-
-          // zeenha fork: tell the task's state machine too. The plan file now says
-          // `done`, but the in-memory actor stayed in human_review, so it kept
-          // writing xstateState "human_review" next to status "done" and, until the
-          // next restart, still accepted "resume" on a task whose PR was open.
-          try {
-            taskStateManager.handleManualStatusChange(taskId, 'done', task, project);
-          } catch (err) {
-            debug('Failed to move the task state machine to done after PR creation:', err);
-          }
-
-          // Update linked roadmap feature
-          if (project.path && task.specId) {
-            const roadmapFile = path.join(project.path, AUTO_BUILD_PATHS.ROADMAP_DIR, AUTO_BUILD_PATHS.ROADMAP_FILE);
-            updateRoadmapFeatureOutcome(roadmapFile, [task.specId], 'completed', '[PR_CREATE]').catch((err) => {
-              debug('Failed to update roadmap feature after PR creation:', err);
-            });
-          }
-        } else if (result.alreadyExists) {
-          debug('PR already exists but its URL could not be read; task status unchanged');
-        }
-
-        if (result.success) {
-          return {
-            success: true,
-            data: {
-              success: true,
-              prUrl: result.prUrl,
-              alreadyExists: result.alreadyExists,
-              ...checksNotice,
-            }
-          };
-        }
-
-        const { conflictFiles, verification: verificationDetails, automatedChecksConfigured } = result;
-        return fail(result.errorCode ?? 'UNKNOWN', result.error || 'Failed to create PR', {
-          ...(conflictFiles ? { conflictFiles } : {}),
-          ...(verificationDetails ? { verification: verificationDetails } : {}),
-          ...(automatedChecksConfigured !== undefined ? { automatedChecksConfigured } : {}),
-        });
-      } catch (error) {
-        console.error('[CREATE_PR] Exception in handler:', error);
-        return fail('UNKNOWN', error instanceof Error ? error.message : 'Failed to create PR');
-      }
-    }
+  ipcMain.handle(IPC_CHANNELS.TASK_WORKTREE_CREATE_PR, (_, taskId: string, options?: WorktreeCreatePROptions) =>
+    createTaskPullRequest(taskId, options)
   );
 
   // zeenha fork: regenerate verification evidence without publishing or changing QA/task status.

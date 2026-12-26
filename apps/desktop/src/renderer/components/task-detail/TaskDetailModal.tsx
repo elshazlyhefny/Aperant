@@ -326,7 +326,7 @@ function TaskDetailModalContent({ open, task, onOpenChange, onSwitchToTerminals,
       }
     }
 
-    if (task.status === 'done' && task.metadata?.prUrl) {
+    if ((task.status === 'done' || task.status === 'pr_created') && task.metadata?.prUrl) {
       return (
         <div className="flex items-center gap-4">
           <div className="completion-state text-sm flex items-center gap-2 text-success">

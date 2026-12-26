@@ -2,6 +2,7 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import type { ImageAttachment, Task, WorktreeCreatePROptions, WorktreeCreatePRResult } from '../../../../shared/types';
 import { submitReview, useTaskStore } from '../../../stores/task-store';
+import { statusAfterPullRequest } from '../../../../shared/utils/pull-request-status';
 
 export type FeedbackSubmitError = 'submitFailed';
 
@@ -167,7 +168,7 @@ export function useReviewActions({ task, onClose, onDiscarded }: {
         // Update single task in store with new status and prUrl (more efficient than reloading all tasks)
         if (result.data.success && result.data.prUrl) {
           useTaskStore.getState().updateTask(taskId, {
-            status: 'done',
+            status: statusAfterPullRequest(result.data.prUrl),
             metadata: { ...taskMetadata, prUrl: result.data.prUrl }
           });
         }

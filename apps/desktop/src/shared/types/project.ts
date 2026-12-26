@@ -41,6 +41,17 @@ export interface ProjectSettings {
    */
   autoCleanupMergedWorktrees?: boolean;
   /**
+   * zeenha fork: open the pull request when a task finishes with QA approved
+   * (default: false). In a repository with a merge queue this can land the work
+   * with nobody looking at it. See main/ipc-handlers/task/auto-pull-request.ts.
+   */
+  autoCreatePullRequests?: boolean;
+  /**
+   * zeenha fork: put bugs that QA reports as follow-ups in the Queue (default:
+   * false). They start once the reviewed task is Done. See follow-up-tasks.ts.
+   */
+  autoQueueFollowUps?: boolean;
+  /**
    * zeenha fork: names of environment variables an agent's Bash commands may
    * still see, even though they look like credentials (default: none). Only list
    * what a build really needs. See main/ai/security/child-env.ts.

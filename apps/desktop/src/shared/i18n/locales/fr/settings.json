@@ -490,6 +490,14 @@
         "label": "Nettoyer les worktrees après la fusion",
         "description": "Supprimer le worktree et la branche locale d'une tâche une fois sa pull request fusionnée. Un worktree avec des changements non commités, ou des commits faits après la fusion, est conservé."
       },
+      "autoCreatePullRequests": {
+        "label": "Ouvrir les pull requests automatiquement",
+        "description": "Ouvrir la pull request lorsqu'une tâche se termine avec la QA approuvée et ses vérifications réussies. Si le dépôt a une file de fusion, le travail peut alors être intégré sans que personne ne le relise."
+      },
+      "autoQueueFollowUps": {
+        "label": "Mettre en file les bugs de suivi automatiquement",
+        "description": "Mettre en file les bugs signalés par une revue QA. Chacun démarre lorsque la tâche relue est terminée. Les suivis qui demandent une décision attendent dans la planification."
+      },
       "tokenBudget": {
         "label": "Budget de tokens",
         "description": "Met une tâche en pause lorsqu'elle atteint ce nombre de tokens. Laissez vide pour ne pas avoir de budget. Compte les tokens d'entrée et de sortie ; les lectures de cache, qui font partie de l'entrée, comptent pour un dixième. Un avertissement est envoyé une fois quand une tâche atteint 80 %. Vérifié avant chaque requête au modèle. S'applique aux sessions de planification, de codage et de QA, avec les moteurs Vercel AI SDK et Claude Code. Ne s'applique pas à la création de spécifications, aux insights ni aux autres exécuteurs.",

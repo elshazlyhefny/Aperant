@@ -491,6 +491,7 @@ Update `implementation_plan.json` to record QA sign-off:
     "follow_ups": [
       {
         "title": "[Short imperative title, e.g. Keep the \"0\" segment in catalogue URLs]",
+        "kind": "[bug | cleanup | decision]",
         "description": "[What is wrong, when it happens, and what the user sees]",
         "location": "[file:line]",
         "suggested_fix": "[What to change, if you know]"
@@ -502,6 +503,11 @@ Update `implementation_plan.json` to record QA sign-off:
 ```
 
 **`follow_ups` is where every known issue you approve with goes.** The app turns each entry into its own task in the backlog, so an issue written only in the report is lost. Include each defect you confirmed and are not blocking on: Major and Minor issues, and problems you found in nearby code that this task did not cause. One entry per issue, written so that someone who has not read this review can act on it. Use `[]` when there are none. Do not list style preferences, vague ideas, work already covered by this spec, checks you left to CI, or a visual check that could not run.
+
+`kind` decides what happens to the entry, so choose it carefully:
+- `bug`: users, data, money or security are affected, or a test cannot catch what it exists for. It may be built without anyone reading it first.
+- `cleanup`: comments, docs or names only, with no change in behaviour. These are collected into one task. Put the same mistake in several files in one entry.
+- `decision`: a person must choose or confirm something first, such as a product rule, a change to production data, or how an outside service behaves.
 
 Save the QA report:
 ```bash

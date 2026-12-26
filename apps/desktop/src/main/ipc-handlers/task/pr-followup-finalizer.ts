@@ -119,7 +119,7 @@ export function createDefaultFinalizerDeps(
       await updateTaskStatusAfterPRCreation(specDir, wt, prUrl, autoBuildPath, specId, () => {});
     },
     markDone: (taskId, task, project) => {
-      taskStateManager.handleManualStatusChange(taskId, 'done', task, project);
+      taskStateManager.finishPRFollowUp(taskId, task, project);
     },
     notify,
   };

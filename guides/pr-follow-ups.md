@@ -15,7 +15,7 @@ Open a task and look at its detail modal. The **PR feedback** panel shows when b
 
 Otherwise the panel is hidden.
 
-After a follow-up is pushed, the task goes back to `done` with the pull request still open. The panel stays available for the next round of feedback.
+After a follow-up is pushed, the task goes back to PR Created (`done` on forges other than GitHub) with the pull request still open. The panel stays available for the next round of feedback.
 
 ## What is listed
 

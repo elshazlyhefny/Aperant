@@ -25,6 +25,7 @@ import { Progress } from './ui/progress';
 import { ScrollArea } from './ui/scroll-area';
 import type { Task, WorktreeCreatePRResult, WorktreeCreatePRErrorCode } from '../../shared/types';
 import { useTaskStore } from '../stores/task-store';
+import { statusAfterPullRequest } from '../../shared/utils/pull-request-status';
 import { getBulkPRErrorMessageKey, isSkippedErrorCode } from './bulk-pr-errors';
 
 /**
@@ -161,7 +162,7 @@ export function BulkPRDialog({
           if (data.success && data.prUrl) {
             const currentTask = tasks[i];
             useTaskStore.getState().updateTask(currentTask.id, {
-              status: 'done',
+              status: statusAfterPullRequest(data.prUrl),
               metadata: { ...currentTask.metadata, prUrl: data.prUrl }
             });
           }

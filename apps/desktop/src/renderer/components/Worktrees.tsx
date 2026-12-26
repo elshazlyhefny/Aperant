@@ -50,6 +50,7 @@ import {
 import { useProjectStore } from '../stores/project-store';
 import { useTaskStore } from '../stores/task-store';
 import { useToast } from '../hooks/use-toast';
+import { statusAfterPullRequest } from '../../shared/utils/pull-request-status';
 import type { WorktreeListItem, WorktreeMergeResult, TerminalWorktreeConfig, WorktreeStatus, Task, WorktreeCreatePROptions, WorktreeCreatePRResult, MergedCleanupOutcome } from '../../shared/types';
 import { CreatePRDialog } from './task-detail/task-review/CreatePRDialog';
 import {
@@ -377,7 +378,7 @@ export function Worktrees({ projectId }: WorktreesProps) {
         if (result.data.success && result.data.prUrl) {
           // Update task in store
           useTaskStore.getState().updateTask(prTask.id, {
-            status: 'done',
+            status: statusAfterPullRequest(result.data.prUrl),
             metadata: { ...prTask.metadata, prUrl: result.data.prUrl }
           });
         }
@@ -844,7 +845,7 @@ export function Worktrees({ projectId }: WorktreesProps) {
                               {t('common:buttons.createPR')}
                             </Button>
                           )}
-                          {task?.status === 'done' && task.metadata?.prUrl && (
+                          {(task?.status === 'done' || task?.status === 'pr_created') && task.metadata?.prUrl && (
                             <Button
                               variant="info"
                               size="sm"

@@ -115,12 +115,12 @@ If the link cannot be read, the task status is left unchanged and you are told t
 
 ## After the pull request is opened
 
-- The task status becomes `done` and the pull request link is saved on the task.
+- The pull request link is saved on the task. With a GitHub pull request the task moves to PR Created, and to `done` [after the merge](task-dependencies.md#tasks-that-land-through-a-pull-request). On other forges it moves to `done` at once.
 - The linked roadmap feature, if there is one, is marked completed.
 
 ### The `pr_opened` webhook
 
-The webhook sends `pr_opened` only when a task moves into the `pr_created` status. Create PR from the app moves the task to `done`, and no other step in the app sets `pr_created`. So a pull request opened with Create PR does not send `pr_opened`. [Notifications and webhooks](notifications-and-webhooks.md#events) lists `pr_opened` for `pr_created` and does not say this. For the payload and the toggles, see that guide.
+The webhook sends `pr_opened` only when a task moves into the `pr_created` status. Create PR does that for GitHub pull requests only, so a request on GitLab, Bitbucket or Azure DevOps does not send it. For the payload and the toggles, see [Notifications and webhooks](notifications-and-webhooks.md#events).
 
 ## Troubleshooting
 

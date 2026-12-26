@@ -99,7 +99,7 @@ describe('Create PR when the PR already exists (zeenha fork)', () => {
     fs.writeFileSync(specFile('task_metadata.json'), JSON.stringify({}));
   });
 
-  it('records the existing PR on the task and marks it done', async () => {
+  it('records the existing PR on the task and waits for the merge', async () => {
     createPR.mockResolvedValue({ success: true, prUrl: PR_URL, alreadyExists: true });
     const handler = await createPrHandler();
 
@@ -107,21 +107,21 @@ describe('Create PR when the PR already exists (zeenha fork)', () => {
 
     expect(result.data).toMatchObject({ success: true, prUrl: PR_URL, alreadyExists: true });
     expect(JSON.parse(fs.readFileSync(specFile('task_metadata.json'), 'utf-8')).prUrl).toBe(PR_URL);
-    expect(JSON.parse(fs.readFileSync(specFile('implementation_plan.json'), 'utf-8')).status).toBe('done');
+    expect(JSON.parse(fs.readFileSync(specFile('implementation_plan.json'), 'utf-8')).status).toBe('pr_created');
   });
 
   // zeenha fork: the plan said done while xstateState still said human_review,
   // because only the file was updated and the state machine never heard of it.
-  it('moves the task state machine to done, not only the plan status', async () => {
+  it('moves the task state machine too, not only the plan status', async () => {
     createPR.mockResolvedValue({ success: true, prUrl: PR_URL, alreadyExists: false });
     const handler = await createPrHandler();
 
     await handler({}, 't1');
 
     const plan = JSON.parse(fs.readFileSync(specFile('implementation_plan.json'), 'utf-8'));
-    expect(plan.status).toBe('done');
-    expect(plan.xstateState).toBe('done');
-      expect(taskStateManager.getCurrentState('t1')).toBe('done');
+    expect(plan.status).toBe('pr_created');
+    expect(plan.xstateState).toBe('pr_created');
+      expect(taskStateManager.getCurrentState('t1')).toBe('pr_created');
   });
 
   it('opens the PR against the project main branch when the task has none', async () => {

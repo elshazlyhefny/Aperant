@@ -490,6 +490,14 @@
         "label": "Clean up worktrees after merge",
         "description": "Remove a task's worktree and local branch once its pull request has merged. A worktree with uncommitted changes, or commits made after the merge, is kept."
       },
+      "autoCreatePullRequests": {
+        "label": "Open Pull Requests Automatically",
+        "description": "Open the pull request when a task finishes with QA approved and its checks passed. If the repository has a merge queue, the work can then land without anyone reviewing it."
+      },
+      "autoQueueFollowUps": {
+        "label": "Queue Follow-up Bugs Automatically",
+        "description": "Queue the bugs a QA review reports. Each one starts when the reviewed task is Done. Follow-ups that need a decision wait in Planning."
+      },
       "tokenBudget": {
         "label": "Token budget",
         "description": "Pauses a task when it reaches this many tokens. Leave blank for no budget. Counts input and output tokens; cache reads, which are part of input, count at a tenth. A warning is sent once when a task reaches 80%. Checked before every model request. Applies to planning, coding and QA sessions on both the Vercel AI SDK and Claude Code engines. Does not apply to spec creation, insights or other runners.",
