@@ -41,6 +41,7 @@ import {
 } from './verify-gate';
 import { delay, iterateSubtasks } from './subtask-iterator';
 import { pauseForRateLimit } from './pause-handler';
+import { decisionNeededMessage, findOpenDecision, readDecisionRequestFrom, recordDecisionsInSpec } from './owner-decision';
 import { findOpenBlockers, planBlockedMessage, readPlanBlockersFrom } from './plan-blockers';
 import type { SubtaskIteratorConfig, SubtaskResult } from './subtask-iterator';
 
@@ -257,6 +258,9 @@ export class BuildOrchestrator extends EventEmitter {
     const startTime = Date.now();
 
     try {
+      // zeenha fork: before planning, so a new plan follows the user's answers too.
+      await recordDecisionsInSpec(this.config.specDir, this.config.sourceSpecDir);
+
       // Determine starting phase
       const isFirstRun = await this.isFirstRun();
 
@@ -316,6 +320,16 @@ export class BuildOrchestrator extends EventEmitter {
         this.emitTyped('log', message);
         return this.buildOutcome(false, Date.now() - startTime, message);
       }
+
+      // zeenha fork: the plan asks something only the user can answer (owner-decision.ts).
+      const decision = await findOpenDecision(this.config.specDir, this.config.sourceSpecDir);
+      if (decision) {
+        const message = decisionNeededMessage(decision);
+        this.emitTyped('log', message);
+        return this.buildOutcome(false, Date.now() - startTime, message);
+      }
+      // zeenha fork: starting again is how the user unblocks a blocked subtask.
+      await this.resetSubtaskStatuses(['blocked']);
 
       // Coding phase
       const codingResult = await this.runCodingPhase();
@@ -422,12 +436,16 @@ export class BuildOrchestrator extends EventEmitter {
       if (result.structuredOutput) {
         const structuredPlanPath = join(this.config.specDir, 'implementation_plan.json');
         try {
-          // zeenha fork: the output schema has no blocked_by, so keep the planner's from the file.
+          // zeenha fork: the output schema has no blocked_by or needs_decision, so keep the
+          // planner's from the file.
           const blockers = await readPlanBlockersFrom(this.config.specDir);
           const blockedBy = blockers.map((b) => ({ spec_id: b.specId, reason: b.reason }));
-          const structuredPlan = blockers.length > 0
-            ? { ...result.structuredOutput, blocked_by: blockedBy }
-            : result.structuredOutput;
+          const decision = await readDecisionRequestFrom(this.config.specDir);
+          const structuredPlan = {
+            ...result.structuredOutput,
+            ...(blockers.length > 0 ? { blocked_by: blockedBy } : {}),
+            ...(decision ? { needs_decision: decision } : {}),
+          };
           await writeFile(structuredPlanPath, JSON.stringify(structuredPlan, null, 2));
           this.emitTyped('log', 'Wrote implementation plan from structured output (schema-guaranteed)');
         } catch {
@@ -548,6 +566,15 @@ export class BuildOrchestrator extends EventEmitter {
 
     if (iteratorResult.cancelled) {
       return { success: false, error: 'Build cancelled' };
+    }
+
+    if (iteratorResult.blockedSubtask) {
+      const { id, reason } = iteratorResult.blockedSubtask;
+      const decision = await findOpenDecision(this.config.specDir, this.config.sourceSpecDir);
+      return {
+        success: false,
+        error: decision ? decisionNeededMessage(decision) : `Subtask ${id} is blocked: ${reason ?? 'no reason was given'}`,
+      };
     }
 
     const stuckError = codingPhaseError(iteratorResult, MAX_SUBTASK_RETRIES);
@@ -765,7 +792,7 @@ export class BuildOrchestrator extends EventEmitter {
    * with subtasks pre-set to "completed". Since no coding has happened yet,
    * all statuses must be "pending" for the coding phase to execute.
    */
-  private async resetSubtaskStatuses(): Promise<void> {
+  private async resetSubtaskStatuses(only?: readonly string[]): Promise<void> {
     const planPath = join(this.config.specDir, 'implementation_plan.json');
     try {
       const raw = await readFile(planPath, 'utf-8');
@@ -776,7 +803,7 @@ export class BuildOrchestrator extends EventEmitter {
       for (const phase of plan.phases) {
         if (!Array.isArray(phase.subtasks)) continue;
         for (const subtask of phase.subtasks) {
-          if (subtask.status !== 'pending') {
+          if (only ? only.includes(subtask.status) : subtask.status !== 'pending') {
             subtask.status = 'pending';
             updated = true;
           }
@@ -785,7 +812,9 @@ export class BuildOrchestrator extends EventEmitter {
 
       if (updated) {
         await writeFile(planPath, JSON.stringify(plan, null, 2));
-        this.emitTyped('log', 'Reset all subtask statuses to "pending" after planning');
+        this.emitTyped('log', only
+          ? `Reset ${only.join('/')} subtasks to "pending"`
+          : 'Reset all subtask statuses to "pending" after planning');
       }
     } catch {
       // Non-fatal: validation will catch any plan issues

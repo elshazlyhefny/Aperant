@@ -49,6 +49,7 @@ import { TaskLogs } from './TaskLogs';
 import { TaskFiles } from './TaskFiles';
 import { TaskUsage } from './TaskUsage';
 import { TaskDeliveryReceipts } from './TaskDeliveryReceipts';
+import { OwnerDecisionPanel } from './OwnerDecisionPanel';
 import { TokenBudgetBanner } from './TokenBudgetBanner';
 import { TaskReview } from './TaskReview';
 import { TaskVerificationEvidence } from './TaskVerificationEvidence';
@@ -490,6 +491,13 @@ function TaskDetailModalContent({ open, task, onOpenChange, onSwitchToTerminals,
               {task.status === 'human_review' && task.reviewReason === 'token_budget' && (
                 <div className="mt-3">
                   <TokenBudgetBanner task={task} />
+                </div>
+              )}
+
+              {/* zeenha fork: a build that stopped on a question for the user */}
+              {(task.status === 'error' || (task.status === 'human_review' && task.reviewReason === 'errors')) && (
+                <div className="mt-3 empty:hidden">
+                  <OwnerDecisionPanel task={task} />
                 </div>
               )}
 

@@ -37,6 +37,7 @@ export const IPC_CHANNELS = {
   TASK_LOAD_IMAGE_THUMBNAIL: 'task:loadImageThumbnail',
   TASK_CHECK_WORKTREE_CHANGES: 'task:checkWorktreeChanges',
   TASK_RESET_PLAN: 'task:resetPlan',  // zeenha fork: discard a failed task's plan (Re-plan)
+  TASK_GET_OPEN_DECISION: 'task:getOpenDecision',  // zeenha fork: the question a stopped task waits on
   // zeenha fork: send a PR's failing CI / review feedback back to the task's agent
   TASK_PR_FEEDBACK_GET: 'task:prFeedback:get',
   TASK_PR_FOLLOWUP_START: 'task:prFollowUp:start',  // (taskId, itemIds, expectedHeadSha) - IDs and a revision only, never text

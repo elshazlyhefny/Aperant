@@ -810,6 +810,14 @@
       "body": "« {{title}} » a utilisé {{used}} sur {{limit}} tokens du budget"
     }
   },
+  "ownerDecision": {
+    "title": "Cette tâche attend votre décision",
+    "recommended": "{{option}} (recommandé)",
+    "otherPlaceholder": "Ou écrivez une autre réponse",
+    "send": "Envoyer",
+    "hint": "Votre réponse est enregistrée avec la tâche, puis la tâche redémarre. Une réponse autre que celle recommandée peut d'abord créer un nouveau plan.",
+    "saveFailed": "Impossible d'enregistrer votre réponse"
+  },
   "tokenBudgetBanner": {
     "title": "En pause : budget de tokens atteint",
     "usage": "En pause : {{used}} sur {{limit}} tokens utilisés",

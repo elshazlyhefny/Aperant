@@ -7,7 +7,7 @@
  */
 import '@testing-library/jest-dom/vitest';
 import { render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
@@ -42,7 +42,19 @@ const task = (o: Record<string, unknown>) =>
     createdAt: new Date(), updatedAt: new Date(), ...o,
   }) as never;
 
+const getOpenDecision = vi.fn();
+beforeEach(() => {
+  getOpenDecision.mockResolvedValue({ success: true, data: null });
+  (window as unknown as { electronAPI: unknown }).electronAPI = { getOpenDecision };
+});
+
 describe('TaskDetailModal', () => {
+  it('a failed task that waits for a decision shows the question', async () => {
+    getOpenDecision.mockResolvedValue({ success: true, data: { question: 'Refuse or keep?', options: [] } });
+    render(<TaskDetailModal open task={task({ status: 'error' })} onOpenChange={() => {}} />);
+    expect(await screen.findByText('Refuse or keep?')).toBeInTheDocument();
+  });
+
   it('a failed task shows the Failed panel and no Create PR', () => {
     render(<TaskDetailModal open task={task({ status: 'error', failureReason: 'boom' })} onOpenChange={() => {}} />);
     expect(screen.getByTestId('failed-task-panel')).toBeInTheDocument();

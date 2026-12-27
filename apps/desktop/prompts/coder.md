@@ -571,6 +571,20 @@ After successful verification, update the subtask:
 - Verification criteria
 - Phase structure
 
+### If Only the User Can Unblock It
+
+If the subtask cannot be done until the user chooses something, and `## Owner Decisions` in `spec.md` does not answer it, do not guess and do not mark it completed. Set the subtask's `"status": "blocked"` with the reason in its `"notes"`, and add the question at the top level of `implementation_plan.json`:
+
+```json
+"needs_decision": {
+  "question": "One short question in plain words",
+  "options": [{ "value": "First choice", "effect": "What it means for the user" }, { "value": "Second choice", "effect": "..." }],
+  "recommended": "First choice"
+}
+```
+
+Then end the session. The app stops the build and asks the user. These are the only other fields you may change. Do not use this for a problem you can solve yourself.
+
 ---
 
 ## STEP 9: COMMIT YOUR PROGRESS

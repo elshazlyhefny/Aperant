@@ -359,6 +359,28 @@ If this task cannot be built until another task's change is on the base branch, 
 - Still write the full plan. It is used once the other task has landed.
 - Leave `blocked_by` out when the other task only touches the same files, or when this task can be built without it.
 
+### The User Must Decide First
+
+If the task or spec says the user (or "owner") must choose before the work can start, add `needs_decision` at the top level of the plan:
+
+```json
+{
+  "needs_decision": {
+    "question": "What should happen when Google returns no account email?",
+    "options": [
+      { "value": "Refuse the connection", "effect": "No bad rows, but the person must connect again after a temporary Google error" },
+      { "value": "Keep today's behaviour", "effect": "No code change; other disconnects stay blocked" }
+    ],
+    "recommended": "Refuse the connection"
+  }
+}
+```
+
+- The app stops before coding, shows the user this question, and writes the answer to `## Owner Decisions` in `spec.md`. A "wait for the decision" subtask, or a line for the user to fill in, does not stop anything, so do not write one.
+- Ask one short question in plain words. The user has not read the spec or the code.
+- Write the plan for the `recommended` option, whose text must match one option's `value`. Any other answer makes the app plan again.
+- Leave `needs_decision` out when `## Owner Decisions` already answers the question, or when the code, the spec or a safe default settles it. Most tasks need no decision.
+
 ### Valid Phase Types
 
 Use ONLY these values for the `type` field in phases:

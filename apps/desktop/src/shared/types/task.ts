@@ -4,6 +4,7 @@
 
 import type { TaskAgentMode, TaskAgentSelection, ThinkingLevel, PhaseModelConfig, PhaseThinkingConfig } from './settings';
 import type { ExecutionPhase as ExecutionPhaseType, CompletablePhase } from '../constants/phase-protocol';
+import type { OwnerDecision } from '../utils/owner-decision';
 
 export type TaskStatus = 'backlog' | 'queue' | 'in_progress' | 'ai_review' | 'human_review' | 'done' | 'pr_created' | 'error';
 
@@ -190,6 +191,8 @@ export type TaskCategory =
   | 'testing';
 
 export interface TaskMetadata {
+  /** zeenha fork: the user's answers to questions a plan asked (shared/utils/owner-decision.ts). */
+  ownerDecisions?: OwnerDecision[];
   /** zeenha fork: token budget in tokens (input+output). 0 on a task = unlimited override of the project limit. */
   tokenBudget?: number;
   // Origin tracking
