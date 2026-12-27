@@ -129,6 +129,8 @@ Ready for implementation.
 
 If the task cannot be built until another task's change is on the base branch, also add `"blocked_by": [{ "spec_id": "[that task's spec folder name]", "reason": "[what is missing]" }]` at the top level. The app then stops before coding. Otherwise leave it out.
 
+If the task says the user must choose something before the work can start, add `"needs_decision": { "question": "[one short, plain question]", "options": [{ "value": "[choice]", "effect": "[what it means]" }], "recommended": "[the choice this plan implements]" }` at the top level. The app then stops and asks the user. Do not write a "wait for the decision" subtask, and leave it out when `## Owner Decisions` in `spec.md` already answers it.
+
 ---
 
 ## CRITICAL RULES

@@ -810,6 +810,14 @@
       "body": "\"{{title}}\" has used {{used}} of {{limit}} budget tokens"
     }
   },
+  "ownerDecision": {
+    "title": "This task needs your decision",
+    "recommended": "{{option}} (recommended)",
+    "otherPlaceholder": "Or write another answer",
+    "send": "Send",
+    "hint": "Your answer is saved with the task, and the task starts again. An answer other than the recommended one may make a new plan first.",
+    "saveFailed": "Could not save your answer"
+  },
   "tokenBudgetBanner": {
     "title": "Paused: token budget reached",
     "usage": "Paused: {{used}} of {{limit}} tokens used",

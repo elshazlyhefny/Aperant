@@ -36,6 +36,13 @@ describe('agent prompts', () => {
     expect(prompt('spec_quick.md')).toContain('"blocked_by": [');
   });
 
+  it('planner, quick spec and coder: ask the user through needs_decision', () => {
+    for (const name of ['planner.md', 'spec_quick.md', 'coder.md']) {
+      expect(prompt(name)).toContain('"needs_decision":');
+      expect(prompt(name)).toContain('## Owner Decisions');
+    }
+  });
+
   it('leaves full suites to CI in every build agent', () => {
     expect(prompt('coder.md')).toContain('Run only the tests that cover the code you changed');
     expect(prompt('planner.md')).toContain('Name the related tests, not the whole suite');

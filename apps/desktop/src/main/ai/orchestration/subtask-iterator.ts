@@ -69,6 +69,8 @@ export interface SubtaskIteratorResult {
   stuckSubtasks: string[];
   /** Whether iteration was cancelled */
   cancelled: boolean;
+  /** zeenha fork: a subtask its coder marked `blocked`; the iteration stopped there. */
+  blockedSubtask?: { id: string; reason?: string };
 }
 
 /** Single subtask result for internal tracking */
@@ -242,6 +244,10 @@ export async function iterateSubtasks(
         await ensureSubtaskMarkedCompleted(config.specDir, subtask.id);
       }
 
+      // zeenha fork: a coder that cannot go on marks its subtask `blocked`. That
+      // used to be overwritten with "completed" and QA got a branch with no work.
+      const blocked = await findBlockedSubtask(config.specDir, subtask.id);
+
       // Re-stamp executionPhase on the worktree plan after the coder session.
       // The coder model's Edit/Write calls can overwrite executionPhase with a
       // stale value (read before persistPlanPhaseSync ran). Since the model is
@@ -259,6 +265,10 @@ export async function iterateSubtasks(
         extractInsightsAfterSession(config, subtask, result).then((insights) => {
           if (insights) config.onInsightsExtracted?.(subtask.id, insights);
         }).catch(() => { /* insight extraction is non-blocking */ });
+      }
+
+      if (blocked) {
+        return { totalSubtasks, completedSubtasks, stuckSubtasks, cancelled: false, blockedSubtask: blocked };
       }
     }
 
@@ -309,7 +319,7 @@ async function ensureSubtaskMarkedCompleted(
         }
 
         // Mark this specific subtask as completed if it isn't already
-        if (subtask.id === subtaskId && subtask.status !== 'completed') {
+        if (subtask.id === subtaskId && subtask.status !== 'completed' && subtask.status !== 'blocked') {
           subtask.status = 'completed';
           (subtask as PlanSubtask & { completed_at?: string }).completed_at =
             new Date().toISOString();
@@ -324,6 +334,18 @@ async function ensureSubtaskMarkedCompleted(
   } catch {
     // Non-fatal: if we can't update the plan the loop will retry or mark stuck
   }
+}
+
+/** zeenha fork: the subtask when its coder marked it `blocked`, with the note it left. */
+async function findBlockedSubtask(
+  specDir: string,
+  subtaskId: string,
+): Promise<{ id: string; reason?: string } | undefined> {
+  const plan = await loadImplementationPlan(specDir);
+  const subtask = plan?.phases.flatMap((phase) => phase.subtasks ?? []).find((s) => s.id === subtaskId);
+  if (subtask?.status !== 'blocked') return undefined;
+  const notes = (subtask as PlanSubtask & { notes?: unknown }).notes;
+  return { id: subtaskId, ...(typeof notes === 'string' && notes.trim() ? { reason: notes.trim() } : {}) };
 }
 
 /**

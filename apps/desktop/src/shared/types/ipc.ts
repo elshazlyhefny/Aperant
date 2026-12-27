@@ -177,6 +177,7 @@ import type {
 } from '../../preload/api/modules/github-api';
 import type { APIProfile, ProfilesFile, TestConnectionResult, DiscoverModelsResult } from './profile';
 import type { ProviderAccount, ProviderAccountView } from './provider-account';
+import type { OwnerDecisionRequest } from '../utils/owner-decision';
 
 // ============================================
 // Branch Types
@@ -255,6 +256,7 @@ export interface ElectronAPI extends ScheduleAPI {
   checkWorktreeChanges: (taskId: string) => Promise<IPCResult<{ hasChanges: boolean; worktreePath?: string; changedFileCount?: number }>>;
   /** zeenha fork: discard a failed task's plan so the next start plans again. */
   resetTaskPlan: (taskId: string) => Promise<IPCResult>;
+  getOpenDecision: (taskId: string) => Promise<IPCResult<OwnerDecisionRequest | null>>;
 
   // Workspace management (for human review)
   // Per-spec architecture: Each spec has its own worktree at .worktrees/{spec-name}/

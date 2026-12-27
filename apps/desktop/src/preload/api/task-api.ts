@@ -21,6 +21,7 @@ import type {
   ImageAttachment
 } from '../../shared/types';
 import type { DeliveryReceipt } from '../../shared/types/delivery-receipt';
+import type { OwnerDecisionRequest } from '../../shared/utils/owner-decision';
 import type { TaskVerificationEvidenceView } from '../../shared/types/verification-evidence';
 import type { TaskRunMetrics, ProjectRunMetrics } from '../../shared/types/run-metrics';
 import type { TaskQueueState, DaemonStopResultEvent, QueueWaitDiagnosticsResult } from '../../shared/types/task-queue';
@@ -63,6 +64,7 @@ export interface TaskAPI {
   checkWorktreeChanges: (taskId: string) => Promise<IPCResult<{ hasChanges: boolean; worktreePath?: string; changedFileCount?: number }>>;
   /** zeenha fork: discard a failed task's plan so the next start plans again. */
   resetTaskPlan: (taskId: string) => Promise<IPCResult>;
+  getOpenDecision: (taskId: string) => Promise<IPCResult<OwnerDecisionRequest | null>>;
 
   // Image Operations
   loadImageThumbnail: (projectPath: string, specId: string, imagePath: string) => Promise<IPCResult<string>>;
@@ -181,6 +183,9 @@ export const createTaskAPI = (): TaskAPI => ({
   // Worktree Change Detection
   checkWorktreeChanges: (taskId: string): Promise<IPCResult<{ hasChanges: boolean; worktreePath?: string; changedFileCount?: number }>> =>
     ipcRenderer.invoke(IPC_CHANNELS.TASK_CHECK_WORKTREE_CHANGES, taskId),
+
+  getOpenDecision: (taskId: string): Promise<IPCResult<OwnerDecisionRequest | null>> =>
+    ipcRenderer.invoke(IPC_CHANNELS.TASK_GET_OPEN_DECISION, taskId),
 
   resetTaskPlan: (taskId: string): Promise<IPCResult> =>
     ipcRenderer.invoke(IPC_CHANNELS.TASK_RESET_PLAN, taskId),

@@ -15,6 +15,7 @@ import { getToolPath } from '../../cli-tool-manager';
 import { getIsolatedGitEnv } from '../../utils/git-isolation';
 import { taskStateManager } from '../../task-state-manager';
 import { applyTokenBudget, createTaskSpec, generateTitleWithFallback, sanitizeThinkingLevels } from './create-task';
+import { findOpenTaskDecision } from './open-decision';
 import { canResetPlan, resetPlanFiles } from './reset-plan';
 import { taskSpecDirs } from '../../task-failure-facts';
 import { taskQueueManager } from '../../task-queue-manager';
@@ -505,6 +506,14 @@ export function registerTaskCRUDHandlers(agentManager: AgentManager): void {
       }
     }
   );
+
+  /** zeenha fork: the question a stopped task is waiting on, or null. */
+  ipcMain.handle(IPC_CHANNELS.TASK_GET_OPEN_DECISION, async (_, taskId: string) => {
+    const { task, project } = findTaskAndProject(taskId);
+    if (!task || !project) return { success: false, error: 'Task not found' };
+    const specDirs = taskSpecDirs(project.path, getSpecsDir(project.autoBuildPath), task.specId);
+    return { success: true, data: findOpenTaskDecision(specDirs) };
+  });
 
   /**
    * zeenha fork: Re-plan a failed task. Discards its plan (every copy) so the
