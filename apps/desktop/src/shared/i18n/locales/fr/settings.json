@@ -488,7 +488,7 @@
       },
       "autoCleanupMergedWorktrees": {
         "label": "Nettoyer les worktrees après la fusion",
-        "description": "Supprimer le worktree et la branche locale d'une tâche une fois sa pull request fusionnée. Un worktree avec des changements non commités, ou des commits faits après la fusion, est conservé."
+        "description": "Supprimer le worktree et la branche locale d'une tâche une fois son travail fusionné, par sa propre pull request ou dans une autre. Un worktree avec des changements non commités, ou des commits faits après la fusion, est conservé."
       },
       "autoCreatePullRequests": {
         "label": "Ouvrir les pull requests automatiquement",

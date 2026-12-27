@@ -28,11 +28,14 @@ interface Fixture {
   deletable?: { ok: boolean; detail?: string };
   removeOk?: boolean;
   settings?: Project['settings'];
+  status?: Task['status'];
+  fetched?: boolean;
+  landed?: string[]; // commits the base branch got through a merge
 }
 
 function setup(f: Fixture = {}) {
   const project = { id: 'p1', path: '/repo', settings: f.settings ?? {} } as unknown as Project;
-  const task = { id: 't1', specId: '016-keep-focus', metadata: { prUrl: 'prUrl' in f ? f.prUrl : PR } } as unknown as Task;
+  const task = { id: 't1', specId: '016-keep-focus', status: f.status ?? 'pr_created', metadata: { prUrl: 'prUrl' in f ? f.prUrl : PR } } as unknown as Task;
   const running = [...(f.running ?? [false, false])];
   const deps: MergedCleanupDeps = {
     listProjects: () => [project],
@@ -45,6 +48,9 @@ function setup(f: Fixture = {}) {
     headCommit: vi.fn(async () => ('head' in f ? (f.head ?? null) : HEAD)),
     branchTip: vi.fn(async () => ('branch' in f ? (f.branch ?? null) : HEAD)),
     isInPullRequest: vi.fn(async () => ('inPr' in f ? (f.inPr ?? null) : true)),
+    baseBranch: vi.fn(async () => 'main'),
+    fetchBase: vi.fn(async () => f.fetched ?? true),
+    wasMergedInto: vi.fn(async (_path, commit, ref) => ref === 'refs/remotes/origin/main' && (f.landed ?? []).includes(commit)),
     ensureDeletable: vi.fn(async () => f.deletable ?? { ok: true }),
     dockerVolumesFor: vi.fn(() => []),
     removeDockerVolumes: vi.fn(async () => undefined),
@@ -185,6 +191,39 @@ describe('cleanupMergedWorktrees', () => {
       expect(await run()).toEqual([]);
       expect(deps.prState).not.toHaveBeenCalled();
     }
+  });
+
+  // One batch PR for many tasks records no PR on them: 34 such worktrees once filled a disk.
+  describe('a Done task with no PR of its own', () => {
+    const batched: Fixture = { prUrl: undefined, status: 'done', landed: [HEAD] };
+
+    it.each<[string, Fixture]>([
+      ['the worktree', {}],
+      ['a left-behind branch', { worktree: null }],
+      ['a leftover folder', { real: false }],
+    ])('removes %s once its branch landed in another merge', async (_name, over) => {
+      const { deps, run } = setup({ ...batched, ...over });
+      const [outcome] = await run();
+      expect(outcome.status).toBe('removed');
+      expect(outcome.prUrl).toBeUndefined();
+      expect(deps.prState).not.toHaveBeenCalled();
+    });
+
+    it.each<[string, Fixture, string | undefined]>([
+      ['its branch has not landed', { landed: [] }, 'not_merged'],
+      ['the base branch could not be fetched', { fetched: false }, 'not_merged'],
+      ['its branch is gone, so nothing proves it landed', { branch: null }, 'not_merged'],
+      ['the worktree has commits the merge lacks', { head: 'b'.repeat(40) }, 'kept'],
+      ['the worktree has uncommitted changes', { dirty: true }, 'kept'],
+      ['an agent is running', { running: [true] }, 'kept'],
+      ['the task is not Done', { status: 'human_review' }, undefined],
+      ['only a branch is left and it has not landed', { worktree: null, landed: [] }, undefined],
+    ])('deletes nothing when %s', async (_name, over, status) => {
+      const { deps, run } = setup({ ...batched, ...over });
+      expect((await run())[0]?.status).toBe(status);
+      expect(deps.remove).not.toHaveBeenCalled();
+      expect(deps.deleteBranch).not.toHaveBeenCalled();
+    });
   });
 
   it('does nothing in a project that turned the setting off', async () => {

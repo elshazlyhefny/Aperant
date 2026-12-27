@@ -623,7 +623,7 @@ export interface WorktreeListItem {
 /**
  * Result of listing all spec worktrees
  */
-/** zeenha fork: result of removing worktrees whose PR merged (main/worktree-auto-cleanup.ts). */
+/** zeenha fork: result of removing worktrees whose work landed (main/worktree-auto-cleanup.ts). */
 export type MergedCleanupStatus = 'removed' | 'kept' | 'not_merged';
 
 export type KeptReason =
@@ -639,7 +639,8 @@ export interface MergedCleanupOutcome {
   projectId: string;
   taskId: string;
   specId: string;
-  prUrl: string;
+  /** Missing when the task landed inside another pull request. */
+  prUrl?: string;
   status: MergedCleanupStatus;
   reason?: KeptReason;
   detail?: string;

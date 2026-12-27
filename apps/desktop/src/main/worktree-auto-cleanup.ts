@@ -1,5 +1,5 @@
 /**
- * zeenha fork: remove a task's worktree once its pull request has MERGED.
+ * zeenha fork: remove a task's worktree once its work has landed.
  *
  * Nothing used to clean up after a merge: a worktree went away only when its
  * task was deleted, so merged ones piled up (50 on one laptop, most of them
@@ -7,12 +7,15 @@
  * only when every check below holds, and otherwise keeps it and says why:
  *
  *   1. the task has a recorded PR URL and GitHub reports it MERGED
- *      (a closed-but-unmerged PR is not merged)
+ *      (a closed-but-unmerged PR is not merged). A Done task with no recorded
+ *      PR counts when its branch was merged into the base branch as part of
+ *      something else, such as one batch PR for many tasks: one such PR left
+ *      34 worktrees behind and filled a disk
  *   2. no agent is running on the task
  *   3. the worktree has no uncommitted changes (Aperant's own `.auto-claude`
  *      files excepted, the same exclusion Create PR uses)
- *   4. the worktree's HEAD is exactly the PR's head commit, so nothing was
- *      committed after the merge
+ *   4. the worktree's HEAD is in the PR (or, with no PR, in the base branch),
+ *      so nothing was committed after the merge
  *
  * Check 3 carries the most weight: `cleanupWorktree` deletes the directory by
  * hand (a plain `git worktree remove` fails on Windows), so it would take
@@ -55,6 +58,11 @@ export interface MergedCleanupDeps {
   branchTip(projectPath: string, branch: string): Promise<string | null>;
   /** Is `commit` the PR's head or an ancestor of it? Null when it cannot be told. */
   isInPullRequest(projectPath: string, commit: string, prUrl: string, prHead: string): Promise<boolean | null>;
+  baseBranch(project: Project, specId: string): Promise<string>;
+  /** Update `origin/<branch>`; false when it could not be fetched. */
+  fetchBase(projectPath: string, branch: string): Promise<boolean>;
+  /** Did `commit` reach `baseRef` through a merge? */
+  wasMergedInto(projectPath: string, commit: string, baseRef: string): Promise<boolean>;
   /** Make every file in the folder deletable BEFORE anything is deleted; false (with why) if that is not possible. */
   ensureDeletable(worktreePath: string, projectPath: string): Promise<{ ok: boolean; detail?: string }>;
   remove(args: { worktreePath: string; projectPath: string; specId: string }): Promise<{ success: boolean; warnings: string[] }>;
@@ -70,7 +78,7 @@ export interface MergedCleanupDeps {
 }
 
 /**
- * Decide and act for every task with a recorded PR and a worktree, in one
+ * Decide and act for every task that may have landed and has a worktree, in one
  * project or all of them. Never throws; every task gets an outcome.
  */
 export async function cleanupMergedWorktrees(
@@ -85,6 +93,7 @@ export async function cleanupMergedWorktrees(
 
   for (const project of projects) {
     let removedAny = false;
+    const fetched = new Map<string, Promise<boolean>>();
     // A failing prune must never turn a removed worktree into cleanup_failed.
     const prune = (specId: string) => {
       try {
@@ -96,7 +105,7 @@ export async function cleanupMergedWorktrees(
 
     for (const task of deps.listTasks(project.id)) {
       const prUrl = task.metadata?.prUrl;
-      if (!prUrl) continue;
+      if (!prUrl && task.status !== 'done') continue;
       const worktreePath = deps.findWorktree(project.path, task.specId);
       const branchName = `auto-claude/${task.specId}`;
 
@@ -110,10 +119,10 @@ export async function cleanupMergedWorktrees(
         const orphanTip = await deps.branchTip(project.path, branchName);
         if (!orphanTip) continue;
         try {
-          const pr = await deps.prState(prUrl, project.path);
-          if (!pr || pr.state !== 'MERGED') continue; // nothing to report for a branch alone
+          const landing = await readLanding(deps, project, task, fetched);
+          if (landing.state !== 'merged') continue; // nothing to report for a branch alone
           if (deps.isRunning(task.id)) continue;
-          const merged = await deps.isInPullRequest(project.path, orphanTip, prUrl, pr.headRefOid);
+          const merged = await landing.contains(orphanTip);
           if (merged !== true) {
             if (merged === false) keep('commits_after_merge');
             continue;
@@ -133,12 +142,12 @@ export async function cleanupMergedWorktrees(
       }
 
       try {
-        const pr = await deps.prState(prUrl, project.path);
-        if (!pr) {
+        const landing = await readLanding(deps, project, task, fetched);
+        if (landing.state === 'unreadable') {
           keep('pr_unreadable');
           continue;
         }
-        if (pr.state !== 'MERGED') {
+        if (landing.state === 'not_merged') {
           outcomes.push({ ...base, status: 'not_merged' });
           continue;
         }
@@ -172,13 +181,13 @@ export async function cleanupMergedWorktrees(
             continue;
           }
         } else {
-          tip = await deps.branchTip(project.path, `auto-claude/${task.specId}`);
+          tip = await deps.branchTip(project.path, branchName);
         }
 
         // Nothing unmerged: the tip is the PR's head or behind it (commits can
         // be added to a PR on GitHub, by a person or the merge queue).
         if (tip) {
-          const merged = await deps.isInPullRequest(project.path, tip, prUrl, pr.headRefOid);
+          const merged = await landing.contains(tip);
           if (merged === null) {
             keep('pr_unreadable');
             continue;
@@ -222,6 +231,43 @@ export async function cleanupMergedWorktrees(
   }
 
   return outcomes;
+}
+
+interface Landing {
+  state: 'merged' | 'not_merged' | 'unreadable';
+  /** Is `commit` part of what landed? Null when it cannot be told. */
+  contains(commit: string): Promise<boolean | null>;
+}
+
+/** How the task's work landed: through its own PR, or, with none recorded, inside another merge. */
+async function readLanding(
+  deps: MergedCleanupDeps,
+  project: Project,
+  task: Task,
+  fetched: Map<string, Promise<boolean>>,
+): Promise<Landing> {
+  const prUrl = task.metadata?.prUrl;
+  if (prUrl) {
+    const pr = await deps.prState(prUrl, project.path);
+    return {
+      state: !pr ? 'unreadable' : pr.state === 'MERGED' ? 'merged' : 'not_merged',
+      contains: async (commit) => (pr ? deps.isInPullRequest(project.path, commit, prUrl, pr.headRefOid) : null),
+    };
+  }
+
+  const notMerged: Landing = { state: 'not_merged', contains: async () => false };
+  // Without its branch there is nothing to prove that the work landed.
+  const branchTip = await deps.branchTip(project.path, `auto-claude/${task.specId}`);
+  if (!branchTip) return notMerged;
+  const base = await deps.baseBranch(project, task.specId);
+  let fetch = fetched.get(base);
+  if (!fetch) {
+    fetch = deps.fetchBase(project.path, base);
+    fetched.set(base, fetch);
+  }
+  if (!(await fetch)) return notMerged;
+  const contains = (commit: string) => deps.wasMergedInto(project.path, commit, `refs/remotes/origin/${base}`);
+  return { state: (await contains(branchTip)) ? 'merged' : 'not_merged', contains };
 }
 
 // =============================================================================
