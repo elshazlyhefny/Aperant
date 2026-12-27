@@ -94,19 +94,19 @@ export async function writeFileAtomic(
  *
  * @param filepath - Target file path
  * @param data - Data to write (string or Buffer)
- * @param encoding - File encoding (default: 'utf-8')
+ * @param options - File encoding (default: 'utf-8'), or encoding and mode
  */
 export function writeFileAtomicSync(
   filepath: string,
   data: string | Buffer,
-  encoding: BufferEncoding = 'utf-8'
+  options: BufferEncoding | { encoding?: BufferEncoding; mode?: number } = 'utf-8'
 ): void {
   const absolutePath = path.resolve(filepath);
   const dir = path.dirname(absolutePath);
   const tempSuffix = randomBytes(8).toString('hex');
   const tempPath = path.join(dir, `.${path.basename(absolutePath)}.tmp.${tempSuffix}`);
   try {
-    writeFileSync(tempPath, data, encoding);
+    writeFileSync(tempPath, data, options);
     renameSync(tempPath, absolutePath);
   } catch (err) {
     try { unlinkSync(tempPath); } catch { /* ignore cleanup */ }

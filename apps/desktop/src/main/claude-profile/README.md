@@ -51,6 +51,9 @@ This does not change how the Claude CLI stores its own credentials.
 - `loadProfileStore(storePath: string): ProfileStoreData | null` - Loads profiles from disk
 - `saveProfileStore(storePath: string, data: ProfileStoreData): void` - Saves profiles to disk
 
+Saves go through a temporary file and also write `claude-profiles.json.bak`. When the main file cannot
+be read, the backup is loaded and the damaged content is kept in `claude-profiles.json.damaged`.
+
 **Constants:**
 - `STORE_VERSION` - Current storage format version
 - `DEFAULT_AUTO_SWITCH_SETTINGS` - Default auto-switch configuration
