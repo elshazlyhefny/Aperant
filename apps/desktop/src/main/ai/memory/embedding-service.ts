@@ -216,15 +216,23 @@ interface OllamaTagsResponse {
   models: Array<{ name: string }>;
 }
 
+// zeenha fork: Ollama can answer 500 for a moment while it is running. One such answer
+// used to disable semantic memory for the whole app session.
+const OLLAMA_PROBE_ATTEMPTS = 3;
+const OLLAMA_PROBE_RETRY_MS = 500;
+
 async function checkOllamaAvailable(baseUrl = OLLAMA_BASE_URL): Promise<OllamaTagsResponse | null> {
   try {
     // CodeQL: file data in outbound request - validate baseUrl is a string pointing to localhost
     const safeBaseUrl = typeof baseUrl === 'string' && baseUrl.length > 0 ? baseUrl : OLLAMA_BASE_URL;
-    const response = await fetch(`${safeBaseUrl}/api/tags`, {
-      signal: AbortSignal.timeout(2000),
-    });
-    if (!response.ok) return null;
-    return (await response.json()) as OllamaTagsResponse;
+    for (let attempt = 1; ; attempt++) {
+      const response = await fetch(`${safeBaseUrl}/api/tags`, {
+        signal: AbortSignal.timeout(2000),
+      });
+      if (response.ok) return (await response.json()) as OllamaTagsResponse;
+      if (response.status < 500 || attempt >= OLLAMA_PROBE_ATTEMPTS) return null;
+      await new Promise((resolve) => setTimeout(resolve, OLLAMA_PROBE_RETRY_MS));
+    }
   } catch {
     return null;
   }

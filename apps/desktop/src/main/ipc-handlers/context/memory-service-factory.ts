@@ -17,6 +17,10 @@ let _instance: MemoryServiceImpl | null = null;
 let _initPromise: Promise<MemoryServiceImpl> | null = null;
 let _embeddingProvider: string | null = null;
 let _retrieval: MemoryRetrievalDiagnostics | null = null;
+let _detectedAt = 0;
+
+/** zeenha fork: how often to look for an embedding provider again while there is none. */
+const REDETECT_INTERVAL_MS = 60_000;
 
 /**
  * zeenha fork: a key that could not be decrypted stays an `aperant-secret:v1:` envelope.
@@ -49,10 +53,21 @@ export function buildEmbeddingConfig(): EmbeddingConfig | undefined {
 /**
  * Get or create the singleton MemoryServiceImpl.
  * Initialization is lazy and idempotent — safe to call from multiple places.
+ *
+ * zeenha fork: without an embedding provider, memories are stored with hash vectors that
+ * semantic search cannot match. So that state is not kept for the whole session: a call at
+ * least a minute after the last detection builds the service again. The provider of an
+ * existing service never changes, so a vector is always stored under the model that made it.
  */
 export async function getMemoryService(): Promise<MemoryServiceImpl> {
-  if (_instance) return _instance;
-  if (_initPromise) return _initPromise;
+  const previous = _instance;
+  if (previous) {
+    if (_embeddingProvider !== 'none' || Date.now() - _detectedAt < REDETECT_INTERVAL_MS) return previous;
+  } else if (_initPromise) {
+    return _initPromise;
+  }
+  // Set before detection starts, so concurrent calls keep using the previous service.
+  _detectedAt = Date.now();
 
   const initPromise: Promise<MemoryServiceImpl> = (async () => {
     const db = await getMemoryClient();
@@ -66,6 +81,7 @@ export async function getMemoryService(): Promise<MemoryServiceImpl> {
     }
     return created.service;
   }).catch((error: unknown) => {
+    if (previous) return previous;
     if (_initPromise === initPromise) {
       // Only cache the safe code; the error message can contain a local path.
       _retrieval = { mode: 'not_detected', reason: 'init_failed' };
