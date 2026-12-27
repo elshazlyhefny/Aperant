@@ -241,6 +241,9 @@ describe('cleanupMergedWorktrees on a legacy .worktrees worktree (real git)', ()
       headCommit: worktreeHeadCommit,
       branchTip: branchTipInRepo,
       isInPullRequest: async () => true,
+      baseBranch: async () => 'main',
+      fetchBase: async () => false,
+      wasMergedInto: async () => false,
       ensureDeletable: ensureWorktreeDeletable,
       remove: ({ worktreePath, projectPath, specId: id }) =>
         cleanupWorktree({ worktreePath, projectPath, specId: id, deleteBranch: true, branchName: `auto-claude/${id}` }),

@@ -47,6 +47,9 @@ export function createMergedCleanupDeps(agentManager: AgentManager): MergedClean
     headCommit: worktreeHeadCommit,
     branchTip: branchTipInRepo,
     isInPullRequest: commitIsInPullRequest,
+    baseBranch: (project, specId) => resolveTaskBaseBranchAsync({ project, specId }),
+    fetchBase: fetchBaseBranch,
+    wasMergedInto: commitWasMergedInto,
     ensureDeletable: ensureWorktreeDeletable,
     // The branch is named explicitly: a leftover folder has no .git to read it from.
     remove: ({ worktreePath, projectPath, specId }) =>
@@ -86,7 +89,7 @@ function createMergedTaskSyncDeps(agentManager: AgentManager): MergedTaskSyncDep
 
 function logOutcomes(outcomes: MergedCleanupOutcome[]): void {
   for (const o of outcomes) {
-    if (o.status === 'removed') console.warn(`[MERGED_CLEANUP] removed worktree ${o.specId} (${o.prUrl})`);
+    if (o.status === 'removed') console.warn(`[MERGED_CLEANUP] removed worktree ${o.specId} (${o.prUrl ?? 'landed in another merge'})`);
     if (o.status === 'kept') console.warn(`[MERGED_CLEANUP] kept ${o.specId}: ${o.reason}${o.detail ? ` (${o.detail})` : ''}`);
   }
 }

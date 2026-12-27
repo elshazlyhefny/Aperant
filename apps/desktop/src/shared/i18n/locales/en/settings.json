@@ -488,7 +488,7 @@
       },
       "autoCleanupMergedWorktrees": {
         "label": "Clean up worktrees after merge",
-        "description": "Remove a task's worktree and local branch once its pull request has merged. A worktree with uncommitted changes, or commits made after the merge, is kept."
+        "description": "Remove a task's worktree and local branch once its work has merged, through its own pull request or inside another one. A worktree with uncommitted changes, or commits made after the merge, is kept."
       },
       "autoCreatePullRequests": {
         "label": "Open Pull Requests Automatically",

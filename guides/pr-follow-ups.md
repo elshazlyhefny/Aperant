@@ -139,7 +139,7 @@ The panel can show the feedback but keep **Send selected to agent** disabled. It
 
 ### A missing worktree
 
-Aperant removes a task's worktree and its local `auto-claude/<specId>` branch after the task's pull request is merged. This is controlled by the project setting `autoCleanupMergedWorktrees`, which is on by default. You may also have removed the worktree yourself.
+Aperant removes a task's worktree and its local `auto-claude/<specId>` branch after the task's pull request is merged. It does the same for a Done task with no pull request of its own, once its branch has been merged as part of another one. This is controlled by the project setting `autoCleanupMergedWorktrees`, which is on by default. You may also have removed the worktree yourself.
 
 Without the worktree there is nowhere to run the follow-up. Make the changes by hand on the branch, or create a new task for them.
 
