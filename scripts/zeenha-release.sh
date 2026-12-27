@@ -7,6 +7,9 @@
 #   scripts/zeenha-release.sh --install <AppImage>  install a build that already exists
 #   scripts/zeenha-release.sh --rollback            swap back to the previous install
 #
+# A release keeps the newest two AppImages in apps/desktop/dist and deletes the
+# older ones: 180 MB each, and they once filled the disk.
+#
 # APERANT_INSTALL_DIR overrides ~/Applications/aperant-zeenha. The AppArmor
 # profile is tied to that default path, so a real install must keep it.
 
@@ -18,6 +21,7 @@ PACKAGE_JSON="$DESKTOP_DIR/package.json"
 BRANCH=zeenha
 INSTALL_DIR="${APERANT_INSTALL_DIR:-$HOME/Applications/aperant-zeenha}"
 PREVIOUS_DIR="$INSTALL_DIR.previous"
+KEEP_BUILDS=2
 
 log() { printf '\n==> %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -106,6 +110,19 @@ install_appimage() {
   log "Installed $(installed_version "$INSTALL_DIR")"
 }
 
+# Matches only this script's own zeenha.N AppImages and orders them by N, so
+# nothing else in dist is ever deleted.
+prune_old_builds() {
+  local file
+  for file in "$DESKTOP_DIR"/dist/Aperant-*.AppImage; do
+    [[ "$file" =~ \.zeenha\.([0-9]+)-linux-x86_64\.AppImage$ ]] || continue
+    printf '%d\t%s\n' "${BASH_REMATCH[1]}" "$file"
+  done | sort -n | head -n "-$KEEP_BUILDS" | cut -f2- | while IFS= read -r file; do
+    log "Deleting old build $(basename "$file")"
+    rm -f -- "$file"
+  done
+}
+
 rollback() {
   [[ -d "$PREVIOUS_DIR" ]] || die "there is no previous install at $PREVIOUS_DIR"
   assert_app_stopped
@@ -153,9 +170,10 @@ release() {
 
   if [[ "$install" == no ]]; then
     log "Built $appimage (not installed)"
-    return
+  else
+    install_appimage "$appimage" "$to"
   fi
-  install_appimage "$appimage" "$to"
+  prune_old_builds || log "Could not delete the old builds in $DESKTOP_DIR/dist"
 }
 
 case "${1:-}" in
