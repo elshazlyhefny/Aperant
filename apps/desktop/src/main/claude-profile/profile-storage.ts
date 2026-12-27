@@ -3,12 +3,13 @@
  * Handles persistence of profile data to disk
  */
 
-import { chmodSync, existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs';
+import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs';
 import { readFile } from 'fs/promises';
 import { homedir } from 'os';
 import { join } from 'path';
 import type { ClaudeProfile, ClaudeAutoSwitchSettings } from '../../shared/types';
 import { isSecretEnvelope } from '../../shared/utils/secret-envelope';
+import { writeFileAtomicSync } from '../utils/atomic-file';
 
 /**
  * Directory constants for profile isolation
@@ -217,22 +218,42 @@ function parseAndMigrateProfileData(data: Record<string, unknown>): LoadedProfil
   return null;
 }
 
+/** zeenha fork: the last saved store, used when the main file cannot be read. */
+const backupPath = (storePath: string): string => `${storePath}.bak`;
+
+/** Null when the content is not a store this version can read. */
+function parseStore(content: string): LoadedProfileStore | null {
+  try {
+    return parseAndMigrateProfileData(JSON.parse(content));
+  } catch {
+    // Parsing errors may contain snippets of the store, including cached credentials.
+    return null;
+  }
+}
+
+function loadBackup(storePath: string): LoadedProfileStore | null {
+  try {
+    const backup = parseStore(readFileSync(backupPath(storePath), 'utf-8'));
+    if (backup) console.warn('[ProfileStorage] Could not read the profiles file; using its backup');
+    return backup;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Load profiles from disk
  */
 export function loadProfileStore(storePath: string): ProfileStoreData | null {
+  if (!existsSync(storePath)) return null;
+  let store: LoadedProfileStore | null = null;
   try {
-    if (existsSync(storePath)) {
-      const content = readFileSync(storePath, 'utf-8');
-      const data = JSON.parse(content);
-      return parseAndMigrateProfileData(data)?.data ?? null;
-    }
+    store = parseStore(readFileSync(storePath, 'utf-8'));
   } catch {
-    // Parsing errors may contain snippets of the store, including cached credentials.
-    console.error('[ProfileStorage] Error loading profiles');
+    // Unreadable: fall back to the backup below.
   }
-
-  return null;
+  if (!store) console.error('[ProfileStorage] Error loading profiles');
+  return (store ?? loadBackup(storePath))?.data ?? null;
 }
 
 /**
@@ -243,36 +264,51 @@ export async function loadProfileStoreAsync(storePath: string): Promise<ProfileS
   return (await loadProfileStoreWithStatusAsync(storePath))?.data ?? null;
 }
 
-/** Load profiles and report whether unsafe cached tokens need to be purged from disk. */
+/**
+ * Load profiles and report whether unsafe cached tokens need to be purged from disk.
+ *
+ * zeenha fork: a full disk once emptied this file, and the next start replaced
+ * every account with the default one. An unreadable store now falls back to the
+ * backup, and its content is kept in `.damaged` because the next save replaces it.
+ */
 export async function loadProfileStoreWithStatusAsync(storePath: string): Promise<LoadedProfileStore | null> {
+  let content = '';
   try {
     // Read file directly - avoid TOCTOU race condition by not checking existence first
     // If file doesn't exist, readFile will throw ENOENT which we handle below
-    const content = await readFile(storePath, 'utf-8');
-    const data = JSON.parse(content);
-    return parseAndMigrateProfileData(data);
+    content = await readFile(storePath, 'utf-8');
   } catch (error) {
     // ENOENT is expected if file doesn't exist yet
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-      console.error('[ProfileStorage] Error loading profiles');
-    }
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
   }
 
-  return null;
+  const store = parseStore(content);
+  if (store) return store;
+
+  console.error('[ProfileStorage] Error loading profiles');
+  if (content.trim()) {
+    try {
+      writeFileAtomicSync(`${storePath}.damaged`, content, { encoding: 'utf-8', mode: 0o600 });
+    } catch {
+      console.error('[ProfileStorage] Could not keep a copy of the damaged profiles file');
+    }
+  }
+  return loadBackup(storePath);
 }
 
 /**
  * Save profiles to disk
+ *
+ * zeenha fork: written to a temporary file first, so a failed write (such as a
+ * full disk) leaves the previous store in place. The backup gets the same data,
+ * never the previous one, which may hold tokens this save removes.
  */
 export function saveProfileStore(storePath: string, data: ProfileStoreData): void {
   try {
-    writeFileSync(storePath, JSON.stringify(data, null, 2), { encoding: 'utf-8', mode: 0o600 });
-    try {
-      // The mode passed to writeFileSync only applies to new files.
-      chmodSync(storePath, 0o600);
-    } catch {
-      // Best effort on platforms/filesystems that do not support POSIX modes.
-    }
+    const content = JSON.stringify(data, null, 2);
+    const options = { encoding: 'utf-8', mode: 0o600 } as const;
+    writeFileAtomicSync(storePath, content, options);
+    writeFileAtomicSync(backupPath(storePath), content, options);
   } catch {
     console.error('[ProfileStorage] Error saving profiles');
   }
