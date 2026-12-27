@@ -15,7 +15,7 @@ A task that failed before doing any work is not here. It is in the Failed column
 
 ## Account needed
 
-The task paused because its account could not be used, for example because the login expired or the account reached its limit. Nothing is wrong with the task. Check the account in Settings > Accounts, then press **Resume** on the card to continue. The pause message is shown in the task's detail view and when you hover over the note on the card.
+The task paused because its account could not be used, for example because the login expired or the account reached its limit. Nothing is wrong with the task. It [continues on its own](task-dependencies.md#tasks-that-continue-on-their-own) once an account is usable again. To continue at once, check the account in Settings > Accounts, then press **Resume** on the card. The pause message is shown in the task's detail view and when you hover over the note on the card.
 
 ## Creating pull requests in bulk
 
@@ -30,13 +30,15 @@ Two project settings, both off by default, are in the project's GitHub settings:
 
 ## What happens to QA follow-ups
 
-The QA reviewer can approve a task and still report known issues. Each one has a kind:
+In the first QA session, the reviewer sends back a small bug in a file the task already changed, so it is fixed in the same task. It can approve a task and still report other known issues. Each one has a kind:
 
 | Kind | What Aperant does |
 |------|-------------------|
-| `bug` | Creates a task. It is queued if **Queue Follow-up Bugs Automatically** is on, otherwise it waits in Planning. |
-| `cleanup` (comments, docs, names) | Adds it to one shared task, up to 10 per task, which waits in Planning. |
-| `decision`, or none given | Creates a task that waits in Planning for you. |
+| `bug` | Puts the bugs of one review in one task, up to 5. It is queued if **Queue Follow-up Bugs Automatically** is on, otherwise it waits in Planning. |
+| `cleanup` (comments, docs, names, tests) | Adds it to one shared task, up to 10 per task, which waits in Planning. |
+| `decision`, or none given | Puts the decisions of one review in one task, up to 5, which waits in Planning for you. |
+
+A bug or decision joins an existing task instead when that task holds follow-ups of the same kind, still waits in Planning, and names the same code file or describes a similar problem. Its title then ends with "(+N more)", and it also waits for the newly reviewed task.
 
 A follow-up's own review can report follow-ups as well. From the third generation on, they wait in Planning even when the setting is on, so the chain stops for a person. The code is in `apps/desktop/src/main/ipc-handlers/task/follow-up-tasks.ts`.
 

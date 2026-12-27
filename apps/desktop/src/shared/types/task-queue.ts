@@ -5,6 +5,7 @@ export const QUEUE_WAIT_REASON_CODES = [
   'dependencies',
   'overlap_hold',
   'file_overlap',
+  'unmerged_overlap',
   'scheduled',
   'starting',
   'promotion_failed',
@@ -34,7 +35,7 @@ export interface QueuedTaskDiagnostic {
   position?: number;
   blockers?: QueueDependencyBlockerInfo[];
   holdUntilTaskId?: string;
-  /** The running task that touches the same files; set together with 'file_overlap'. */
+  /** The task that touches the same files; set together with 'file_overlap' or 'unmerged_overlap'. */
   overlapsWith?: { taskId: string; title: string };
   retryAt?: number;
   retryKind?: QueueRetryKind;

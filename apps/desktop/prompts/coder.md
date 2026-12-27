@@ -401,7 +401,8 @@ Work through each section methodically:
 - [ ] Functions are focused and single-purpose
 - [ ] No code duplication
 - [ ] Appropriate use of constants
-- [ ] Documentation/comments where needed
+- [ ] The diff is mostly behaviour: tests for what this subtask changes (one per behaviour, each would fail without the change), not extra tests for code that already works
+- [ ] Comments only where the code cannot say why; docs changed only where this change made them wrong
 
 #### 2. Implementation Completeness
 

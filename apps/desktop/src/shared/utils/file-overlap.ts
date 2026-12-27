@@ -71,6 +71,21 @@ function normalizeAffectedFile(entry: unknown): string | null {
 }
 
 /**
+ * zeenha fork: the files a free text names, such as the `location` of a QA
+ * follow-up: "a/b.php:10 (note), c/d.vue:3-5; e/f.ts". 18 of 52 follow-ups named
+ * more than one file or added a note, so they had no known files and nothing
+ * could tell that they overlapped. A name without a folder counts only when it
+ * is the whole text.
+ */
+export function filesInText(text: string | undefined): string[] {
+  if (!text) return [];
+  const plain = text.replace(/`/g, ' ').trim();
+  const whole = plain.match(/^(\S+?\.\w+)(?::[\d,:-]+)?$/)?.[1];
+  const found = plain.match(/(?:[\w@.[\]-]+\/)+[\w@.[\]-]+\.[A-Za-z]\w*/g) ?? [];
+  return [...new Set((whole ? [whole] : found).map(normalizePlannedPath))];
+}
+
+/**
  * Deduped, normalized union of every subtask's files and the idea's affected
  * files. Null ("unknown") when neither names a file.
  *
@@ -144,6 +159,39 @@ export function findRunningOverlap(task: Task, running: readonly Task[]): TaskFi
   for (const other of running) {
     if (other.id === task.id || other.projectId !== task.projectId) continue;
     const shared = (getPlannedFiles(other) ?? []).filter((f) => fileSet.has(f)).sort();
+    if (shared.length > 0) return { taskId: other.id, title: other.title, files: shared };
+  }
+  return undefined;
+}
+
+/** Guides, translations, changelogs and lockfiles: shared by most tasks, and easy to merge. */
+const SHARED_FILE = /\.(?:md|mdx|rst|txt|lock)$|(?:^|\/)(?:locales?|i18n|lang)\/.*\.json$|(?:^|\/)package-lock\.json$/i;
+
+export const isSharedFile = (file: string): boolean => SHARED_FILE.test(file);
+
+/** Built, but its code is not on the base branch yet, as far as the board knows. */
+function isUnmergedWork(task: Task): boolean {
+  if (task.metadata?.archivedAt || task.stagedInMainProject) return false;
+  if (task.status === 'pr_created') return true;
+  return task.status === 'human_review' && (task.reviewReason === 'completed' || task.reviewReason === 'qa_rejected');
+}
+
+/**
+ * zeenha fork: the first finished but unmerged task that changed a file this task
+ * also plans to change. This task would start from a base without that work, so
+ * the two conflict at the merge. Of 24 reviewed tasks merged together, 5 merges
+ * conflicted this way. The queue waits for the merge; "Stop waiting" lets the
+ * task through, as in findRunningOverlap. Files most tasks share do not count:
+ * one guide alone would have held half of those 24 tasks.
+ */
+export function findUnmergedOverlap(task: Task, tasks: readonly Task[]): TaskFileOverlap | undefined {
+  const code = (t: Task) => (getPlannedFiles(t) ?? []).filter((f) => !isSharedFile(f));
+  if (task.metadata?.allowFileOverlap) return undefined;
+  const files = new Set(code(task));
+  if (files.size === 0) return undefined;
+  for (const other of tasks) {
+    if (other.id === task.id || other.projectId !== task.projectId || !isUnmergedWork(other)) continue;
+    const shared = code(other).filter((f) => files.has(f)).sort();
     if (shared.length > 0) return { taskId: other.id, title: other.title, files: shared };
   }
   return undefined;

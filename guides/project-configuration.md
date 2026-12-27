@@ -106,7 +106,7 @@ If a folder you expected is missing from a task or terminal worktree, the entry 
 
 ## Known issues become tasks
 
-QA can approve a task and still know about a smaller problem. The reviewer records each one in `qa_signoff.follow_ups` in the task's `implementation_plan.json`, and the desktop app adds each as its own task in the backlog.
+QA can approve a task and still know about a smaller problem. The reviewer records each one in `qa_signoff.follow_ups` in the task's `implementation_plan.json`, and the desktop app adds them to the backlog, grouped as described in [What happens to QA follow-ups](human-review.md#what-happens-to-qa-follow-ups).
 
 - The task is not started. It depends on the reviewed task, so it can start once that task is done.
 - An issue that an existing task already describes is skipped, and reviewing the same task again does not add its issues twice.

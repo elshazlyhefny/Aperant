@@ -144,6 +144,10 @@ function reasonMessage(
       return task.overlapsWith
         ? `waiting for running task ${task.overlapsWith.taskId} (${task.overlapsWith.title}), which changes the same files`
         : 'waiting for a running task that changes the same files';
+    case 'unmerged_overlap':
+      return task.overlapsWith
+        ? `waiting for ${task.overlapsWith.taskId} (${task.overlapsWith.title}) to be merged, which changed the same code`
+        : 'waiting for a finished task that changed the same code to be merged';
     case 'scheduled': return 'waiting for the scheduler';
     case 'starting': return 'the queue owner is starting this task';
     case 'promotion_failed': return 'the last start attempt failed';

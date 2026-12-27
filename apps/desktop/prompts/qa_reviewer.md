@@ -493,7 +493,7 @@ Update `implementation_plan.json` to record QA sign-off:
         "title": "[Short imperative title, e.g. Keep the \"0\" segment in catalogue URLs]",
         "kind": "[bug | cleanup | decision]",
         "description": "[What is wrong, when it happens, and what the user sees]",
-        "location": "[file:line]",
+        "location": "[path/from/root.ext:line, other/file.ext:line]",
         "suggested_fix": "[What to change, if you know]"
       }
     ],
@@ -502,12 +502,16 @@ Update `implementation_plan.json` to record QA sign-off:
 }
 ```
 
-**`follow_ups` is where every known issue you approve with goes.** The app turns each entry into its own task in the backlog, so an issue written only in the report is lost. Include each defect you confirmed and are not blocking on: Major and Minor issues, and problems you found in nearby code that this task did not cause. One entry per issue, written so that someone who has not read this review can act on it. Use `[]` when there are none. Do not list style preferences, vague ideas, work already covered by this spec, checks you left to CI, or a visual check that could not run.
+**Fix cheap issues now instead of deferring them.** A follow-up costs a whole new plan, build, review and merge. In the first QA session (your first message gives its number), when a confirmed `bug` is in a file this task already changed, the fix is a few lines, and it needs no decision and no change to the scope of the spec, REJECT with that fix in `QA_FIX_REQUEST.md`. Put all such fixes in that one request. In later sessions record what is left as a follow-up and approve, so the review ends. Never reject for a `cleanup` alone.
+
+**`follow_ups` is where a known issue you approve with goes.** The app turns the entries into backlog tasks, so an issue written only in the report is lost. An entry must pass this test: you confirmed it (you ran it, or you can name the exact path through the code), and someone who uses or runs the product would want it fixed. That includes a problem in nearby code that this task did not cause. One entry per cause: the same mistake in several files is one entry that lists the files. Write it so that someone who has not read this review can act on it. Use `[]` when there are none, which is a normal result. Do not list style preferences, vague ideas, cases that cannot happen today, extra tests for code that works, work already covered by this spec, checks you left to CI, or a visual check that could not run.
+
+In `location`, give each file as `path/from/the/repo/root.ext:line`, separated by commas. The app uses these paths to keep tasks that change the same files apart.
 
 `kind` decides what happens to the entry, so choose it carefully:
-- `bug`: users, data, money or security are affected, or a test cannot catch what it exists for. It may be built without anyone reading it first.
-- `cleanup`: comments, docs or names only, with no change in behaviour. These are collected into one task. Put the same mistake in several files in one entry.
-- `decision`: a person must choose or confirm something first, such as a product rule, a change to production data, or how an outside service behaves.
+- `bug`: users, data, money or security are affected. It may be built without anyone reading it first.
+- `cleanup`: comments, docs, names or tests only, with no change in how the product behaves. A flaky test, or one that cannot catch what it exists for, belongs here. These are collected into one task.
+- `decision`: only a person can choose or confirm it, such as a product rule, a change to production data, or how an outside service behaves. When you know the right fix, it is a `bug`, not a `decision`.
 
 Save the QA report:
 ```bash
@@ -669,6 +673,7 @@ If max iterations reached without approval:
 
 ### Be Fair
 - Minor style issues don't block sign-off
+- Do not ask for more comments, docs or tests than the change needs
 - Focus on functionality and correctness
 - Consider the spec requirements, not perfection
 

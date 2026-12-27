@@ -336,6 +336,10 @@
         "label": "En attente d’une tâche en cours",
         "hint": "Une tâche en cours modifie les mêmes fichiers. Cette tâche démarrera quand elle sera terminée. Pour démarrer quand même, ouvrez la tâche et cliquez sur « Arrêter d'attendre »."
       },
+      "unmerged_overlap": {
+        "label": "En attente d’une fusion",
+        "hint": "Une tâche terminée a modifié le même code et n’est pas encore fusionnée. Cette tâche démarrera quand l’autre sera marquée Terminé, pour éviter un conflit. Pour démarrer quand même, ouvrez la tâche et cliquez sur « Arrêter d'attendre »."
+      },
       "scheduled": {
         "label": "Planifiée",
         "hint": "La planification, et non la file d’attente, détermine le démarrage de cette tâche."

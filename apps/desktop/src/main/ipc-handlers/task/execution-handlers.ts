@@ -193,6 +193,16 @@ export async function applyTaskStatusUpdate(
       return { success: true };
     }
 
+    // zeenha fork: check before the status changes. A stopped task that cannot start (for
+    // example its login expired) would otherwise show as running and hold a parallel slot.
+    if (status === 'in_progress' && !agentManager.isRunning(taskId) && (task.status === 'human_review' || task.status === 'error')) {
+      const pre = await preflightTaskLaunch(task, project);
+      if (!pre.ok) {
+        getMainWindow()?.webContents.send(IPC_CHANNELS.TASK_ERROR, taskId, pre.error);
+        return { success: false, error: pre.error };
+      }
+    }
+
     const handledByMachine = taskStateManager.handleManualStatusChange(taskId, status, task, project);
     if (!handledByMachine) {
       // Use shared utility for thread-safe plan file updates (legacy/manual override)
@@ -248,7 +258,8 @@ export async function applyTaskStatusUpdate(
         mainWindow.webContents.send(
           IPC_CHANNELS.TASK_STATUS_CHANGE,
           taskId,
-          'in_progress',
+          // zeenha fork: a review that is resumed after a restart stays in AI Review.
+          task.status === 'ai_review' ? 'ai_review' : 'in_progress',
           project.id
         );
       }

@@ -485,6 +485,18 @@ describe('TASK_START resume of an account-paused QA fix run', () => {
     });
   });
 
+  it.each(['in_progress', 'ai_review'])('restarts a Request-changes run that closing the app cut off (%s)', async (status) => {
+    ref.task.status = status;
+    writeSpec();
+    writePlan(COMPLETE_PLAN);
+    fs.writeFileSync(path.join(specDir, 'QA_FIX_REQUEST.md'), REQUEST_CHANGES);
+
+    await startTask();
+
+    expect(agentManager.startQAProcess).toHaveBeenCalledTimes(1);
+    expectNothingStarted();
+  });
+
   it('uses launchTask when there is no fix request', async () => {
     pauseForAccount();
     writeSpec();
@@ -633,12 +645,31 @@ describe('applyTaskStatusUpdate -> in_progress launch', () => {
     expect(mainWindow.webContents.send).toHaveBeenCalledWith(IPC_CHANNELS.TASK_STATUS_CHANGE, 't1', 'in_progress', 'p1');
   });
 
+  it('keeps a review that is resumed after a restart in AI Review', async () => {
+    ref.task.status = 'ai_review';
+    writeSpec();
+    writePlan(PLAN_WITH_SUBTASKS);
+    await updateStatus('in_progress');
+    expect(agentManager.startTaskExecution).toHaveBeenCalledTimes(1);
+    expect(mainWindow.webContents.send).toHaveBeenLastCalledWith(IPC_CHANNELS.TASK_STATUS_CHANGE, 't1', 'ai_review', 'p1');
+  });
+
   it('fails and reports when git is not usable', async () => {
     git.checkGitStatus.mockReturnValue({ isGitRepo: false, hasCommits: false, error: 'no git here' });
     const res = await updateStatus('in_progress');
     expect(res.success).toBe(false);
     expect(errorsSent()).toHaveLength(1);
     expectNothingStarted();
+  });
+
+  it('leaves a paused task paused when it cannot start', async () => {
+    ref.task.status = 'human_review';
+    ref.task.reviewReason = 'account_required';
+    git.checkGitStatus.mockReturnValue({ isGitRepo: false, hasCommits: false, error: 'no git here' });
+    const res = await updateStatus('in_progress');
+    expect(res.success).toBe(false);
+    expect(errorsSent()).toHaveLength(1);
+    expect(machine.handleManualStatusChange).not.toHaveBeenCalled();
   });
 
   it('fails and reports when there is no authentication', async () => {

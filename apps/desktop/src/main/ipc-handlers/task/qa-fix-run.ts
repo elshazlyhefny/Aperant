@@ -171,7 +171,7 @@ function buildIsComplete(specDir: string): boolean {
 /**
  * The QA fix run a Resume should restart, or null to resume through launchTask.
  *
- * Only an account pause qualifies (only routed tasks pause this way), and only
+ * Only an account pause or a run cut off by closing the app qualifies, and only
  * for a complete build (QALoop refuses an incomplete one). Then it must be a
  * QA-process run that was interrupted:
  * - a "Request changes" QA_FIX_REQUEST.md is still there (QALoop deletes it only
@@ -183,7 +183,9 @@ function buildIsComplete(specDir: string): boolean {
  * it would run the fixer again on issues already fixed.
  */
 export function findPendingQAFixResume(task: Task, project: Project): QAFixTarget | null {
-  if (task.status !== 'queue' && !(task.status === 'human_review' && task.reviewReason === 'account_required')) return null;
+  const accountPause = task.status === 'human_review' && task.reviewReason === 'account_required';
+  // in_progress and ai_review: the app closed while the run was going (callers check that no agent runs).
+  if (!accountPause && !['queue', 'in_progress', 'ai_review'].includes(task.status)) return null;
   const target = resolveQAFixTarget(project, task);
   if (!buildIsComplete(target.specDir)) return null;
   const request = safeReadFileSync(path.join(target.specDir, FIX_REQUEST_FILE));
