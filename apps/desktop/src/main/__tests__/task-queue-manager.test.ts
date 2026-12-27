@@ -45,7 +45,7 @@ function setup(projects: Project[], tasksByProject: Record<string, Task[]>, fail
   return { mgr, promote, emitState };
 }
 
-const promotedOrder = (promote: ReturnType<typeof vi.fn>) => promote.mock.calls.map((c) => c[0]);
+const promotedOrder = (promote: { mock: { calls: unknown[][] } }) => promote.mock.calls.map((c) => c[0]);
 
 describe('TaskQueueManager', () => {
   beforeEach(() => { seq = 0; });
@@ -541,7 +541,7 @@ describe('TaskQueueManager automatic resume', () => {
   let ran: Set<string>;
   let capacity: NonNullable<TaskQueueDeps['checkCapacity']>;
   let mgr: TaskQueueManager;
-  let promote: ReturnType<typeof vi.fn>;
+  let promote: ReturnType<typeof vi.fn<TaskQueueDeps['promote']>>;
 
   beforeEach(() => {
     seq = 0;
