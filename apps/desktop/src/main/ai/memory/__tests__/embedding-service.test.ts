@@ -679,6 +679,31 @@ describe('EmbeddingService fallback reasons', () => {
     expect(embedMany).not.toHaveBeenCalled();
   });
 
+  it('retries when a running Ollama answers the probe with a server error', async () => {
+    mockFetch
+      .mockResolvedValueOnce({ ok: false, status: 500 })
+      .mockResolvedValue({ ok: true, json: async () => ({ models: [{ name: 'qwen3-embedding:0.6b' }] }) });
+    const service = new EmbeddingService(client);
+    await service.initialize();
+
+    expect(service.getProvider()).toBe('ollama-0.6b');
+    expect(service.getFallbackReason()).toBeUndefined();
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { status: 500, probes: 3 },
+    { status: 404, probes: 1 },
+  ])('falls back after $probes probe(s) when Ollama keeps answering $status', async ({ status, probes }) => {
+    mockFetch.mockResolvedValue({ ok: false, status });
+    const service = new EmbeddingService(client);
+    await service.initialize();
+
+    expect(service.getProvider()).toBe('none');
+    expect(service.getFallbackReason()).toBe('ollama_unreachable');
+    expect(mockFetch).toHaveBeenCalledTimes(probes);
+  });
+
   it('uses configured OpenAI without a fallback reason or an Ollama probe', async () => {
     mockOllama();
     const service = new EmbeddingService(client, { provider: 'openai', openaiApiKey: 'test-key' });
