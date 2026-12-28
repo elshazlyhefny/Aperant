@@ -53,8 +53,7 @@ vi.mock('../plan-file-utils', () => ({
 
 vi.mock('../../../worktree-paths', () => ({ findTaskWorktree: () => null }));
 vi.mock('../../../project-store', () => ({ projectStore: { invalidateTasksCache: vi.fn() } }));
-// In Progress auto-starts the task; stop that at the first check, after the
-// status change itself has gone through.
+// In Progress auto-starts the task; stop that at the first check.
 vi.mock('../../../project-initializer', () => ({
   checkGitStatus: () => ({ isGitRepo: false, hasCommits: false, error: 'no git here' }),
 }));
@@ -98,7 +97,7 @@ describe('TASK_UPDATE_STATUS for a Failed task (zeenha fork)', () => {
     }
   );
 
-  it.each(['backlog', 'queue', 'in_progress', 'done'] as const)(
+  it.each(['backlog', 'queue', 'done'] as const)(
     'lets %s through to the state machine',
     async (target) => {
       ref.status = 'error';
@@ -107,6 +106,12 @@ describe('TASK_UPDATE_STATUS for a Failed task (zeenha fork)', () => {
       expect(machine.handleManualStatusChange).toHaveBeenCalledWith('t1', target, expect.anything(), expect.anything());
     }
   );
+
+  it('lets in_progress through to the launch checks, and stays failed when they fail', async () => {
+    ref.status = 'error';
+    expect((await updateStatus('in_progress')).error).toContain('Git repository required');
+    expect(machine.handleManualStatusChange).not.toHaveBeenCalled();
+  });
 
   it('keeps an `error` -> `error` update a no-op rather than a refusal', async () => {
     ref.status = 'error';
