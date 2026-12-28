@@ -312,6 +312,24 @@ describe('TaskStateManager rebuilt actor', () => {
     expect(dispatch.mock.calls.some((c) => c[0].reviewReason === 'completed')).toBe(false);
   });
 
+  it('does not tell the queue about the saved pause of a task that is being resumed', () => {
+    const manager = make();
+    const seen: string[] = [];
+    manager.onStatusEmitted((_id, status, _project, reason) => seen.push(`${status} ${reason ?? ''}`.trim()));
+    const paused = { ...task, status: 'human_review', reviewReason: 'account_required', subtasks: [{ id: 's1' }] } as unknown as Task;
+
+    manager.handleManualStatusChange('t1', 'in_progress', paused, project);
+
+    expect(seen).toEqual(['in_progress']);
+  });
+
+  it('plans again when the account ran out before there was a plan', () => {
+    const manager = make();
+    const paused = { ...task, status: 'human_review', reviewReason: 'account_required', subtasks: [] } as Task;
+    manager.handleManualStatusChange('t1', 'in_progress', paused, project);
+    expect(manager.getCurrentState('t1')).toBe('planning');
+  });
+
   it('still reports a real account pause on a rebuilt actor', () => {
     const manager = make();
     const paused = { ...task, status: 'human_review', reviewReason: 'account_required' } as Task;

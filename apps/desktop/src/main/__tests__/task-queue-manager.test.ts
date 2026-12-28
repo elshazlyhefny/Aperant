@@ -1,11 +1,11 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { Project, Task } from '../../shared/types';
 
 vi.mock('../log-port', () => ({
   appLogPort: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), log: vi.fn() },
 }));
 
-import { TaskQueueManager } from '../task-queue-manager';
+import { MAX_AUTO_RESUMES, TaskQueueManager, type TaskQueueDeps } from '../task-queue-manager';
 
 let seq = 0;
 function makeTask(id: string, status: string, opts: { createdAt?: number; archived?: boolean } = {}): Task {
@@ -45,7 +45,7 @@ function setup(projects: Project[], tasksByProject: Record<string, Task[]>, fail
   return { mgr, promote, emitState };
 }
 
-const promotedOrder = (promote: ReturnType<typeof vi.fn>) => promote.mock.calls.map((c) => c[0]);
+const promotedOrder = (promote: { mock: { calls: unknown[][] } }) => promote.mock.calls.map((c) => c[0]);
 
 describe('TaskQueueManager', () => {
   beforeEach(() => { seq = 0; });
@@ -446,8 +446,8 @@ describe('TaskQueueManager idle in_progress capacity', () => {
       expect(promotedOrder(promote)).toEqual(['other-page']);
       expect(mgr.getState('p1').skippedTaskIds).toEqual([]);
 
-      running.status = 'human_review';
-      await mgr.onTaskStatusChanged('running', 'human_review', 'p1');
+      running.status = 'done';
+      await mgr.onTaskStatusChanged('running', 'done', 'p1');
       expect(promotedOrder(promote)).toEqual(['other-page', 'same-page']);
     });
 
@@ -489,5 +489,177 @@ describe('TaskQueueManager idle in_progress capacity', () => {
       await mgr.requestProcess('p1');
       expect(promote).toHaveBeenCalledWith('q', 'p1');
     });
+  });
+
+  // Of 24 reviewed tasks merged together, 5 merges conflicted with an earlier one.
+  describe('finished tasks that are not merged yet', () => {
+    const withFiles = (id: string, status: string, files: string[], extra: Partial<Task> = {}): Task =>
+      ({ ...makeTask(id, status), metadata: { affectedFiles: files }, ...extra }) as Task;
+
+    it('waits for the merge, starts other tasks meanwhile, and says why', async () => {
+      const review = withFiles('review', 'human_review', ['Refund.php'], { reviewReason: 'completed' });
+      const tasks = [review, withFiles('same', 'queue', ['Refund.php']), withFiles('other', 'queue', ['Other.php'])];
+      const { mgr, promote } = setup([makeProject('p1', 3)], { p1: tasks });
+      await mgr.requestProcess('p1');
+      expect(promotedOrder(promote)).toEqual(['other']);
+      expect(mgr.getQueueDiagnostics('p1', { kind: 'desktop', label: 'x' }).tasks[0]).toMatchObject({
+        taskId: 'same', primary: 'unmerged_overlap', overlapsWith: { taskId: 'review' },
+      });
+
+      review.status = 'done';
+      await mgr.onTaskStatusChanged('review', 'done', 'p1');
+      expect(promotedOrder(promote)).toEqual(['other', 'same']);
+    });
+
+    it('does not wait for shared guides and translations, stopped or archived work, or after "Stop waiting"', async () => {
+      const files = ['docs/register.md', 'src/locales/en/pos.json'];
+      const forced = withFiles('forced', 'queue', ['Refund.php']);
+      forced.metadata = { ...forced.metadata, allowFileOverlap: true };
+      const archived = withFiles('archived', 'human_review', ['B.php'], { reviewReason: 'completed' });
+      archived.metadata = { ...archived.metadata, archivedAt: '2026-01-01' };
+      const tasks = [
+        withFiles('review', 'human_review', ['Refund.php', ...files], { reviewReason: 'completed' }),
+        withFiles('stopped', 'human_review', ['A.php'], { reviewReason: 'stopped' }),
+        archived,
+        withFiles('docs', 'queue', files),
+        withFiles('a', 'queue', ['A.php']),
+        withFiles('b', 'queue', ['B.php']),
+        forced,
+      ];
+      const { mgr, promote } = setup([makeProject('p1', 9)], { p1: tasks });
+      await mgr.requestProcess('p1');
+      expect(promotedOrder(promote).sort()).toEqual(['a', 'b', 'docs', 'forced']);
+    });
+  });
+});
+
+// zeenha fork: tasks used to stay where they were when the app closed or an account ran out
+describe('TaskQueueManager automatic resume', () => {
+  const MIN = 60_000;
+  let tasks: Task[];
+  let running: Set<string>;
+  let ran: Set<string>;
+  let capacity: NonNullable<TaskQueueDeps['checkCapacity']>;
+  let mgr: TaskQueueManager;
+  let promote: ReturnType<typeof vi.fn<TaskQueueDeps['promote']>>;
+
+  beforeEach(() => {
+    seq = 0;
+    vi.useFakeTimers();
+    running = new Set();
+    ran = new Set();
+    capacity = async () => ({ ok: true });
+  });
+  afterEach(() => {
+    mgr.dispose();
+    vi.useRealTimers();
+  });
+
+  function start(max: number, list: Task[], extra: Partial<TaskQueueDeps> = {}) {
+    tasks = list;
+    promote = vi.fn(async (id: string) => {
+      const t = tasks.find((x) => x.id === id) as Task;
+      if (t.status !== 'ai_review') t.status = 'in_progress';
+      t.reviewReason = undefined;
+      running.add(id);
+      ran.add(id);
+      return { success: true };
+    });
+    mgr = new TaskQueueManager({
+      getProjects: () => [makeProject('p1', max)],
+      getTasks: () => tasks,
+      promote,
+      isRunning: (id) => running.has(id),
+      hasRunThisSession: (id) => ran.has(id),
+      checkCapacity: (projectId, task) => capacity(projectId, task),
+      autoResume: true,
+      ...extra,
+    });
+    return mgr.requestProcess('p1');
+  }
+  const paused = (id: string, reviewReason: Task['reviewReason'] = 'account_required') =>
+    ({ ...makeTask(id, 'human_review'), reviewReason }) as Task;
+  /** The task's agent stops because no account can be used. */
+  const pauseAgain = (id: string) => {
+    const t = tasks.find((x) => x.id === id) as Task;
+    Object.assign(t, { status: 'human_review', reviewReason: 'account_required' });
+    running.delete(id);
+    return mgr.onTaskStatusChanged(id, 'human_review', 'p1', { reason: 'no account' });
+  };
+
+  it('continues tasks cut off by closing the app before queued ones, within the limit', async () => {
+    await start(2, [makeTask('q', 'queue'), makeTask('coding', 'in_progress'), makeTask('qa', 'ai_review')]);
+    expect(promotedOrder(promote)).toEqual(['coding', 'qa']);
+    expect(mgr.getState('p1').inProgressCount).toBe(2);
+  });
+
+  it('counts a resumed review before its agent starts, and resumes it once', async () => {
+    const slow = vi.fn(async () => ({ success: true }));
+    await start(1, [makeTask('qa', 'ai_review'), makeTask('q', 'queue')], { promote: slow });
+    await mgr.requestProcess('p1');
+    expect(promotedOrder(slow)).toEqual(['qa']);
+  });
+
+  it('leaves tasks the user stopped, or that wait for the user, alone', async () => {
+    await start(9, [paused('stopped', 'stopped'), paused('plan', 'plan_review'), paused('budget', 'token_budget'),
+      paused('done', 'completed'), { ...makeTask('failed', 'error'), failureReason: 'Tests failed' } as Task,
+      { ...makeTask('asks', 'error'), failureReason: 'Waiting for your decision: Which rate limit should the export route have?' } as Task]);
+    expect(promote).not.toHaveBeenCalled();
+  });
+
+  it('does not take a task that is just being started by hand for a leftover', async () => {
+    await start(3, []);
+    tasks.push(makeTask('starting', 'in_progress'));
+    await mgr.requestProcess('p1');
+    expect(promote).not.toHaveBeenCalled();
+  });
+
+  it('does not resume without autoResume (daemon)', async () => {
+    await start(3, [makeTask('coding', 'in_progress'), paused('p')], { autoResume: false });
+    expect(promote).not.toHaveBeenCalled();
+  });
+
+  it('resumes paused and rate limited tasks once their account is usable, without holding up others', async () => {
+    let limited = true;
+    capacity = async (_p, t) => (limited && t.id !== 'q' ? { ok: false, reason: 'limited', retryAt: Date.now() + 10 * MIN } : { ok: true });
+    await start(3, [paused('p'), { ...makeTask('429', 'error'), failureReason: 'Rate limit reached' } as Task, makeTask('q', 'queue')]);
+    expect(promotedOrder(promote)).toEqual(['q']);
+    limited = false;
+    await vi.advanceTimersByTimeAsync(10 * MIN);
+    expect(promotedOrder(promote)).toEqual(['q', 'p', '429']);
+  });
+
+  it('spaces out resumes of a task that keeps pausing, and gives up in the end', async () => {
+    await start(1, [paused('p')]);
+    expect(promote).toHaveBeenCalledTimes(1);
+    await pauseAgain('p');
+    await vi.advanceTimersByTimeAsync(1.5 * MIN);
+    expect(promote).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(MIN);
+    expect(promote).toHaveBeenCalledTimes(2);
+
+    for (let i = 0; i < 30; i++) {
+      // Reaching QA before it pauses again must not start the count over.
+      await mgr.onTaskStatusChanged('p', 'ai_review', 'p1');
+      await pauseAgain('p');
+      await vi.advanceTimersByTimeAsync(90 * MIN);
+    }
+    expect(promote).toHaveBeenCalledTimes(MAX_AUTO_RESUMES);
+  });
+
+  it('tries a leftover again later when it could not start', async () => {
+    const failing = vi.fn(async () => ({ success: false, error: 'no auth' }));
+    await start(1, [makeTask('coding', 'in_progress')], { promote: failing });
+    expect(failing).toHaveBeenCalledTimes(1);
+    await mgr.requestProcess('p1');
+    expect(failing).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(3 * MIN);
+    expect(failing).toHaveBeenCalledTimes(2);
+  });
+
+  it('waits for a running task that changes the same files', async () => {
+    const files = (t: Task) => ({ ...t, metadata: { affectedFiles: ['a.ts'] } }) as Task;
+    await start(3, [files(makeTask('coding', 'in_progress')), files(paused('p'))]);
+    expect(promotedOrder(promote)).toEqual(['coding']);
   });
 });

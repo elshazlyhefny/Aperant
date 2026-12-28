@@ -92,10 +92,17 @@ export function extractRateLimitResetAt(message: string | null | undefined, now:
 }
 
 /**
+ * zeenha fork: how the build words a stop of its own (owner-decision.ts,
+ * plan-blockers.ts, a blocked subtask). The rest of the text is about the task,
+ * so "Decide the rate limit of the export route" is not an account limit.
+ */
+const STOPPED_BY_PLAN = /^(?:Waiting for your decision: |Coding was not started: |Subtask \S+ is blocked: )/;
+
+/**
  * Whether a task failure reason reads as a rate or usage limit, so the queue
  * can cool down instead of starting the next task into the same limit.
  */
 export function isRateLimitReason(reason: string | null | undefined): boolean {
-  if (!reason) return false;
+  if (!reason || STOPPED_BY_PLAN.test(reason)) return false;
   return /rate.?limit|usage limit|limit reached|too many requests|\b429\b/i.test(reason);
 }

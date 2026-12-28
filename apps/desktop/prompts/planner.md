@@ -399,7 +399,7 @@ Use ONLY these values for the `type` field in phases:
 
 1. **Short titles** - Every subtask MUST have a `"title"` field: a 3-10 word summary (e.g., "Create analytics data models"). Put implementation details in `"description"`.
 2. **One service per subtask** - Never mix backend and frontend in one subtask
-3. **Few, cohesive subtasks** - Aim for 5-8 subtasks for a typical task. Group related changes in one service into a single subtask, even across several files (a model with its migration and its test; a page with its store and its translations). Go beyond 8 only when the work truly has more independent parts, and say why in the phase description. Every subtask starts a fresh agent session that must re-read its context, so splitting work finely is slow and expensive.
+3. **Few, cohesive subtasks** - Aim for 5-8 subtasks for a typical task. Group related changes in one service into a single subtask, even across several files (a model with its migration and its test; a page with its store and its translations). Go beyond 8 only when the work truly has more independent parts, and say why in the phase description. Every subtask starts a fresh agent session that must re-read its context, so splitting work finely is slow and expensive. Do not plan a subtask that only adds comments, docs or tests unless the spec asks for exactly that: tests and doc corrections belong to the subtask whose behaviour they cover.
 4. **Clear verification** - Every subtask must have a way to verify it works
 5. **Explicit dependencies** - Phases block until dependencies complete
 

@@ -7,6 +7,7 @@ import { useTaskQueueStore } from '../../stores/task-queue-store';
 import { useStableFileOverlaps } from '../../hooks/useStableFileOverlaps';
 import {
   findRunningOverlap,
+  findUnmergedOverlap,
   getPlannedFiles,
   isHoldActive,
   isOverlapCandidate
@@ -45,12 +46,13 @@ export function TaskFileOverlap({ task }: TaskFileOverlapProps) {
   const holdActive = isHoldActive(current, tasks);
   const blockerId = current.metadata?.holdUntilTaskId;
   // zeenha fork: a queued task also waits, without a hold, for a running task that
-  // touches the same files. "Stop waiting" overrides both.
-  const runningOverlap = current.status === 'queue' && !holdActive
-    ? findRunningOverlap(current, selectRunningTasks(tasks, queueState))
+  // touches the same files, or a finished one that is not merged yet. "Stop waiting"
+  // overrides all of them.
+  const queueOverlap = current.status === 'queue' && !holdActive
+    ? findRunningOverlap(current, selectRunningTasks(tasks, queueState)) ?? findUnmergedOverlap(current, tasks)
     : undefined;
-  const isWaiting = holdActive || runningOverlap !== undefined;
-  const blockerTitle = runningOverlap?.title ?? tasks.find((x) => x.id === blockerId)?.title ?? '';
+  const isWaiting = holdActive || queueOverlap !== undefined;
+  const blockerTitle = queueOverlap?.title ?? tasks.find((x) => x.id === blockerId)?.title ?? '';
 
   const updateHold = async (id: string | null) => {
     const ok = await setTaskHold(current.id, id);

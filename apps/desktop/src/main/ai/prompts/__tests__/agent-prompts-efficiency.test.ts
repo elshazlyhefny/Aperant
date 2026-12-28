@@ -55,6 +55,13 @@ describe('agent prompts', () => {
     expect(prompt('qa_reviewer.md')).toContain('"follow_ups": [');
   });
 
+  it('qa reviewer: fixes cheap bugs in the first session, and keeps tests and docs out of the bugs', () => {
+    const reviewer = prompt('qa_reviewer.md');
+    expect(reviewer).toContain('**Fix cheap issues now instead of deferring them.**');
+    expect(reviewer).toContain('In the first QA session');
+    expect(reviewer).toContain('`cleanup`: comments, docs, names or tests only');
+  });
+
   it('qa reviewer: without CI, full suites once, only after related tests pass, and one at a time', () => {
     const reviewer = prompt('qa_reviewer.md');
     expect(reviewer).toContain('NOT RUN (targeted tests failed)');

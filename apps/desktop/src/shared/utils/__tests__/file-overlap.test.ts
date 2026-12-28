@@ -7,8 +7,10 @@ import {
   buildHoldBlockerTitles,
   columnOverlapEntriesAreEqual,
   extractPlannedFiles,
+  filesInText,
   findFileOverlaps,
   findRunningOverlap,
+  findUnmergedOverlap,
   getOverlapInputKey,
   getPlannedFiles,
   isHoldActive,
@@ -294,5 +296,39 @@ describe('columnOverlapEntriesAreEqual', () => {
     expect(columnOverlapEntriesAreEqual(col, undefined, new Map(), undefined, undefined)).toBe(true);
     expect(columnOverlapEntriesAreEqual(col, undefined, undefined, new Map([['a', 'T']]), new Map([['a', 'U']]))).toBe(false);
     expect(columnOverlapEntriesAreEqual(col, undefined, undefined, new Map([['z', 'T']]), new Map([['z', 'U']]))).toBe(true);
+  });
+});
+
+describe('filesInText', () => {
+  it('reads every file a QA reviewer names in a location', () => {
+    expect(filesInText('`src/a.ts:12-20`')).toEqual(['src/a.ts']);
+    expect(filesInText('pages/[tenant]/buy.vue:88 (also retry(), line 99), stores/catalog.ts:183; stores/catalog.ts:9'))
+      .toEqual(['pages/[tenant]/buy.vue', 'stores/catalog.ts']);
+    expect(filesInText('composer.json:3')).toEqual(['composer.json']);
+  });
+
+  it('gives nothing for free text', () => {
+    expect(filesInText('the cart page, and/or HandleWebhook')).toEqual([]);
+    expect(filesInText(undefined)).toEqual([]);
+  });
+});
+
+describe('findUnmergedOverlap', () => {
+  const queued = makeTask('q', [['src/a.ts', 'docs/guide.md']], { status: 'queue' });
+  it.each([
+    ['human_review', 'completed', true],
+    ['human_review', 'qa_rejected', true],
+    ['pr_created', undefined, true],
+    ['human_review', 'stopped', false],
+    ['done', undefined, false],
+  ] as const)('%s %s: waits %s', (status, reviewReason, waits) => {
+    const other = makeTask('o', [['src/a.ts', 'docs/guide.md']], { status, reviewReason });
+    expect(findUnmergedOverlap(queued, [queued, other])?.files).toEqual(waits ? ['src/a.ts'] : undefined);
+  });
+
+  it('ignores another project and work already staged in the main checkout', () => {
+    const base = { status: 'human_review', reviewReason: 'completed' } as const;
+    expect(findUnmergedOverlap(queued, [makeTask('o', [['src/a.ts']], { ...base, projectId: 'p2' })])).toBeUndefined();
+    expect(findUnmergedOverlap(queued, [makeTask('o', [['src/a.ts']], { ...base, stagedInMainProject: true })])).toBeUndefined();
   });
 });

@@ -48,10 +48,12 @@ beforeEach(() => {
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 describe('createFollowUpTasks', () => {
-  it('creates one backlog task per known issue, tied to the reviewed task', async () => {
-    writeSignoff({ status: 'approved', follow_ups: [zeroSegment, { title: 'Show an error when the export fails' }] });
+  it('creates one backlog task per kind of known issue, tied to the reviewed task', async () => {
+    writeSignoff({ status: 'approved', follow_ups: [zeroSegment, { kind: 'bug', title: 'Show an error when the export fails' }] });
 
     expect(await createFollowUpTasks(project, parent)).toHaveLength(2);
+    // Decisions come after bugs.
+    createTaskSpec.mock.calls.reverse();
 
     const [projectId, title, description, metadata] = createTaskSpec.mock.calls[0];
     expect([projectId, title]).toEqual(['p1', zeroSegment.title]);
@@ -120,8 +122,12 @@ describe('createFollowUpTasks', () => {
     expect(await createFollowUpTasks(project, reviewOf('492-b', [failingTest[1]]))).toHaveLength(1);
   });
 
-  it('keeps similar entries of one review apart, and different issues in the same code', async () => {
-    expect(await createFollowUpTasks(project, reviewOf('490-a', failingTest))).toHaveLength(2);
+  it('keeps similar entries of one review, and different issues in the same code', async () => {
+    expect(await createFollowUpTasks(project, reviewOf('490-a', failingTest))).toHaveLength(1);
+    const { title, description } = tasks[tasks.length - 1];
+    expect(title).toBe(`${failingTest[0].title} (+1 more)`);
+    expect(description).toContain(`## 1. ${failingTest[0].title}`);
+    expect(description).toContain(`## 2. ${failingTest[1].title}`);
     const exportIssues = [
       { title: 'Add the total to the report.exported event', description: 'When a report is exported in parts, report.exported does not say how many rows it holds (report.created does, as row_count).' },
       { title: 'Name the archive path in the export guide', description: 'The guide says report.exported is sent by exportOnce() and exportAll() but omits exportArchive(), which sends row_count too.' },
@@ -147,7 +153,7 @@ describe('createFollowUpTasks', () => {
   });
 
   it('keeps going when one task cannot be created', async () => {
-    writeSignoff({ status: 'approved', follow_ups: [zeroSegment, { title: 'Show an error when the export fails' }] });
+    writeSignoff({ status: 'approved', follow_ups: [zeroSegment, { kind: 'bug', title: 'Show an error when the export fails' }] });
     createTaskSpec.mockResolvedValueOnce({ success: false, error: 'disk full' });
     expect(await createFollowUpTasks(project, parent)).toHaveLength(1);
   });
@@ -179,7 +185,7 @@ describe('createFollowUpTasks', () => {
       const bug = { ...zeroSegment, kind: 'bug' };
       await createFollowUpTasks(project, reviewOf('490-a', [bug]));
       expect(queued).not.toHaveBeenCalled();
-      const [id] = await createFollowUpTasks(withAutoQueue(), reviewOf('491-b', [{ ...bug, title: 'Lock the row', description: 'Two sales can take one seat.' }]));
+      const [id] = await createFollowUpTasks(withAutoQueue(), reviewOf('491-b', [{ ...bug, title: 'Lock the row', description: 'Two sales can take one seat.', location: 'src/Sale.php:9' }]));
       expect(queued).toHaveBeenCalledExactlyOnceWith(id, 'queue');
     });
 
@@ -204,6 +210,65 @@ describe('createFollowUpTasks', () => {
       expect(readSpec(id, 'requirements.json').task_description).toBe(description);
       expect(readSpec(id, 'task_metadata.json').taskDependencies).toEqual(['490-a', '491-b']);
       expect(queued).not.toHaveBeenCalled();
+    });
+
+    // Four deadlocks in one refund path used to become four tasks that change the same files.
+    const deadlock = (title: string, location: string) => ({ kind: 'decision', title, description: `${title} against the till.`, location });
+
+    it('puts the bugs of one review in one task, and its decisions in another', async () => {
+      const review = [
+        { kind: 'bug', title: 'Import the expense dialog', description: 'It never renders.', location: 'pages/[tenant]/expenses.vue:212' },
+        deadlock('Order refund', 'app/RefundTicket.php:734'),
+        { kind: 'bug', title: 'Import the trial button', description: 'It never renders.', location: 'components/Upgrade.vue:13, components/Upgrade.vue:36, components/Plan.vue:73' },
+        deadlock('Order expiry', 'app/ExpireOrder.php:67 (handle)'),
+      ];
+      const [bugs, decisions] = await createFollowUpTasks(withAutoQueue(), reviewOf('607-a', review));
+      expect(createTaskSpec).toHaveBeenCalledTimes(2);
+      expect(readSpec(bugs, 'task_metadata.json')).toMatchObject({
+        followUpKind: 'bug',
+        affectedFiles: ['pages/[tenant]/expenses.vue', 'components/Upgrade.vue', 'components/Plan.vue'],
+      });
+      expect(readSpec(decisions, 'task_metadata.json')).toMatchObject({
+        followUpKind: 'decision',
+        affectedFiles: ['app/RefundTicket.php', 'app/ExpireOrder.php'],
+      });
+      expect(queued).toHaveBeenCalledExactlyOnceWith(bugs, 'queue');
+      // Reviewed again: every item is recognised inside the two tasks.
+      expect(await createFollowUpTasks(withAutoQueue(), reviewOf('607-a', review))).toEqual([]);
+    });
+
+    it('splits a long list, so one task does not grow without end', async () => {
+      const many = Array.from({ length: 7 }, (_, i) => ({ kind: 'bug', title: `Problem number ${i}` }));
+      expect(await createFollowUpTasks(project, reviewOf('607-a', many))).toHaveLength(2);
+    });
+
+    it('adds an issue in the same file to the open task of an earlier review', async () => {
+      const [id] = await createFollowUpTasks(project, reviewOf('610-a', [deadlock('Order refund', 'app/RefundTicket.php:734')]));
+      const review = [deadlock('Closed shift', 'app/RefundTicket.php:271; app/Shift.php:4')];
+      expect(await createFollowUpTasks(project, reviewOf('611-b', review))).toEqual([]);
+
+      const plan = readSpec(id, 'implementation_plan.json');
+      expect(plan.feature).toBe('Order refund (+1 more)');
+      expect(plan.description).toMatch(/^Order refund against the till\.[\s\S]*\n\n## 2\. Closed shift\n/);
+      expect(readSpec(id, 'requirements.json').task_description).toBe(plan.description);
+      expect(readSpec(id, 'task_metadata.json')).toMatchObject({
+        taskDependencies: ['610-a', '611-b'],
+        affectedFiles: ['app/RefundTicket.php', 'app/Shift.php'],
+      });
+      // The board now shows the joined task; the same review does not add it again.
+      Object.assign(tasks.find((t) => t.id === id) as object, { description: plan.description, metadata: readSpec(id, 'task_metadata.json') });
+      expect(await createFollowUpTasks(project, reviewOf('611-b', review))).toEqual([]);
+      expect(readSpec(id, 'implementation_plan.json').description).toBe(plan.description);
+    });
+
+    it('does not join a started task, another kind, or one that shares only a guide', async () => {
+      const at = (location: string, kind = 'decision') => [{ ...deadlock(`Issue in ${location} ${kind}`, location), kind }];
+      await createFollowUpTasks(project, reviewOf('1-a', at('docs/register.md:3')));
+      expect(await createFollowUpTasks(project, reviewOf('2-b', [{ kind: 'decision', title: 'Name the export', location: 'docs/register.md:90' }]))).toHaveLength(1);
+      const [open] = await createFollowUpTasks(project, reviewOf('3-c', [{ kind: 'decision', title: 'Choose a seat rule', location: 'app/Seat.php:1' }]));
+      expect(await createFollowUpTasks(project, reviewOf('4-d', [{ kind: 'bug', title: 'Lock seats', location: 'app/Seat.php:1' }]))).toHaveLength(1);
+      Object.assign(tasks.find((t) => t.id === open) as object, { status: 'in_progress' });
+      expect(await createFollowUpTasks(project, reviewOf('5-e', [{ kind: 'decision', title: 'Pick an owner', location: 'app/Seat.php:7' }]))).toHaveLength(1);
     });
 
     it('starts a new cleanup task when the open one was queued meanwhile', async () => {

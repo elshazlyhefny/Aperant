@@ -335,6 +335,10 @@
         "label": "Waiting for a running task",
         "hint": "A running task changes the same files. This task starts when it finishes. To start anyway, open the task and press Stop waiting."
       },
+      "unmerged_overlap": {
+        "label": "Waiting for a merge",
+        "hint": "A finished task changed the same code and is not merged yet. This task starts when that one is Done, so the two do not conflict. To start anyway, open the task and press Stop waiting."
+      },
       "scheduled": {
         "label": "Scheduled",
         "hint": "The schedule, not the queue, controls when this task starts."

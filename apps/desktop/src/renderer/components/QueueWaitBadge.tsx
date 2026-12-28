@@ -137,7 +137,7 @@ export function QueueWaitBadge({ task, onOpenTask }: QueueWaitBadgeProps) {
                     </ul>
                   </>
                 )}
-                {reason === 'file_overlap' && diagnostic?.overlapsWith && (
+                {(reason === 'file_overlap' || reason === 'unmerged_overlap') && diagnostic?.overlapsWith && (
                   <p>{t('tasks:overlap.waitingFor', { title: diagnostic.overlapsWith.title })}</p>
                 )}
                 {reason === 'account_capacity' && <p>{retryText}</p>}

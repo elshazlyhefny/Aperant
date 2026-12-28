@@ -165,7 +165,11 @@ export class TaskStateManager {
       case 'in_progress': {
         // Use XState as source of truth for determining correct event
         const currentState = this.getCurrentState(taskId);
-        if (currentState === 'plan_review') {
+        // zeenha fork: paused for an account before it had a plan, so it plans again (as in TASK_START).
+        const restartsPlanning = task.status === 'human_review' && task.reviewReason === 'account_required' && task.subtasks.length === 0;
+        if (restartsPlanning && (!currentState || currentState === 'human_review')) {
+          this.handleUiEvent(taskId, { type: 'PLANNING_STARTED' }, task, project);
+        } else if (currentState === 'plan_review') {
           this.handleUiEvent(taskId, { type: 'PLAN_APPROVED' }, task, project);
         } else if (currentState === 'human_review' || currentState === 'error') {
           this.handleUiEvent(taskId, { type: 'USER_RESUMED' }, task, project);
@@ -394,7 +398,7 @@ export class TaskStateManager {
       });
 
       this.persistStatus(task, project, status, reviewReason, stateValue, executionPhase, failure.failureReason);
-      this.emitStatus(taskId, status, reviewReason, project.id, status === 'error' || reviewReason === 'account_required' ? failure.failureReason : undefined);
+      this.emitStatus(taskId, status, reviewReason, project.id, status === 'error' || reviewReason === 'account_required' ? failure.failureReason : undefined, isRestoredState);
 
       // zeenha fork: this subscriber is the single funnel for every task state
       // transition, so terminal outcomes (failed / ready for review / blocked)
@@ -504,11 +508,14 @@ export class TaskStateManager {
     status: TaskStatus,
     reviewReason: ReviewReason | undefined,
     projectId?: string,
-    failureReason?: string
+    failureReason?: string,
+    // zeenha fork: the queue must not read the saved state of a task that is just being
+    // resumed as news: an old account pause paused the whole queue again.
+    restored = false
   ): void {
     if (!this.getMainWindow) {
       console.warn(`[TaskStateManager] emitStatus: No main window, cannot emit status ${status} for ${taskId}`);
-      this.notifyStatusListeners(taskId, status, projectId, reviewReason, failureReason);
+      if (!restored) this.notifyStatusListeners(taskId, status, projectId, reviewReason, failureReason);
       return;
     }
     console.debug(`[TaskStateManager] emitStatus: Sending TASK_STATUS_CHANGE for ${taskId}:`, { status, reviewReason, projectId });
@@ -522,7 +529,7 @@ export class TaskStateManager {
       // zeenha fork: only a Failed task carries a reason (keeps the 4-argument event otherwise)
       ...(failureReason !== undefined ? [failureReason] : [])
     );
-    this.notifyStatusListeners(taskId, status, projectId, reviewReason, failureReason);
+    if (!restored) this.notifyStatusListeners(taskId, status, projectId, reviewReason, failureReason);
   }
 
   private isNewSequence(taskId: string, sequence: number): boolean {

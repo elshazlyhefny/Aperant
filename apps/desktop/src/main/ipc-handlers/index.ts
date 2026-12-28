@@ -101,6 +101,8 @@ export function setupIpcHandlers(
     isRunning: (taskId) => agentManager.isRunning(taskId),
     // zeenha fork: an in_progress task left over from before a restart frees its slot
     hasRunThisSession: (taskId) => agentManager.hasRunThisSession(taskId),
+    // zeenha fork: continue tasks that stopped when the app closed or an account ran out
+    autoResume: true,
     emitState: (projectId, state) =>
       safeSendToRenderer(getMainWindow, IPC_CHANNELS.TASK_QUEUE_STATE_CHANGE, withWaitDiagnostics(projectId, state)),
     canProcess: (projectId) => {

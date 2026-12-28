@@ -921,7 +921,7 @@ async function runBuildOrchestrator(
     runSession: async (runConfig) => {
       postLog(`Running ${runConfig.agentType} session (phase=${runConfig.phase}, session=${runConfig.sessionNumber})`);
       // Build a kickoff message for the agent so it has a task to act on
-      const kickoffMessage = buildKickoffMessage(runConfig.agentType, runConfig.specDir, runConfig.projectDir);
+      const kickoffMessage = buildKickoffMessage(runConfig.agentType, runConfig.specDir, runConfig.projectDir, runConfig.reviewRound);
       return runSingleSession(
         runConfig.agentType,
         runConfig.phase,
@@ -1092,7 +1092,7 @@ async function runQALoop(
 
     runSession: async (runConfig) => {
       postLog(`Running ${runConfig.agentType} session (session=${runConfig.sessionNumber})`);
-      const kickoffMessage = buildKickoffMessage(runConfig.agentType, runConfig.specDir, runConfig.projectDir);
+      const kickoffMessage = buildKickoffMessage(runConfig.agentType, runConfig.specDir, runConfig.projectDir, runConfig.reviewRound);
       return runSingleSession(
         runConfig.agentType,
         runConfig.phase,
@@ -1579,14 +1579,14 @@ function buildSpecKickoffMessage(
  * Build a kickoff user message for an agent session.
  * The AI SDK requires at least one user message; this provides a concrete task directive.
  */
-function buildKickoffMessage(agentType: AgentType, specDir: string, projectDir: string): string {
+function buildKickoffMessage(agentType: AgentType, specDir: string, projectDir: string, reviewRound?: number): string {
   switch (agentType) {
     case 'planner':
       return `Read the spec at ${specDir}/spec.md and create a detailed implementation plan at ${specDir}/implementation_plan.json. Project root: ${projectDir}`;
     case 'coder':
       return `Read ${specDir}/implementation_plan.json and implement the next pending subtask. Project root: ${projectDir}. After completing the subtask, update its status to "completed" in implementation_plan.json.`;
     case 'qa_reviewer':
-      return `Review the implementation in ${projectDir} against the specification in ${specDir}/spec.md. Write your findings to ${specDir}/qa_report.md with a clear "Status: PASSED" or "Status: FAILED" line.`;
+      return `Review the implementation in ${projectDir} against the specification in ${specDir}/spec.md. Write your findings to ${specDir}/qa_report.md with a clear "Status: PASSED" or "Status: FAILED" line.${reviewRound ? ` This is QA session ${reviewRound} of this run.` : ''}`;
     case 'qa_fixer':
       return `Read ${specDir}/qa_report.md for the issues found by QA review. Fix all issues in ${projectDir}. After fixing, update ${specDir}/qa_report.md to indicate fixes have been applied.`;
     default:

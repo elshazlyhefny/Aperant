@@ -123,6 +123,8 @@ Paths are normalized before they are compared: surrounding spaces are trimmed, `
 
 The list is only as good as the plan. Plans are written by an AI, so they can miss files or list extra ones. Plan files are created when the planner runs, so a task that has not been planned yet has only the files its idea named, or none.
 
+A task created from QA follow-ups has the files its follow-ups name in `metadata.affectedFiles`.
+
 ### Unknown planned files
 
 A task whose plan and idea name no file has unknown planned files. The detail view says "Planned files are unknown because neither the plan nor the idea names a file."
@@ -147,6 +149,16 @@ A task does not start while a running task in the same project changes one of it
 To start the task anyway, open it and press "Stop waiting". The choice is saved on the task (`metadata.allowFileOverlap`) until you press "Wait for *title*" on it.
 
 The check runs only when a task starts. If a running task is planned later and its plan adds a file that another running task also changes, both keep running.
+
+### Finished tasks that are not merged yet
+
+A queued task also waits while a finished task that changed one of its files is not merged. It would start from a base without that work, and the two would conflict at the merge. Finished means Human Review with the reason completed or QA rejected, or PR Created. The wait ends when that task is Done or archived.
+
+- Guides (`.md`, `.mdx`, `.rst`, `.txt`), translation files and lockfiles do not count here. Many tasks change them, and they are easy to merge.
+- The queue starts the next eligible task instead, so only the overlapping task waits.
+- The card shows "Waiting for a merge", and the detail view names the task it waits for.
+- Starting the task by hand or dragging it to In Progress is not blocked. "Stop waiting" lets the queue start it.
+- The headless daemon follows the same rule.
 
 ### Waiting for the other task
 
@@ -174,6 +186,15 @@ If the other task fails, the hold stays active, because Failed is not one of the
 ### The merge step is the final check
 
 Two overlapping tasks can still run at the same time, for example when a file was unknown at the start or you pressed "Stop waiting". The merge step still detects and resolves conflicts (`apps/desktop/src/main/ai/merge/conflict-detector.ts`), and that is the final check. The warning and the queue only help you avoid conflicts early.
+
+## Tasks that continue on their own
+
+The desktop app resumes these tasks before it starts queued ones, within the same parallel limit:
+
+- Tasks that were In Progress or in AI Review when the app closed. They continue at the next start of the app.
+- Tasks that paused or failed because no account had capacity. They continue when an account is usable again. A task that keeps pausing is tried again after 2, 4, 8 and up to 60 minutes, 12 times at most (3 for a failed one), and then waits for you.
+
+A task you stopped, or one that waits for your review, your decision or a higher token budget, is never resumed. The code is in `apps/desktop/src/main/task-queue-manager.ts` (`nextResumable`). The headless daemon has its own recovery.
 
 ## `taskDependencies` and `dependencies`
 

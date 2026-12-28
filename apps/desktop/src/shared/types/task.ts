@@ -209,6 +209,8 @@ export interface TaskMetadata {
   followUpDepth?: number;
   /** zeenha fork: this task collects small cleanups from several QA reviews (follow-up-tasks.ts). */
   followUpBundle?: boolean;
+  /** zeenha fork: whether this follow-up holds bugs or needs a person; later ones join a task of the same kind. */
+  followUpKind?: 'bug' | 'decision';
   featureId?: string;  // Reference to roadmap feature if from roadmap
   linearIssueId?: string;  // Reference to Linear issue if from Linear
   linearIdentifier?: string;  // Linear issue identifier (e.g., 'ABC-123')

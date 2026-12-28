@@ -143,6 +143,8 @@ export interface SessionRunConfig {
   projectDir: string;
   subtaskId?: string;
   sessionNumber: number;
+  /** zeenha fork: 1 for the first QA review of a run; the reviewer defers small bugs only from the second on. */
+  reviewRound?: number;
   abortSignal?: AbortSignal;
   cliModel?: string;
   cliThinking?: string;
@@ -631,6 +633,7 @@ export class BuildOrchestrator extends EventEmitter {
           specDir: this.config.specDir,
           projectDir: this.config.projectDir,
           sessionNumber: this.iteration,
+          reviewRound: cycle + 1,
           abortSignal: this.config.abortSignal,
           cliModel: this.config.cliModel,
           cliThinking: this.config.cliThinking,
