@@ -570,7 +570,8 @@ async function probeInWorker(options) {
       requireCheck(outcome === 'passed', 'Packaged terminal did not emit the fixture marker');
     });
     await runStage('libsql', async () => {
-      const status = await page.evaluate((id) => window.electronAPI.getMemoryStatus(id), project.id);
+      // Memory starts on demand; without detect the status only reports that nothing has started it.
+      const status = await page.evaluate((id) => window.electronAPI.getMemoryStatus(id, { detect: true }), project.id);
       requireCheck(status?.success === true && status.data?.enabled === true && status.data.available === true, 'Packaged memory service is unavailable');
       requireCheck(status.data.projectMemoryCount === 0, 'Expected a successful libSQL query with numeric zero memories');
       const db = memoryFile(userData);
