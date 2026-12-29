@@ -578,6 +578,17 @@ describe('runIdeation', () => {
     expect(mockStreamText.mock.calls[0][0].system).not.toContain('Checkout is behind');
   });
 
+  it('names the areas the repository switched off', async () => {
+    const read = mockReadFileSync.getMockImplementation();
+    mockReadFileSync.mockImplementation((p: string, ...rest: unknown[]) =>
+      String(p).endsWith('.aperant.json')
+        ? JSON.stringify({ disabledAreas: [{ name: 'Error reporting', reason: 'No DSN', keywords: ['Sentry'] }] })
+        : read?.(p, ...rest));
+    mockStreamText.mockReturnValue(makeStream([]));
+    await runIdeation(baseConfig());
+    expect(mockStreamText.mock.calls[0][0].system).toContain('- **Error reporting**: No DSN');
+  });
+
   it('always appends the evidence rules, and the prior-work note when there is one', async () => {
     mockStreamText.mockReturnValue(makeStream([]));
     await runIdeation(baseConfig({ priorWorkNote: '## Work that already exists\n- 007-x' }));

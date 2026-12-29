@@ -25,6 +25,8 @@ import { safeParseJson } from '../../utils/json-repair';
 import { validateIdeasData, ideationSchemaHint } from '../schema/ideation';
 import { DEFAULT_MAX_IDEAS_PER_TYPE } from '../../../shared/constants/ideation';
 import { buildValidationRetryPrompt } from '../schema/structured-output';
+import { readProjectRepoConfig } from '../worktree/project-repo-config';
+import { disabledAreasNote } from '../../disabled-areas';
 
 // =============================================================================
 // Constants
@@ -316,6 +318,9 @@ export async function runIdeation(
   prompt += `Write the most valuable ideas first; anything past ${maxIdeasPerType} is discarded. Fewer is fine, and an empty array is a valid result when nothing qualifies.\n`;
   if (checkoutNote) prompt += `\n${checkoutNote}\n`;
   prompt += `\n${IDEATION_EVIDENCE_RULES}\n`;
+  // zeenha fork: also enforced in pruneGeneratedIdeas
+  const disabledNote = disabledAreasNote(readProjectRepoConfig(projectDir).disabledAreas);
+  if (disabledNote) prompt += `\n${disabledNote}\n`;
   if (priorWorkNote) prompt += `\n${priorWorkNote}\n`;
 
   // Write containment resolves against outputDir, so it must exist before the agent starts
