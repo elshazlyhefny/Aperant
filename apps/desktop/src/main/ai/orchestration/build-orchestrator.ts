@@ -610,7 +610,7 @@ export class BuildOrchestrator extends EventEmitter {
     // QA review
     this.transitionPhase('qa_review', 'Running QA review');
 
-    const maxQACycles = 3;
+    let maxQACycles = 3;
     let noVerdictRetried = false;
     let gateWroteFixRequest = false;
     let skipReview = options.approvedOnResume === true;
@@ -636,6 +636,8 @@ export class BuildOrchestrator extends EventEmitter {
       } else if (gate?.status === 'failed') {
         gateWroteFixRequest = true;
         cyclesWithoutReview++;
+        // The reviewer has not seen this round, so the first one does not use up a review cycle.
+        if (cyclesWithoutReview === 1) maxQACycles++;
       } else {
         this.iteration++;
         this.emitTyped('iteration-start', this.iteration, 'qa_review');

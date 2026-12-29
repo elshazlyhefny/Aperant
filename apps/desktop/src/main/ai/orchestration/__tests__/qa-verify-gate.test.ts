@@ -160,11 +160,18 @@ describe('BuildOrchestrator QA phase with the verify gate', () => {
     expect(await readVerificationEvidence(specDir)).toEqual({ kind: 'missing' });
   });
 
+  it('still gives the reviewer three rounds after a gate failure before the first review', async () => {
+    const { runQA, reviewRounds } = build(gateSequence([FAILED]), ['Status: REJECTED', 'Status: REJECTED']);
+
+    expect(await runQA()).toEqual({ success: true });
+    expect(reviewRounds).toEqual([1, 2, 3]);
+  });
+
   it('fails the build, leaving no approving report, when the gate keeps failing', async () => {
-    const { runQA, agents } = build(recordingGate(gateSequence([FAILED, FAILED, FAILED])));
+    const { runQA, agents } = build(recordingGate(gateSequence([FAILED, FAILED, FAILED, FAILED])));
 
     expect(await runQA()).toEqual({ success: false, error: 'QA review failed after maximum fix cycles' });
-    expect(agents).toEqual(['qa_fixer', 'qa_fixer']);
+    expect(agents).toEqual(['qa_fixer', 'qa_fixer', 'qa_fixer']);
     const report = await readFile(join(specDir, 'qa_report.md'), 'utf-8');
     expect(report.toLowerCase()).not.toContain('status: passed');
     expect(report).toContain('Status: REJECTED');
