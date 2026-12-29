@@ -24,6 +24,7 @@ import { getIsolatedGitEnv, detectWorktreeBranch } from '../../utils/git-isolati
 import { cancelFallbackTimer } from '../agent-events-handlers';
 import { canMoveFailedTaskTo } from '../../../shared/utils/task-failure';
 import { preflightTaskLaunch, launchTask, planHasSubtasks, safeReadFileSync, checkSubtasksCompletion } from './launch-task';
+import { describeCompletionGaps, findCompletionGaps } from './completion-gate';
 import { findPendingQAFixResume, resumeQAFixRun, startQAFixRun } from './qa-fix-run';
 
 import { appLog } from '../../app-logger';
@@ -57,6 +58,10 @@ export async function applyTaskStatusUpdate(
   // OR forceCleanup is requested (user confirmed they want to delete the worktree)
   // OR keepWorktree is requested (user wants to mark done without deleting worktree)
   if (status === 'done') {
+    // zeenha fork: checked before the worktree, and its evidence, can be deleted below.
+    const gaps = findCompletionGaps(task, project);
+    if (gaps) return { success: false, error: describeCompletionGaps(gaps) };
+
     // Check if worktree exists (task.specId matches worktree folder name)
     const worktreePath = findTaskWorktree(project.path, task.specId);
     const hasWorktree = worktreePath !== null;
@@ -461,6 +466,9 @@ export function registerTaskExecutionHandlers(
       const hasWorktree = worktreePath !== null;
 
       if (approved) {
+        const gaps = findCompletionGaps(task, project);
+        if (gaps) return { success: false, error: describeCompletionGaps(gaps) };
+
         // Write approval to QA report
         const qaReportPath = path.join(specDir, AUTO_BUILD_PATHS.QA_REPORT);
         try {

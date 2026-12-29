@@ -48,6 +48,7 @@ import type {
   WorktreeCreatePRResult,
   WorktreeRefreshVerificationOptions,
   WorktreeRefreshVerificationResult,
+  TaskCompletionGaps,
   TaskRecoveryResult,
   TaskRecoveryOptions,
   TaskMetadata,
@@ -243,6 +244,8 @@ export interface ElectronAPI extends ScheduleAPI {
   stopTask: (taskId: string) => void;
   submitReview: (taskId: string, approved: boolean, feedback?: string, images?: ImageAttachment[]) => Promise<IPCResult>;
   updateTaskStatus: (taskId: string, status: TaskStatus, options?: { forceCleanup?: boolean }) => Promise<IPCResult & { worktreeExists?: boolean; worktreePath?: string }>;
+  checkTaskCompletion: (taskId: string) => Promise<IPCResult<TaskCompletionGaps | null>>;
+  acceptIncompleteTask: (taskId: string, key: string) => Promise<IPCResult>;
   getPRFeedback: (taskId: string) => Promise<IPCResult<PRFeedbackResult>>;
   startPRFollowUp: (taskId: string, itemIds: string[], expectedHeadSha: string) => Promise<IPCResult<StartPRFollowUpResult>>;
   recoverStuckTask: (taskId: string, options?: TaskRecoveryOptions) => Promise<IPCResult<TaskRecoveryResult>>;

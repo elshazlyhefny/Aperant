@@ -18,6 +18,7 @@ import type {
   WorktreeCreatePRResult,
   WorktreeRefreshVerificationOptions,
   WorktreeRefreshVerificationResult,
+  TaskCompletionGaps,
   ImageAttachment
 } from '../../shared/types';
 import type { DeliveryReceipt } from '../../shared/types/delivery-receipt';
@@ -53,6 +54,8 @@ export interface TaskAPI {
     status: TaskStatus,
     options?: { forceCleanup?: boolean; keepWorktree?: boolean }
   ) => Promise<IPCResult & { worktreeExists?: boolean; worktreePath?: string }>;
+  checkTaskCompletion: (taskId: string) => Promise<IPCResult<TaskCompletionGaps | null>>;
+  acceptIncompleteTask: (taskId: string, key: string) => Promise<IPCResult>;
   recoverStuckTask: (
     taskId: string,
     options?: import('../../shared/types').TaskRecoveryOptions
@@ -167,6 +170,12 @@ export const createTaskAPI = (): TaskAPI => ({
     options?: { forceCleanup?: boolean; keepWorktree?: boolean }
   ): Promise<IPCResult & { worktreeExists?: boolean; worktreePath?: string }> =>
     ipcRenderer.invoke(IPC_CHANNELS.TASK_UPDATE_STATUS, taskId, status, options),
+
+  checkTaskCompletion: (taskId: string): Promise<IPCResult<TaskCompletionGaps | null>> =>
+    ipcRenderer.invoke(IPC_CHANNELS.TASK_CHECK_COMPLETION, taskId),
+
+  acceptIncompleteTask: (taskId: string, key: string): Promise<IPCResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.TASK_ACCEPT_INCOMPLETE, taskId, key),
 
   recoverStuckTask: (
     taskId: string,

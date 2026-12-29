@@ -61,6 +61,8 @@ export const taskMock = {
   unarchiveTasks: async () => ({ success: true, data: true }),
 
   // Task status operations
+  checkTaskCompletion: async () => ({ success: true, data: null }),
+  acceptIncompleteTask: async () => ({ success: true }),
   updateTaskStatus: async (_taskId: string, _status: string, _options?: { forceCleanup?: boolean }) => ({ success: true }),
 
   getPRFeedback: async () => ({ success: false, error: 'Not available in browser mode' }),

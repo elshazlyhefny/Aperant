@@ -34,6 +34,7 @@ import {
   worktreeHeadCommit,
   worktreeIsReal,
 } from '../../worktree-auto-cleanup';
+import { describeCompletionGaps, findCompletionGaps } from './completion-gate';
 
 export function createMergedCleanupDeps(agentManager: AgentManager): MergedCleanupDeps {
   return {
@@ -82,6 +83,11 @@ function createMergedTaskSyncDeps(agentManager: AgentManager): MergedTaskSyncDep
     fetchBase: fetchBaseBranch,
     branchTip: branchTipInRepo,
     wasMergedInto: commitWasMergedInto,
+    mayComplete: (task, project) => {
+      const gaps = findCompletionGaps(task, project);
+      if (gaps) console.warn(`[MERGED_SYNC] ${task.specId} landed but stays where it is. ${describeCompletionGaps(gaps)}`);
+      return !gaps;
+    },
     // The state machine saves the status and tells the queue, which releases the dependents.
     markDone: (task, project) => taskStateManager.handleManualStatusChange(task.id, 'done', task, project),
   };

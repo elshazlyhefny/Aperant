@@ -65,6 +65,15 @@
     "deleting": "Deleting...",
     "deleteSelected": "Delete Selected"
   },
+  "taskCompletion": {
+    "title": "This task is not complete",
+    "noPlan": "It has no plan, so there is nothing that shows the work was done.",
+    "unfinished": "{{unfinished}} of {{total}} subtasks are not completed:",
+    "more": "and {{more}} more",
+    "qaMissing": "QA has not reviewed this work.",
+    "qaNotApproved": "The last QA review did not approve this work.",
+    "accept": "Approve as it is"
+  },
   "worktreeCleanup": {
     "title": "Complete Task",
     "hasWorktree": "The task <strong>\"{{taskTitle}}\"</strong> still has an isolated workspace (worktree).",

@@ -26,6 +26,7 @@ function setup(task: Task, over: Partial<MergedTaskSyncDeps> = {}) {
     fetchBase: async () => true,
     branchTip: async () => 'tip',
     wasMergedInto: async () => false,
+    mayComplete: () => true,
     markDone,
     ...over,
   };
@@ -52,6 +53,7 @@ describe('syncMergedTasks', () => {
     ['QA rejected it', make({ status: 'human_review', reviewReason: 'qa_rejected' }), landed],
     ['the base branch could not be fetched', review, { ...landed, fetchBase: async () => false }],
     ['the worktree has uncommitted work', review, { ...landed, hasUncommittedChanges: async () => true }],
+    ['it has gaps the user has not accepted', make({}), { prState: async () => ({ state: 'MERGED' }), mayComplete: () => false }],
     ['a check throws', review, { branchTip: async () => { throw new Error('git'); } }],
   ])('leaves the task when %s', async (_why, task, over) => {
     const { deps, markDone } = setup(task, over);
