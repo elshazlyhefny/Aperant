@@ -12,6 +12,7 @@ import type { ModelShorthand } from '../../ai/config/types';
 import { findTaskAndProject } from './shared';
 import { getToolPath } from '../../cli-tool-manager';
 import { findTaskWorktree } from '../../worktree-paths';
+import { describeCompletionGaps, findCompletionGaps } from './completion-gate';
 import { withRetry } from './worktree-pr';
 import { getIsolatedGitEnv } from '../../utils/git-isolation';
 import { cleanupWorktree } from '../../utils/worktree-cleanup';
@@ -516,6 +517,10 @@ export async function handleWorktreeMerge(
     if (landsThroughPullRequestsOnly(project.settings)) {
       return { success: false, error: PR_ONLY_LANDING_MESSAGE };
     }
+
+    // zeenha fork: a full merge marks the task Done; staging keeps it in review.
+    const gaps = options?.noCommit ? null : findCompletionGaps(task, project);
+    if (gaps) return { success: false, error: describeCompletionGaps(gaps) };
 
     const ctx = resolveMergeContext(project, task, debug);
     const emitProgress = createProgressEmitter(getMainWindow, taskId);

@@ -25,6 +25,12 @@ vi.mock('electron', () => ({
 }));
 
 const ref = vi.hoisted(() => ({ path: '', worktree: '', settings: {} as Record<string, unknown>, noTask: false }));
+// zeenha fork: these tasks count as complete unless a test sets `gaps` (completion-gate.test.ts covers the rule).
+const completion = vi.hoisted(() => ({ gaps: null as unknown }));
+vi.mock('../completion-gate', async (original) => ({
+  ...(await original<typeof import('../completion-gate')>()),
+  findCompletionGaps: () => completion.gaps,
+}));
 vi.mock('../shared', () => ({
   findTaskAndProject: () => ({
     task: ref.noTask ? undefined : { id: 't1', specId: '001-x', status: 'human_review', reviewReason: 'completed' },
@@ -108,6 +114,14 @@ describe('Create PR when the PR already exists (zeenha fork)', () => {
     expect(result.data).toMatchObject({ success: true, prUrl: PR_URL, alreadyExists: true });
     expect(JSON.parse(fs.readFileSync(specFile('task_metadata.json'), 'utf-8')).prUrl).toBe(PR_URL);
     expect(JSON.parse(fs.readFileSync(specFile('implementation_plan.json'), 'utf-8')).status).toBe('pr_created');
+  });
+
+  it('refuses an incomplete task before anything is pushed', async () => {
+    completion.gaps = { key: 'k', unfinishedSubtasks: [{ id: 's1', title: 'S' }], totalSubtasks: 2, qa: 'missing' };
+    const result = await (await createPrHandler())({}, 't1');
+    completion.gaps = null;
+    expect(result.data).toMatchObject({ success: false, errorCode: 'TASK_INCOMPLETE' });
+    expect(createPR).not.toHaveBeenCalled();
   });
 
   // zeenha fork: the plan said done while xstateState still said human_review,

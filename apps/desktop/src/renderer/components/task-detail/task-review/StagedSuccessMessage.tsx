@@ -4,6 +4,7 @@ import { GitMerge, Check, Sparkles, Loader2, RotateCcw } from 'lucide-react';
 import { Button } from '../../ui/button';
 import { CopyButton } from '../../ui/copy-button';
 import { Textarea } from '../../ui/textarea';
+import { confirmTaskCompletion } from '../../../stores/completion-gate-store';
 import { persistTaskStatus } from '../../../stores/task-store';
 import type { Task } from '../../../../shared/types';
 
@@ -43,6 +44,8 @@ export function StagedSuccessMessage({
     setError(null);
 
     try {
+      // zeenha fork: ask first; deleting the worktree deletes the evidence.
+      if (!(await confirmTaskCompletion(task.id))) return;
       const result = await window.electronAPI.discardWorktree(task.id, true);
 
       if (!result.success) {
@@ -71,6 +74,7 @@ export function StagedSuccessMessage({
 
     try {
       const result = await persistTaskStatus(task.id, 'done', { keepWorktree: true });
+      if (result.cancelled) return;
       if (!result.success) {
         setError(result.error || t('taskReview:stagedSuccess.errors.failedToMarkAsDone'));
         return;

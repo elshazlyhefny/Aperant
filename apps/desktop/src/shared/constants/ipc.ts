@@ -31,6 +31,8 @@ export const IPC_CHANNELS = {
   TASK_STOP: 'task:stop',
   TASK_REVIEW: 'task:review',
   TASK_UPDATE_STATUS: 'task:updateStatus',
+  TASK_CHECK_COMPLETION: 'task:checkCompletion',  // zeenha fork: what a task lacks before Done or a PR
+  TASK_ACCEPT_INCOMPLETE: 'task:acceptIncomplete',  // zeenha fork: the user accepts those gaps
   TASK_RECOVER_STUCK: 'task:recoverStuck',
   TASK_CHECK_RUNNING: 'task:checkRunning',
   TASK_RESUME_PAUSED: 'task:resumePaused',  // Resume a rate-limited or auth-paused task

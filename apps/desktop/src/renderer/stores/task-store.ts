@@ -4,6 +4,7 @@ import type { TaskQueueState } from '../../shared/types/task-queue';
 import type { Task, TaskStatus, SubtaskStatus, ImplementationPlan, Subtask, TaskMetadata, ExecutionProgress, ExecutionPhase, ReviewReason, TaskDraft, ImageAttachment, TaskOrderState } from '../../shared/types';
 import { extractPlannedFiles, findRunningOverlap, isHoldActive } from '../../shared/utils/file-overlap';
 import { debugLog, debugWarn } from '../../shared/utils/debug-logger';
+import { confirmTaskCompletion } from './completion-gate-store';
 import { useProjectStore } from './project-store';
 import { useTaskQueueStore } from './task-queue-store';
 import { useTaskLogsStore, MAX_LOG_ENTRIES } from './task-logs-store';
@@ -773,6 +774,8 @@ export interface PersistStatusResult {
   worktreeExists?: boolean;
   worktreePath?: string;
   error?: string;
+  /** zeenha fork: the user was asked about the task's gaps and declined; not an error. */
+  cancelled?: boolean;
 }
 
 /**
@@ -787,6 +790,8 @@ export async function persistTaskStatus(
   const store = useTaskStore.getState();
 
   try {
+    if (status === 'done' && !(await confirmTaskCompletion(taskId))) return { success: false, cancelled: true };
+
     // Persist to file first (don't optimistically update for 'done' status)
     const result = await window.electronAPI.updateTaskStatus(taskId, status, options);
 

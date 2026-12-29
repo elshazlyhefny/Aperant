@@ -405,7 +405,7 @@ describe('evidence recording gate', () => {
       return passResult;
     });
     expect(await createEvidenceRecordingGate(gate, deps)(signal)).toBe(passResult);
-    expect(gate).toHaveBeenCalledExactlyOnceWith(signal);
+    expect(gate).toHaveBeenCalledExactlyOnceWith(signal, undefined);
     expect(deps.write.mock.calls).toEqual([[deps.specDirs, started], [deps.specDirs, passed]]);
     expect(deps.log).not.toHaveBeenCalled();
   });

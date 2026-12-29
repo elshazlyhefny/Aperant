@@ -26,6 +26,11 @@ vi.mock('electron', () => ({
 const refs = vi.hoisted(() => ({ projectPath: '', worktreePath: '' }));
 const autoBuildPath = 'custom-build';
 const specId = '001-x';
+// zeenha fork: the completion rule has its own tests (completion-gate.test.ts).
+vi.mock('../completion-gate', async (original) => ({
+  ...(await original<typeof import('../completion-gate')>()),
+  findCompletionGaps: () => null,
+}));
 vi.mock('../shared', () => ({
   findTaskAndProject: () => ({
     task: { id: 't1', specId, title: 'Task title', status: 'human_review' },

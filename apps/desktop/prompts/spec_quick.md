@@ -137,7 +137,7 @@ If the task says the user must choose something before the work can start, add `
 
 1. **USE WRITE TOOL** - Create files using the Write tool, NOT shell commands
 2. **KEEP IT SIMPLE** - No research, no deep analysis, no extensive planning
-3. **BE CONCISE** - Short spec, simple plan, one subtask if possible
+3. **BE CONCISE** - Short spec, simple plan, one subtask if possible. Do not plan a subtask that changes no files and only runs checks (type check, lint, tests): QA runs the project's verify commands
 4. **USE EXACT SCHEMA** - The implementation_plan.json MUST use `phases[].subtasks[]` structure
 5. **DON'T OVER-ENGINEER** - This is a simple task, treat it simply
 6. **DON'T READ EVERYTHING** - Only read the specific files needed for the change

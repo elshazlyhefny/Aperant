@@ -48,6 +48,7 @@ import {
   AlertDialogTitle
 } from './ui/alert-dialog';
 import { useProjectStore } from '../stores/project-store';
+import { confirmTaskCompletion } from '../stores/completion-gate-store';
 import { useTaskStore } from '../stores/task-store';
 import { useToast } from '../hooks/use-toast';
 import { statusAfterPullRequest } from '../../shared/utils/pull-request-status';
@@ -273,6 +274,7 @@ export function Worktrees({ projectId }: WorktreesProps) {
 
     setIsMerging(true);
     try {
+      if (!(await confirmTaskCompletion(task.id))) return;
       const result = await window.electronAPI.mergeWorktree(task.id);
       if (result.success && result.data) {
         setMergeResult(result.data);
@@ -373,6 +375,7 @@ export function Worktrees({ projectId }: WorktreesProps) {
     if (!prTask) return null;
 
     try {
+      if (!(await confirmTaskCompletion(prTask.id))) return { success: false, errorCode: 'TASK_INCOMPLETE' };
       const result = await window.electronAPI.createWorktreePR(prTask.id, options);
       if (result.success && result.data) {
         if (result.data.success && result.data.prUrl) {

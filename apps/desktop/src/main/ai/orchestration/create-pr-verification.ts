@@ -4,10 +4,9 @@ import type {
   CreatePRVerificationReason,
   WorktreeRefreshVerificationResult,
 } from '../../../shared/types/task';
-import type { EvidenceReadResult, VerificationEvidenceRecord } from './verification-evidence';
-import { describeVerifyGateResult, type VerifyGateResult } from './verify-gate';
+import type { EvidenceReadResult } from './verification-evidence';
+import { describeVerifyGateResult, isFreshSnapshot, type VerifyGateResult } from './verify-gate';
 
-type PassedEvidence = Extract<VerificationEvidenceRecord, { state: 'passed' }>;
 type VerificationShas = Omit<CreatePRVerificationDetails, 'reason'>;
 type VerificationRefusal = { ok: false; reason: CreatePRVerificationReason; details: VerificationShas };
 type RefreshState = Exclude<WorktreeRefreshVerificationResult['state'], 'not_configured' | 'busy'>;
@@ -15,16 +14,6 @@ type RefreshState = Exclude<WorktreeRefreshVerificationResult['state'], 'not_con
 // Match the evidence schema: accept full lowercase Git object IDs, not abbreviated SHAs.
 function isFullSha(sha: string | null | undefined): sha is string {
   return typeof sha === 'string' && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(sha);
-}
-
-function isFreshSnapshot(record: PassedEvidence): boolean {
-  return record.fetchSucceeded === true &&
-    (record.baseMode === 'fresh_merged' || record.baseMode === 'fresh_contained') &&
-    record.fallbackReason === null &&
-    record.snapshot === true &&
-    record.dirtyAtRun === false &&
-    record.testedTree !== null &&
-    record.baseCommit !== null;
 }
 
 export function checkCreatePRVerification(

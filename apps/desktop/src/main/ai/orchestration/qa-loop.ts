@@ -5,7 +5,7 @@
  * See apps/desktop/src/main/ai/orchestration/qa-loop.ts for the TypeScript implementation.
  *
  * Coordinates the QA review/fix iteration cycle:
- *   1. QA Reviewer agent validates the build
+ *   1. The project's verify commands pass, then the QA Reviewer agent validates the build
  *   2. If rejected → QA Fixer agent applies fixes
  *   3. Loop back to reviewer
  *   4. Repeat until approved, max iterations, or escalation
@@ -34,8 +34,11 @@ import type { SessionResult } from '../session/types';
 import {
   describeVerifyGateResult,
   verifyGateIssue,
+  verifyGateReviewerNote,
   writeVerifyGateFixRequest,
+  type VerifyGate,
   type VerifyGateResult,
+  type VerifyGateRun,
 } from './verify-gate';
 
 // =============================================================================
@@ -95,11 +98,11 @@ export interface QALoopConfig {
   /** Callback to run an agent session */
   runSession: (config: QASessionRunConfig) => Promise<SessionResult>;
   /**
-   * zeenha fork: runs the project's verify commands after QA approves
-   * (verify-gate.ts). A failure turns the approval into a rejection. Absent
-   * means no gate.
+   * zeenha fork: runs the project's verify commands before each review and
+   * again on an approval (verify-gate.ts). A failure counts as a rejection.
+   * Absent means no gate.
    */
-  verifyGate?: (signal?: AbortSignal) => Promise<VerifyGateResult>;
+  verifyGate?: VerifyGate;
 }
 
 /** Context passed to prompt generation */
@@ -112,6 +115,8 @@ export interface QAPromptContext {
   isHumanFeedback?: boolean;
   /** Previous error context for self-correction */
   previousError?: QAErrorContext;
+  /** zeenha fork: for the reviewer, the verify commands that already passed (verifyGateReviewerNote). */
+  verifyGateNote?: string;
 }
 
 /** Error context for self-correction feedback */
@@ -261,6 +266,8 @@ export class QALoop extends EventEmitter {
       // Main QA loop
       let consecutiveErrors = 0;
       let lastErrorContext: QAErrorContext | undefined;
+      let gate: VerifyGateResult | undefined;
+      let roundsWithoutReview = 0;
 
       for (let iteration = 1; iteration <= maxIterations; iteration++) {
         if (this.aborted) {
@@ -270,76 +277,95 @@ export class QALoop extends EventEmitter {
         const iterationStart = Date.now();
         this.emitTyped('qa-iteration-start', iteration, maxIterations);
 
-        // zeenha fork: snapshot qa_signoff before the reviewer runs. Only a verdict
-        // this session actually wrote counts; a signoff left over from an earlier
-        // run (e.g. "approved" before a human change request) must not be read as
-        // this review's result.
-        const signoffBefore = await this.readRawQASignoff();
-
-        // Run QA reviewer
-        this.sessionNumber++;
-        const reviewPrompt = await this.config.generatePrompt('qa_reviewer', {
-          iteration,
-          maxIterations,
-          previousError: lastErrorContext,
-        });
-
-        const reviewResult = await this.config.runSession({
-          agentType: 'qa_reviewer',
-          phase: 'qa',
-          systemPrompt: reviewPrompt,
-          specDir: this.config.specDir,
-          projectDir: this.config.projectDir,
-          sessionNumber: this.sessionNumber,
-          reviewRound: iteration,
-          abortSignal: this.config.abortSignal,
-          cliModel: this.config.cliModel,
-          cliThinking: this.config.cliThinking,
-        });
-
-        if (reviewResult.outcome === 'cancelled') {
+        // zeenha fork: gate before the review, so work that fails its own checks goes
+        // straight to the fixer instead of paying for a reviewer session first.
+        gate = await this.runVerifyGate({ beforeReview: true, reuse: gate });
+        if (this.aborted) {
           return this.outcome(false, iteration, Date.now() - startTime, 'cancelled');
         }
 
-        // Read QA signoff from implementation_plan.json, but only if this session wrote it
-        const freshSignoff = (await this.readRawQASignoff()) !== signoffBefore;
-        const signoff = freshSignoff ? await this.readQASignoff() : null;
-        let status = this.resolveQAStatus(signoff);
+        let status: QAStatus;
+        let issues: QAIssue[];
+        let noVerdictReason = '';
+        if (gate?.status === 'failed') {
+          roundsWithoutReview++;
+          status = 'rejected';
+          issues = [verifyGateIssue(gate)];
+        } else {
+          // zeenha fork: snapshot qa_signoff before the reviewer runs. Only a verdict
+          // this session actually wrote counts; a signoff left over from an earlier
+          // run (e.g. "approved" before a human change request) must not be read as
+          // this review's result.
+          const signoffBefore = await this.readRawQASignoff();
 
-        // zeenha fork: a reviewer that failed without writing a verdict is an error,
-        // never a pass. error/auth_failure/rate_limited stop the loop the same way a
-        // failed fixer does; a cut-off session (max_steps/context_window) falls
-        // through to the missing-signoff retry below.
-        if (
-          !freshSignoff &&
-          (reviewResult.outcome === 'error' ||
-            reviewResult.outcome === 'auth_failure' ||
-            reviewResult.outcome === 'rate_limited')
-        ) {
-          const message = `QA Reviewer failed (${reviewResult.outcome})${
-            reviewResult.error?.message ? `: ${reviewResult.error.message}` : ''
-          }`;
-          this.emitTyped('log', message);
-          await this.recordIteration(iteration, 'error', [{ title: 'QA error', description: message }], Date.now() - iterationStart);
-          await this.writeReports('max_iterations');
-          return this.outcome(false, iteration, Date.now() - startTime, 'error', message);
-        }
-        let issues = signoff?.issues_found ?? [];
+          // Run QA reviewer
+          this.sessionNumber++;
+          const reviewPrompt = await this.config.generatePrompt('qa_reviewer', {
+            iteration,
+            maxIterations,
+            previousError: lastErrorContext,
+            verifyGateNote: verifyGateReviewerNote(gate),
+          });
 
-        // zeenha fork: an approval only stands if the project's own checks pass
-        // against the latest base. On failure the round counts as a rejection and
-        // the gate's QA_FIX_REQUEST.md goes to the fixer below.
-        if (status === 'approved' && this.config.verifyGate) {
-          const gate = await this.config.verifyGate(this.config.abortSignal);
-          if (this.aborted) {
+          const reviewResult = await this.config.runSession({
+            agentType: 'qa_reviewer',
+            phase: 'qa',
+            systemPrompt: reviewPrompt,
+            specDir: this.config.specDir,
+            projectDir: this.config.projectDir,
+            sessionNumber: this.sessionNumber,
+            reviewRound: iteration - roundsWithoutReview,
+            abortSignal: this.config.abortSignal,
+            cliModel: this.config.cliModel,
+            cliThinking: this.config.cliThinking,
+          });
+
+          if (reviewResult.outcome === 'cancelled') {
             return this.outcome(false, iteration, Date.now() - startTime, 'cancelled');
           }
-          this.emitTyped('log', describeVerifyGateResult(gate));
-          if (gate.status === 'failed') {
-            status = 'rejected';
-            issues = [verifyGateIssue(gate)];
-            await writeVerifyGateFixRequest(this.config.specDir, gate);
-            await this.markSignoffRejected(issues);
+
+          // Read QA signoff from implementation_plan.json, but only if this session wrote it
+          const freshSignoff = (await this.readRawQASignoff()) !== signoffBefore;
+          const signoff = freshSignoff ? await this.readQASignoff() : null;
+          status = this.resolveQAStatus(signoff);
+
+          // zeenha fork: a reviewer that failed without writing a verdict is an error,
+          // never a pass. error/auth_failure/rate_limited stop the loop the same way a
+          // failed fixer does; a cut-off session (max_steps/context_window) falls
+          // through to the missing-signoff retry below.
+          if (
+            !freshSignoff &&
+            (reviewResult.outcome === 'error' ||
+              reviewResult.outcome === 'auth_failure' ||
+              reviewResult.outcome === 'rate_limited')
+          ) {
+            const message = `QA Reviewer failed (${reviewResult.outcome})${
+              reviewResult.error?.message ? `: ${reviewResult.error.message}` : ''
+            }`;
+            this.emitTyped('log', message);
+            await this.recordIteration(iteration, 'error', [{ title: 'QA error', description: message }], Date.now() - iterationStart);
+            await this.writeReports('max_iterations');
+            return this.outcome(false, iteration, Date.now() - startTime, 'error', message);
+          }
+          issues = signoff?.issues_found ?? [];
+          noVerdictReason = freshSignoff
+            ? 'QA agent wrote a qa_signoff without a recognised status'
+            : `QA agent did not write a new qa_signoff to implementation_plan.json (session outcome: ${reviewResult.outcome})`;
+
+          // zeenha fork: an approval only stands if the project's own checks pass
+          // against the latest base. On failure the round counts as a rejection and
+          // the gate's QA_FIX_REQUEST.md goes to the fixer below.
+          // The pass from before the review is reused only if the task, the base and
+          // the commands are all unchanged.
+          if (status === 'approved' && this.config.verifyGate) {
+            gate = await this.runVerifyGate({ reuse: gate });
+            if (this.aborted) {
+              return this.outcome(false, iteration, Date.now() - startTime, 'cancelled');
+            }
+            if (gate?.status === 'failed') {
+              status = 'rejected';
+              issues = [verifyGateIssue(gate)];
+            }
           }
         }
 
@@ -416,14 +442,11 @@ export class QALoop extends EventEmitter {
 
         // status === 'unknown' — QA agent didn't update implementation_plan.json
         consecutiveErrors++;
-        const errorMsg = freshSignoff
-          ? 'QA agent wrote a qa_signoff without a recognised status'
-          : `QA agent did not write a new qa_signoff to implementation_plan.json (session outcome: ${reviewResult.outcome})`;
-        await this.recordIteration(iteration, 'error', [{ title: 'QA error', description: errorMsg }], iterationDuration);
+        await this.recordIteration(iteration, 'error', [{ title: 'QA error', description: noVerdictReason }], iterationDuration);
 
         lastErrorContext = {
           errorType: 'missing_implementation_plan_update',
-          errorMessage: errorMsg,
+          errorMessage: noVerdictReason,
           consecutiveErrors,
           expectedAction: 'You MUST update implementation_plan.json with a new qa_signoff object (with a current timestamp) containing status: approved or status: rejected',
         };
@@ -555,13 +578,22 @@ export class QALoop extends EventEmitter {
   private async runGateOnExistingApproval(): Promise<'passed' | 'failed' | 'cancelled'> {
     if (!this.config.verifyGate) return 'passed';
     this.emitTyped('log', 'QA already approved this build; running the verify gate before completing.');
-    const gate = await this.config.verifyGate(this.config.abortSignal);
+    const gate = await this.runVerifyGate({});
     if (this.aborted) return 'cancelled';
-    this.emitTyped('log', describeVerifyGateResult(gate));
-    if (gate.status !== 'failed') return 'passed';
-    await writeVerifyGateFixRequest(this.config.specDir, gate);
-    await this.markSignoffRejected([verifyGateIssue(gate)]);
-    return 'failed';
+    return gate?.status === 'failed' ? 'failed' : 'passed';
+  }
+
+  /** zeenha fork: run the verify gate. A failure leaves a fix request and a rejected signoff. */
+  private async runVerifyGate(run: VerifyGateRun): Promise<VerifyGateResult | undefined> {
+    const gate = await this.config.verifyGate?.(this.config.abortSignal, run);
+    if (!gate || this.aborted) return gate;
+    // Without verify commands, only the check on the approval says so.
+    if (gate.status !== 'skipped' || !run.beforeReview) this.emitTyped('log', describeVerifyGateResult(gate));
+    if (gate.status === 'failed') {
+      await writeVerifyGateFixRequest(this.config.specDir, gate);
+      await this.markSignoffRejected([verifyGateIssue(gate)]);
+    }
+    return gate;
   }
 
   private async hasHumanFeedback(): Promise<boolean> {

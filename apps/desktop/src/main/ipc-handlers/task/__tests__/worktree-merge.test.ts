@@ -28,6 +28,12 @@ const ref = vi.hoisted(() => ({
   found: true,
   settings: {} as Record<string, unknown>,
 }));
+// zeenha fork: these tasks count as complete unless a test sets `gaps` (completion-gate.test.ts covers the rule).
+const completion = vi.hoisted(() => ({ gaps: null as unknown }));
+vi.mock('../completion-gate', async (original) => ({
+  ...(await original<typeof import('../completion-gate')>()),
+  findCompletionGaps: () => completion.gaps,
+}));
 vi.mock('../shared', () => ({
   findTaskAndProject: () =>
     ref.found
@@ -160,6 +166,17 @@ describe('TASK_WORKTREE_MERGE characterization', () => {
     expect(plan.status).toBe('done');
     expect(plan.planStatus).toBe('completed');
     expect(handleManualStatusChange).toHaveBeenCalledWith('t1', 'done', expect.anything(), expect.anything());
+  });
+
+  it('refuses a full merge of an incomplete task, but still stages it for review', async () => {
+    completion.gaps = { key: 'k', unfinishedSubtasks: [], totalSubtasks: 2, qa: 'missing' };
+    applyWritesFile();
+    const full = await merge();
+    expect(full.success).toBe(false);
+    expect(orch.mergeTask).not.toHaveBeenCalled();
+    const staged = await merge({ noCommit: true });
+    completion.gaps = null;
+    expect(staged.data?.staged).toBe(true);
   });
 
   it('stage-only with staged changes: reports staged, suggests a message, keeps the worktree', async () => {

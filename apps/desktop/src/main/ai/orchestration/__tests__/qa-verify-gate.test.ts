@@ -1,7 +1,8 @@
 /**
  * zeenha fork: an LLM approval only stands when the verify gate passes. Both QA
  * paths (the build orchestrator's QA phase and the standalone QA loop) must turn
- * a gate failure into a rejection that the fixer then works on.
+ * a gate failure into a rejection that the fixer then works on. The gate also
+ * runs before each review, so failing work never reaches the reviewer.
  * Recording evidence must preserve those verdicts, and a resumed approval that
  * the gate checks again records that new run.
  */
@@ -19,7 +20,7 @@ import {
   createEvidenceRecordingGate,
   readVerificationEvidence,
 } from '../verification-evidence';
-import type { VerifyGateFacts, VerifyGateResult } from '../verify-gate';
+import type { VerifyGate, VerifyGateFacts, VerifyGateResult } from '../verify-gate';
 
 let specDir: string;
 beforeEach(async () => {
@@ -55,13 +56,13 @@ const FAILED: VerifyGateResult = {
   failedCommandIndex: 0, timedOut: false, aborted: false,
   base: 'origin/main', baseMerged: true, notes: [], facts,
 };
-const PASSED: VerifyGateResult = { status: 'passed', base: 'origin/main', baseMerged: true, notes: [], facts };
+const PASSED: VerifyGateResult = { status: 'passed', base: 'origin/main', baseMerged: true, notes: [], facts, commands: [COMMAND] };
 
 function gateSequence(results: VerifyGateResult[]) {
-  return vi.fn(async () => results.shift() ?? PASSED);
+  return vi.fn<VerifyGate>(async () => results.shift() ?? PASSED);
 }
 
-function recordingGate(gate: () => Promise<VerifyGateResult>) {
+function recordingGate(gate: VerifyGate) {
   return createEvidenceRecordingGate(gate, {
     specDirs: [specDir],
     configFingerprint: computeVerificationConfigFingerprint({ commands: [COMMAND], baseBranch: 'main' }),
@@ -72,13 +73,16 @@ function recordingGate(gate: () => Promise<VerifyGateResult>) {
 }
 
 describe('BuildOrchestrator QA phase with the verify gate', () => {
-  function build(verifyGate?: () => Promise<VerifyGateResult>) {
+  function build(verifyGate?: VerifyGate, verdicts: string[] = []) {
     const agents: string[] = [];
+    const reviewRounds: (number | undefined)[] = [];
+    const notes: (string | undefined)[] = [];
     const fixRequestsSeen: string[] = [];
     const runSession = vi.fn(async (config: SessionRunConfig) => {
       agents.push(config.agentType);
       if (config.agentType === 'qa_reviewer') {
-        await writeFile(join(specDir, 'qa_report.md'), 'Status: PASSED');
+        reviewRounds.push(config.reviewRound);
+        await writeFile(join(specDir, 'qa_report.md'), verdicts.shift() ?? 'Status: PASSED');
       } else {
         fixRequestsSeen.push(await fixRequest());
       }
@@ -86,20 +90,24 @@ describe('BuildOrchestrator QA phase with the verify gate', () => {
     });
     const logs: string[] = [];
     const orchestrator = new BuildOrchestrator({
-      specDir, projectDir: specDir, generatePrompt: async () => 'prompt', runSession, verifyGate,
+      specDir, projectDir: specDir, runSession, verifyGate, waitBeforeQARetry: async () => undefined,
+      generatePrompt: async (agentType, _phase, context) => {
+        if (agentType === 'qa_reviewer') notes.push(context.verifyGateNote);
+        return 'prompt';
+      },
     });
     orchestrator.on('log', (m: string) => logs.push(m));
     const runQA = () => (orchestrator as unknown as { runQAPhase(): Promise<{ success: boolean; error?: string }> }).runQAPhase();
-    return { runQA, agents, fixRequestsSeen, logs };
+    return { runQA, agents, fixRequestsSeen, logs, reviewRounds, notes };
   }
 
   it('sends a gate failure to the fixer even though the reviewer approved', async () => {
-    const verifyGate = gateSequence([FAILED, PASSED]);
+    const verifyGate = gateSequence([PASSED, FAILED, PASSED, PASSED]);
     const { runQA, agents, fixRequestsSeen, logs } = build(recordingGate(verifyGate));
 
     expect(await runQA()).toEqual({ success: true });
     expect(agents).toEqual(['qa_reviewer', 'qa_fixer', 'qa_reviewer']);
-    expect(verifyGate).toHaveBeenCalledTimes(2);
+    expect(verifyGate).toHaveBeenCalledTimes(4);
     expect(fixRequestsSeen[0]).toContain('npm run typecheck');
     expect(fixRequestsSeen[0]).toContain('error TS2322');
     expect(logs.some((l) => l.startsWith('Verify gate failed'))).toBe(true);
@@ -109,11 +117,61 @@ describe('BuildOrchestrator QA phase with the verify gate', () => {
     });
   });
 
+  it('sends a gate failure before the review to the fixer without a reviewer session', async () => {
+    const { runQA, agents, fixRequestsSeen, reviewRounds } = build(gateSequence([FAILED]));
+
+    expect(await runQA()).toEqual({ success: true });
+    expect(agents).toEqual(['qa_fixer', 'qa_reviewer']);
+    expect(fixRequestsSeen[0]).toContain('npm run typecheck');
+    // Still the first review: the reviewer defers small bugs from the second on.
+    expect(reviewRounds).toEqual([1]);
+  });
+
+  it('tells the reviewer what passed, and offers that pass for reuse on the approval', async () => {
+    const verifyGate = gateSequence([]);
+    const { runQA, notes } = build(verifyGate);
+
+    expect(await runQA()).toEqual({ success: true });
+    expect(notes[0]).toContain('VERIFY COMMANDS ALREADY PASSED');
+    expect(notes[0]).toContain(`- \`${COMMAND}\``);
+    expect(notes[0]).toContain(BASE_COMMIT);
+    expect(verifyGate.mock.calls.map(([, run]) => run)).toEqual([
+      { beforeReview: true, reuse: undefined },
+      { reuse: PASSED },
+    ]);
+  });
+
+  it('offers the same pass again when a review without a verdict is retried', async () => {
+    const verifyGate = gateSequence([]);
+    const { runQA, agents } = build(verifyGate, ['no verdict here']);
+
+    expect(await runQA()).toEqual({ success: true });
+    expect(agents).toEqual(['qa_reviewer', 'qa_reviewer']);
+    expect(verifyGate.mock.calls[1][1]).toEqual({ beforeReview: true, reuse: PASSED });
+  });
+
+  // Create PR trusts a 'passed' record, so only an approval may leave one.
+  it('leaves no passed evidence for work the reviewer rejects', async () => {
+    const rejected = Array.from({ length: 3 }, () => 'Status: REJECTED');
+    const { runQA } = build(recordingGate(gateSequence([])), rejected);
+    await writeFile(join(specDir, 'QA_FIX_REQUEST.md'), 'from the reviewer');
+
+    expect((await runQA()).success).toBe(false);
+    expect(await readVerificationEvidence(specDir)).toEqual({ kind: 'missing' });
+  });
+
+  it('still gives the reviewer three rounds after a gate failure before the first review', async () => {
+    const { runQA, reviewRounds } = build(gateSequence([FAILED]), ['Status: REJECTED', 'Status: REJECTED']);
+
+    expect(await runQA()).toEqual({ success: true });
+    expect(reviewRounds).toEqual([1, 2, 3]);
+  });
+
   it('fails the build, leaving no approving report, when the gate keeps failing', async () => {
-    const { runQA, agents } = build(recordingGate(gateSequence([FAILED, FAILED, FAILED])));
+    const { runQA, agents } = build(recordingGate(gateSequence([FAILED, FAILED, FAILED, FAILED])));
 
     expect(await runQA()).toEqual({ success: false, error: 'QA review failed after maximum fix cycles' });
-    expect(agents).toEqual(['qa_reviewer', 'qa_fixer', 'qa_reviewer', 'qa_fixer', 'qa_reviewer']);
+    expect(agents).toEqual(['qa_fixer', 'qa_fixer', 'qa_fixer']);
     const report = await readFile(join(specDir, 'qa_report.md'), 'utf-8');
     expect(report.toLowerCase()).not.toContain('status: passed');
     expect(report).toContain('Status: REJECTED');
@@ -126,6 +184,8 @@ describe('BuildOrchestrator QA phase with the verify gate', () => {
     expect(await build().runQA()).toEqual({ success: true });
     const skipped = build(async () => ({ status: 'skipped' }));
     expect(await skipped.runQA()).toEqual({ success: true });
+    expect(skipped.notes).toEqual([undefined]);
+    expect(skipped.logs.filter((l) => l.startsWith('Verify gate skipped'))).toHaveLength(1);
     expect(skipped.agents).toEqual(['qa_reviewer']);
   });
 });
@@ -145,30 +205,37 @@ describe('QALoop with the verify gate', () => {
     await writeFile(planPath(), JSON.stringify(plan, null, 2));
   }
 
-  async function runLoop(verifyGate: (() => Promise<VerifyGateResult>) | undefined, maxIterations = 5) {
+  async function runLoop(verifyGate: VerifyGate | undefined, maxIterations = 5) {
     const agents: string[] = [];
+    const reviewRounds: (number | undefined)[] = [];
+    const notes: (string | undefined)[] = [];
     const fixRequestsSeen: string[] = [];
     const loop = new QALoop({
       specDir,
       projectDir: specDir,
       maxIterations,
       verifyGate,
-      generatePrompt: async () => 'prompt',
+      generatePrompt: async (agentType, context) => {
+        if (agentType === 'qa_reviewer') notes.push(context.verifyGateNote);
+        return 'prompt';
+      },
       runSession: async (cfg: QASessionRunConfig) => {
         agents.push(cfg.agentType);
-        if (cfg.agentType === 'qa_reviewer') await approve();
-        else fixRequestsSeen.push(await fixRequest());
+        if (cfg.agentType === 'qa_reviewer') {
+          reviewRounds.push(cfg.reviewRound);
+          await approve();
+        } else fixRequestsSeen.push(await fixRequest());
         return completed;
       },
     });
     const outcome = await loop.run();
-    return { outcome, agents, fixRequestsSeen };
+    return { outcome, agents, fixRequestsSeen, reviewRounds, notes };
   }
 
   beforeEach(writePlan);
 
   it('flips an approval to a rejection, runs the fixer, then approves once the gate passes', async () => {
-    const verifyGate = gateSequence([FAILED, PASSED]);
+    const verifyGate = gateSequence([PASSED, FAILED, PASSED, PASSED]);
     const { outcome, agents, fixRequestsSeen } = await runLoop(recordingGate(verifyGate));
 
     expect(outcome.approved).toBe(true);
@@ -184,8 +251,27 @@ describe('QALoop with the verify gate', () => {
     });
   });
 
+  it('records a gate failure before the review as a rejection and goes straight to the fixer', async () => {
+    const { outcome, agents, fixRequestsSeen, reviewRounds, notes } = await runLoop(gateSequence([FAILED]));
+
+    expect(outcome.approved).toBe(true);
+    expect(agents).toEqual(['qa_fixer', 'qa_reviewer']);
+    expect(fixRequestsSeen[0]).toContain('npm run typecheck');
+    expect(reviewRounds).toEqual([1]);
+    expect(notes[0]).toContain('VERIFY COMMANDS ALREADY PASSED');
+    const plan = JSON.parse(await readFile(planPath(), 'utf-8'));
+    expect(plan.qa_iteration_history.map((r: { status: string }) => r.status)).toEqual(['rejected', 'approved']);
+  });
+
+  it('escalates a gate failure that keeps coming back, without a reviewer session', async () => {
+    const { outcome, agents } = await runLoop(gateSequence([FAILED, FAILED, FAILED]));
+
+    expect(outcome).toMatchObject({ approved: false, reason: 'recurring_issues' });
+    expect(agents).not.toContain('qa_reviewer');
+  });
+
   it('does not leave an approved signoff behind when it stops on a gate failure', async () => {
-    const { outcome } = await runLoop(recordingGate(gateSequence([FAILED])), 1);
+    const { outcome } = await runLoop(recordingGate(gateSequence([PASSED, FAILED])), 1);
 
     expect(outcome.approved).toBe(false);
     const plan = JSON.parse(await readFile(planPath(), 'utf-8'));
@@ -209,7 +295,7 @@ describe('QALoop with the verify gate', () => {
 
     expect(outcome.approved).toBe(true);
     expect(agents).toEqual(['qa_fixer', 'qa_reviewer']);
-    expect(verifyGate).toHaveBeenCalledTimes(2);
+    expect(verifyGate).toHaveBeenCalledTimes(3);
     const after = await readVerificationEvidence(specDir);
     expect(after).toMatchObject({ kind: 'ok', record: { state: 'passed', testedTree: facts.testedTree } });
     if (after.kind !== 'ok') throw new Error('expected recorded evidence');
@@ -239,7 +325,7 @@ describe('resuming a build that QA already approved', () => {
     await writeFile(join(specDir, 'qa_report.md'), 'Status: PASSED');
   }
 
-  function orchestrator(verifyGate?: () => Promise<VerifyGateResult>) {
+  function orchestrator(verifyGate?: VerifyGate) {
     const agents: string[] = [];
     const fixRequestsSeen: string[] = [];
     const runSession = vi.fn(async (config: SessionRunConfig) => {
@@ -257,7 +343,7 @@ describe('resuming a build that QA already approved', () => {
     return { run: () => o.run(), agents, fixRequestsSeen };
   }
 
-  function qaLoop(verifyGate?: () => Promise<VerifyGateResult>) {
+  function qaLoop(verifyGate?: VerifyGate) {
     const agents: string[] = [];
     const fixRequestsSeen: string[] = [];
     const loop = new QALoop({
@@ -299,7 +385,7 @@ describe('resuming a build that QA already approved', () => {
 
       expect((await run()).success).toBe(true);
       expect(agents).toEqual(['qa_fixer', 'qa_reviewer']);
-      expect(verifyGate).toHaveBeenCalledTimes(2);
+      expect(verifyGate).toHaveBeenCalledTimes(3);
       expect(fixRequestsSeen[0]).toContain('npm run typecheck');
       expect(await exists(join(specDir, 'QA_FIX_REQUEST.md'))).toBe(false);
     });
@@ -327,7 +413,7 @@ describe('resuming a build that QA already approved', () => {
 
       expect((await run()).approved).toBe(true);
       expect(agents).toEqual(['qa_fixer', 'qa_reviewer']);
-      expect(verifyGate).toHaveBeenCalledTimes(2);
+      expect(verifyGate).toHaveBeenCalledTimes(3);
       expect(fixRequestsSeen[0]).toContain('npm run typecheck');
       expect(await exists(join(specDir, 'QA_FIX_REQUEST.md'))).toBe(false);
     });

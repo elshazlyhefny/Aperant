@@ -25,6 +25,12 @@ vi.mock('electron', () => ({
 }));
 
 const ref = vi.hoisted(() => ({ status: 'error' as string, projectPath: '' }));
+// zeenha fork: these tasks count as complete unless a test sets `gaps` (completion-gate.test.ts covers the rule).
+const completion = vi.hoisted(() => ({ gaps: null as unknown }));
+vi.mock('../completion-gate', async (original) => ({
+  ...(await original<typeof import('../completion-gate')>()),
+  findCompletionGaps: () => completion.gaps,
+}));
 vi.mock('../shared', () => ({
   findTaskAndProject: () => ({
     task: { id: 't1', specId: '001-x', status: ref.status, title: 'T', metadata: {} },
@@ -106,6 +112,15 @@ describe('TASK_UPDATE_STATUS for a Failed task (zeenha fork)', () => {
       expect(machine.handleManualStatusChange).toHaveBeenCalledWith('t1', target, expect.anything(), expect.anything());
     }
   );
+
+  it('refuses done for an incomplete task and changes nothing', async () => {
+    completion.gaps = { key: 'k', unfinishedSubtasks: [{ id: 's1', title: 'S' }], totalSubtasks: 2, qa: 'missing' };
+    const res = await updateStatus('done');
+    completion.gaps = null;
+    expect(res.success).toBe(false);
+    expect(res.error).toContain('1 of 2 subtasks are not completed');
+    expect(machine.handleManualStatusChange).not.toHaveBeenCalled();
+  });
 
   it('lets in_progress through to the launch checks, and stays failed when they fail', async () => {
     ref.status = 'error';

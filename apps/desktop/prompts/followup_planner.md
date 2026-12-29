@@ -148,7 +148,7 @@ If existing plan has phases 1-4:
 1. **Build on existing work** - Reference files created in earlier subtasks
 2. **Follow established patterns** - Use the same code style and conventions
 3. **Small scope** - Each subtask should take 1-3 files max
-4. **Clear verification** - Every subtask must have a way to verify it works
+4. **Clear verification** - Every subtask must have a way to verify it works. Do not add a subtask that changes no files and only runs checks: QA runs the project's verify commands on the finished work
 5. **Preserve context** - Use patterns_from to point to relevant existing files
 
 ---

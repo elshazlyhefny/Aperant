@@ -36,8 +36,11 @@ import type { SessionResult } from '../session/types';
 import { waitForHostLoad } from './host-load';
 import {
   describeVerifyGateResult,
+  verifyGateReviewerNote,
   writeVerifyGateFixRequest,
+  type VerifyGate,
   type VerifyGateResult,
+  type VerifyGateRun,
 } from './verify-gate';
 import { delay, iterateSubtasks } from './subtask-iterator';
 import { pauseForRateLimit } from './pause-handler';
@@ -101,11 +104,11 @@ export interface BuildOrchestratorConfig {
   /** Waits before a QA review that ended with no verdict is retried. Injected by tests. */
   waitBeforeQARetry?: (signal?: AbortSignal) => Promise<unknown>;
   /**
-   * zeenha fork: runs the project's verify commands after QA approves
-   * (verify-gate.ts). A failure turns the approval into a rejection. Absent
-   * means no gate.
+   * zeenha fork: runs the project's verify commands before each review and
+   * again on an approval (verify-gate.ts). A failure counts as a rejection.
+   * Absent means no gate.
    */
-  verifyGate?: (signal?: AbortSignal) => Promise<VerifyGateResult>;
+  verifyGate?: VerifyGate;
   /** Optional callback to get a resolved LanguageModel for lightweight repair calls */
   getModel?: (agentType: AgentType) => Promise<import('ai').LanguageModel | undefined>;
 }
@@ -122,6 +125,8 @@ export interface PromptContext {
   recoveryHints?: string;
   /** Number of previous attempts on current subtask */
   attemptCount: number;
+  /** zeenha fork: for the reviewer, the verify commands that already passed (verifyGateReviewerNote). */
+  verifyGateNote?: string;
 }
 
 /** Minimal subtask info for prompt generation */
@@ -605,18 +610,34 @@ export class BuildOrchestrator extends EventEmitter {
     // QA review
     this.transitionPhase('qa_review', 'Running QA review');
 
-    const maxQACycles = 3;
+    let maxQACycles = 3;
     let noVerdictRetried = false;
     let gateWroteFixRequest = false;
     let skipReview = options.approvedOnResume === true;
+    let gate: VerifyGateResult | undefined;
+    let cyclesWithoutReview = 0;
     for (let cycle = 0; cycle < maxQACycles; cycle++) {
       if (this.aborted) {
         return { success: false, error: 'Build cancelled' };
       }
 
+      // zeenha fork: gate before the review, so work that fails its own checks goes
+      // straight to the fixer instead of paying for a reviewer session first.
+      if (!skipReview) {
+        gate = await this.runVerifyGate({ beforeReview: true, reuse: gate });
+        if (this.aborted) {
+          return { success: false, error: 'Build cancelled' };
+        }
+      }
+
       if (skipReview) {
         skipReview = false;
         this.emitTyped('log', 'QA already approved this build; running the verify gate before completing.');
+      } else if (gate?.status === 'failed') {
+        gateWroteFixRequest = true;
+        cyclesWithoutReview++;
+        // The reviewer has not seen this round, so the first one does not use up a review cycle.
+        if (cyclesWithoutReview === 1) maxQACycles++;
       } else {
         this.iteration++;
         this.emitTyped('iteration-start', this.iteration, 'qa_review');
@@ -624,6 +645,7 @@ export class BuildOrchestrator extends EventEmitter {
         const reviewPrompt = await this.config.generatePrompt('qa_reviewer', 'qa_review', {
           iteration: this.iteration,
           attemptCount: cycle,
+          verifyGateNote: verifyGateReviewerNote(gate),
         });
 
         const reviewResult = await this.config.runSession({
@@ -633,7 +655,7 @@ export class BuildOrchestrator extends EventEmitter {
           specDir: this.config.specDir,
           projectDir: this.config.projectDir,
           sessionNumber: this.iteration,
-          reviewRound: cycle + 1,
+          reviewRound: cycle + 1 - cyclesWithoutReview,
           abortSignal: this.config.abortSignal,
           cliModel: this.config.cliModel,
           cliThinking: this.config.cliThinking,
@@ -647,21 +669,19 @@ export class BuildOrchestrator extends EventEmitter {
       }
 
       // Check QA result
-      let qaStatus = await this.readQAStatus();
+      let qaStatus = gate?.status === 'failed' ? 'failed' : await this.readQAStatus();
 
       // zeenha fork: an approval only stands if the project's own checks pass
       // against the latest base. On failure the gate's QA_FIX_REQUEST.md goes to
-      // the fixer like a reviewer rejection.
+      // the fixer like a reviewer rejection. The pass from before the review is
+      // reused only if the task, the base and the commands are all unchanged.
       if (qaStatus === 'passed' && this.config.verifyGate) {
-        const gate = await this.config.verifyGate(this.config.abortSignal);
+        gate = await this.runVerifyGate({ reuse: gate });
         if (this.aborted) {
           return { success: false, error: 'Build cancelled' };
         }
-        this.emitTyped('log', describeVerifyGateResult(gate));
-        if (gate.status === 'failed') {
-          await writeVerifyGateFixRequest(this.config.specDir, gate);
+        if (gate?.status === 'failed') {
           gateWroteFixRequest = true;
-          await this.markQAReportRejected(describeVerifyGateResult(gate));
           qaStatus = 'failed';
         }
       }
@@ -912,14 +932,27 @@ export class BuildOrchestrator extends EventEmitter {
     }
   }
 
+  /** zeenha fork: run the verify gate. A failure leaves a fix request and a rejecting report. */
+  private async runVerifyGate(run: VerifyGateRun): Promise<VerifyGateResult | undefined> {
+    const gate = await this.config.verifyGate?.(this.config.abortSignal, run);
+    if (!gate || this.aborted) return gate;
+    // Without verify commands, only the check on the approval says so.
+    if (gate.status !== 'skipped' || !run.beforeReview) this.emitTyped('log', describeVerifyGateResult(gate));
+    if (gate.status === 'failed') {
+      await writeVerifyGateFixRequest(this.config.specDir, gate);
+      await this.markQAReportRejected(describeVerifyGateResult(gate));
+    }
+    return gate;
+  }
+
   /**
-   * zeenha fork: replace an approving qa_report.md after a verify gate failure,
-   * so a resumed build does not read the withdrawn approval as "already complete".
+   * zeenha fork: write a rejecting qa_report.md after a verify gate failure, so
+   * a resumed build does not read an earlier approval as "already complete".
    */
   private async markQAReportRejected(reason: string): Promise<void> {
     const report =
       `# QA Report\n\nStatus: REJECTED\n\n${reason}\n\n` +
-      `The reviewer's approval was withdrawn. See QA_FIX_REQUEST.md for the failure.\n`;
+      `See QA_FIX_REQUEST.md for the failure.\n`;
     try {
       await writeFile(join(this.config.specDir, 'qa_report.md'), report, 'utf-8');
     } catch {
