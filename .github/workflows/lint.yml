@@ -12,6 +12,8 @@ on:
       - 'scripts/check-action-pins*.mjs'
       - 'apps/desktop/biome.jsonc'
       - 'scripts/release-signing-gate*'
+      - 'scripts/release-source*'
+      - 'scripts/smoke-desktop-linux.mjs'
       - 'scripts/verify-windows-signatures.ps1'
   # zeenha fork: no path filter on pull requests. The branch protection on
   # zeenha requires this workflow's gate job, so a PR that skipped it could
@@ -46,6 +48,10 @@ jobs:
       # zeenha fork: Guard the release signing checks without installing dependencies.
       - name: Test release signing gate
         run: node --test scripts/release-signing-gate.test.mjs
+
+      # zeenha fork: Guard which commit and version a beta release accepts.
+      - name: Test release source checks
+        run: node --test scripts/release-source.test.mjs
 
       # zeenha fork: prevent mutable actions from re-entering the release path.
       - name: Check release workflows pin actions to commit SHAs

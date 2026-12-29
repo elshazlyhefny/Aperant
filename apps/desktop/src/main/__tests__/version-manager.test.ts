@@ -87,6 +87,30 @@ describe('compareVersions', () => {
     });
   });
 
+  // zeenha fork: the installed app is 2.8.0-beta.6.zeenha.78.
+  describe('fork versions, starting from zeenha.78', () => {
+    const installed = '2.8.0-beta.6.zeenha.78';
+
+    test.each(['2.8.0-beta.6.zeenha.79', '2.8.0-beta.6.zeenha.100', '2.8.0-beta.7', '2.8.0-beta.10', '2.8.0-rc.1', '2.8.0', '2.8.1-beta.1'])(
+      '%s is an upgrade',
+      (candidate) => {
+        expect(compareVersions(candidate, installed)).toBe(1);
+        expect(compareVersions(installed, candidate)).toBe(-1);
+      },
+    );
+
+    test.each(['2.8.0-beta.6.zeenha.77', '2.8.0-beta.6.zeenha.9', '2.8.0-beta.6', '2.8.0-beta.5', '2.8.0-alpha.9', '2.7.9'])(
+      '%s is not an upgrade',
+      (candidate) => {
+        expect(compareVersions(candidate, installed)).toBe(-1);
+      },
+    );
+
+    test('the same version is not an upgrade', () => {
+      expect(compareVersions(installed, installed)).toBe(0);
+    });
+  });
+
   describe('edge cases', () => {
     test('handles versions with missing parts', () => {
       expect(compareVersions('2.7', '2.7.0')).toBe(0);

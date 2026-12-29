@@ -27,7 +27,7 @@ xvfb-run --auto-servernum node scripts/smoke-desktop-linux.mjs --run --baseline-
 
 The runner exports `HEAD` twice, installs dependencies separately with `npm ci`, and bumps `zeenha.N` only in the generated candidate’s desktop manifest after dependency installation. This checks swapping, not migration compatibility.
 
-To test two distinct revisions, replace `local-baseline` and `local-candidate` with trusted refs already present locally. The candidate must have a higher valid desktop version:
+To test two distinct revisions, replace `local-baseline` and `local-candidate` with trusted refs already present locally. The candidate must have a higher valid desktop version, or get one from `--candidate-version`:
 
 ```bash
 xvfb-run --auto-servernum node scripts/smoke-desktop-linux.mjs --run --baseline-ref local-baseline --candidate-ref local-candidate --keep-diagnostics
@@ -35,7 +35,7 @@ xvfb-run --auto-servernum node scripts/smoke-desktop-linux.mjs --run --baseline-
 
 Both builds use `--publish never`. With its own temporary `APERANT_INSTALL_DIR`, the smoke runner invokes `scripts/zeenha-release.sh` only as `--install <A.AppImage>`, `--install <B.AppImage>`, and `--rollback`, in that order. It launches and closes the **installed, extracted `aperant` binary** after each step. Do not substitute the release script’s default mode or `--no-install`: **`--no-install` still pushes**.
 
-A pass requires correct `.previous` bookkeeping and real packaged launches reporting versions **A → B → A** via IPC on Linux x64. All three launches must use one disposable profile and preserve the fixture Git repo’s HEAD and marker, project ID, canonical path, and branch setting. The packaged terminal must read the fixture marker, and the local libSQL query must return a zero project memory count with `memory.db` in that profile and still present at the next launch.
+A pass requires correct `.previous` bookkeeping and real packaged launches reporting versions **A → B → A** via IPC on Linux x64. All three launches must use one disposable profile and preserve the fixture Git repo’s HEAD and marker, project ID, canonical path, and branch setting, and the app settings saved by the first launch. The packaged terminal must read the fixture marker, and the local libSQL query must return a zero project memory count with `memory.db` in that profile and still present at the next launch.
 
 Stage records go to stdout and to `/tmp/aperant-smoke-*/logs/stages.jsonl` during the run. They include the source commits, expected versions, AppImage names and SHA-256 hashes, and observed launch results. Look for the JSON record `{"stage":"rehearsal","status":"passed"}` and exit code zero; a failure exits nonzero. The runner closes its own processes and removes the temporary builds, install, fixture, profile, and logs. `--keep-diagnostics` retains only a sanitized `/tmp/aperant-smoke-report-*/report.json`; the runner prints the exact path. If cleanup fails or process exit cannot be confirmed, retire the disposable runner rather than reusing its paths.
 
@@ -52,6 +52,71 @@ In the fork’s GitHub **Actions**, select **Desktop Artifact Smoke** → **Run 
 Read the workflow run’s **Summary** for one row per target with artifact name (or `not-produced`), source and expected version, observed version and architecture when available, and stage or reason. **pass** means the packaged app launched and passed the fixture Git, terminal, and local database checks. **fail** means an attempted check failed. **not run** means the target was unselected, no compatible runner was available, or the run ended without completed evidence. The workflow uploads result records, not packages.
 
 Running from an extracted ZIP is not an NSIS installation test. Launching the app copied from a DMG does not validate distribution signing, notarization, or Gatekeeper. These checks do not publish binaries, add a CI or release gate, or enable in-app updates. Even a successful Linux rollback applies only to the tested builds and disposable state; it is not a general rollback or migration guarantee.
+
+<!-- zeenha fork: one commit for the dry run and the release, and a tested way back. -->
+## Fork only: Beta release
+
+The **Beta Release** workflow builds one commit of `zeenha`, chosen by its full SHA. It never builds `develop`, which is a frozen copy of upstream.
+
+1. Pick a commit on `zeenha` whose CI passed, and copy its full SHA.
+2. Run the workflow from the `zeenha` branch with that `commit`, a `version` and `dry_run` on. Nothing is tagged or published.
+3. Read the results. The **Rehearse upgrade and rollback (Linux)** job must pass.
+4. To publish, run it again with the **same** `commit` and `version` and `dry_run` off. The run title shows both, so compare them.
+
+| Check | What it refuses |
+| --- | --- |
+| Commit | A branch name, a short SHA, a commit that is not on `zeenha`, or one older than `upgrade_from` |
+| Version | Anything not higher than the version at that commit and at `upgrade_from`, or already tagged |
+| Branch | Publishing from any branch except `zeenha` |
+| Windows signing | Publishing without the Azure signing settings |
+| macOS | macOS files are left out of a release unless `include_macos` is on |
+
+The tag is pushed only after every required build and the rehearsal pass.
+
+**Versions.** The installed `2.8.0-beta.6.zeenha.78` is higher than `2.8.0-beta.6` and lower than `2.8.0-beta.7`, so the first release must be `2.8.0-beta.7` or higher. `scripts/zeenha-release.sh` counts up from the version in `apps/desktop/package.json`. After publishing `2.8.0-beta.7`, set that to `2.8.0-beta.7.zeenha.0`, or the next local build (`2.8.0-beta.6.zeenha.79`) will be lower than the release.
+
+**macOS is not approved.** Leave `include_macos` off until someone has installed a dry-run DMG on a real Mac, opened it, run a task and confirmed the result. An automated build or launch check is not enough.
+
+**Automatic updates stay off** (`UPDATES_DISABLED`). Nobody receives a release unless they download it.
+
+### What the rehearsal proves
+
+On a disposable runner it builds `upgrade_from` (`zeenha.78` by default) and the release commit, installs the first, upgrades to the second and rolls back. All three launches share one made-up profile. A project with its settings, seven app settings and the memory database file must survive each step.
+
+It uses no real data. It does not cover signed-in accounts, encrypted keys, saved memories, existing tasks or a running agent. Check those by hand on the first real upgrade, below.
+
+### First real upgrade and rollback (Linux, human only)
+
+Before the upgrade:
+
+1. Wait until no task is running, then close the app.
+2. Copy the data folder: `cp -a ~/.config/aperant ~/aperant-data-before-upgrade`. It holds sign-in data, so keep it private.
+3. Copy the current AppImage out of `apps/desktop/dist`. The release script keeps only the newest two builds.
+4. Commit or back up each project's `.auto-claude` folder if its tasks matter. It is outside the data folder.
+
+Upgrade with `scripts/zeenha-release.sh --install <AppImage>`, then check:
+
+- the version, the project list, and one project's settings
+- both accounts are still signed in, and the app settings are unchanged
+- the memory page lists the old memories
+- existing tasks show their old status, and one small new task runs to the end
+
+Roll back if any of these fail:
+
+1. Close the app and run `scripts/zeenha-release.sh --rollback`. This swaps the program only and leaves the data as it is.
+2. Open the app and repeat the checks.
+3. Only if the data is wrong, close the app and restore the copy. Keep the damaged folder for diagnosis:
+
+   ```bash
+   mv ~/.config/aperant ~/aperant-data-after-failed-upgrade
+   cp -a ~/aperant-data-before-upgrade ~/.config/aperant
+   ```
+
+   This loses app data written since the upgrade.
+
+Do not install a second build until the first is confirmed: the script keeps one previous install, so a second install replaces `zeenha.78`. If that happened, install the AppImage you copied.
+
+If a published release is bad, mark it as such on GitHub and delete its files, but keep the tag. Fix the problem on `zeenha` and publish a higher version. Never reuse a version number.
 
 ## Upstream release process
 

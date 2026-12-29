@@ -435,6 +435,29 @@ async function checkProject(page, fixture, mode, baseline) {
   return snapshot;
 }
 
+// Values that differ from the defaults, so a profile that was reset cannot pass.
+const SMOKE_SETTINGS = {
+  theme: 'light', uiScale: 110, language: 'fr', logOrder: 'reverse-chronological',
+  autoNameTerminals: false, sidebarCollapsed: true, onboardingCompleted: true,
+};
+
+async function checkSettings(page, mode, baseline) {
+  const read = async () => {
+    const loaded = await page.evaluate(() => window.electronAPI.getSettings());
+    requireCheck(loaded?.success === true && loaded.data, 'Could not read settings through preload');
+    return Object.fromEntries(Object.keys(SMOKE_SETTINGS).map((key) => [key, loaded.data[key]]));
+  };
+  if (mode === 'baseline') {
+    requireCheck(!isDeepStrictEqual(await read(), SMOKE_SETTINGS), 'Baseline profile already has the smoke settings');
+    const saved = await page.evaluate((settings) => window.electronAPI.saveSettings(settings), SMOKE_SETTINGS);
+    requireCheck(saved?.success === true, 'Could not save settings through preload');
+  }
+  const settings = await read();
+  requireCheck(isDeepStrictEqual(settings, SMOKE_SETTINGS), 'Saved app settings differ');
+  requireCheck(mode !== 'resume' || isDeepStrictEqual(settings, baseline.settings), 'Persisted app settings changed');
+  return settings;
+}
+
 // Executed by Playwright in the packaged renderer, with no Node imports or IPC hooks.
 export async function exerciseSmokeTerminal({ id, cwd, input, line, timeout }) {
   const api = window.electronAPI;
@@ -535,6 +558,7 @@ async function probeInWorker(options) {
       return observed;
     });
     const project = await runStage('project', () => checkProject(page, fixture, mode, baseline));
+    const settings = await runStage('settings', () => checkSettings(page, mode, baseline));
     await runStage('pty', async () => {
       // Emit a newline before the marker so even a prompt without a newline cannot mask it.
       const input = identity.platform === 'win32' ? `echo. & type ${MARKER_FILE}\r` : `printf '\\n'; cat ${MARKER_FILE}\r`;
@@ -546,14 +570,15 @@ async function probeInWorker(options) {
       requireCheck(outcome === 'passed', 'Packaged terminal did not emit the fixture marker');
     });
     await runStage('libsql', async () => {
-      const status = await page.evaluate((id) => window.electronAPI.getMemoryStatus(id), project.id);
+      // Memory starts on demand; without detect the status only reports that nothing has started it.
+      const status = await page.evaluate((id) => window.electronAPI.getMemoryStatus(id, { detect: true }), project.id);
       requireCheck(status?.success === true && status.data?.enabled === true && status.data.available === true, 'Packaged memory service is unavailable');
       requireCheck(status.data.projectMemoryCount === 0, 'Expected a successful libSQL query with numeric zero memories');
       const db = memoryFile(userData);
       requireCheck(typeof status.data.dbPath === 'string' && runtimePathMatches(status.data.dbPath, db), 'Memory IPC database path differs from the isolated profile');
     });
     await runStage('fixture-after', () => verifyFixture(fixture, fixtureState, env, signal));
-    return { version, userData, project };
+    return { version, userData, project, settings };
   }, async ({ fixture, userData, env, signal, runStage }) => {
     await runStage('fixture-before', () => verifyFixture(fixture, fixtureState, env, signal));
     await runStage('profile-before', () => {
