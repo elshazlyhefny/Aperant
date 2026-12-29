@@ -17,79 +17,54 @@ export function getBundledVersion(): string {
   return app.getVersion();
 }
 
-/**
- * Parse a version string into its components
- * Handles versions like "2.7.2", "2.7.2-beta.6", "2.7.2-alpha.1"
- *
- * @returns { base: number[], prerelease: { type: string, num: number } | null }
- */
-function parseVersion(version: string): {
-  base: number[];
-  prerelease: { type: string; num: number } | null
-} {
-  // Split into base version and prerelease suffix
-  // e.g., "2.7.2-beta.6" -> ["2.7.2", "beta.6"]
-  const [baseStr, prereleaseStr] = version.split('-');
-
-  // Parse base version numbers
-  const base = baseStr.split('.').map(n => parseInt(n, 10) || 0);
-
-  // Parse prerelease if present
-  let prerelease: { type: string; num: number } | null = null;
-  if (prereleaseStr) {
-    // Handle formats like "beta.6", "alpha.1", "rc.2"
-    const match = prereleaseStr.match(/^([a-zA-Z]+)\.?(\d*)$/);
-    if (match) {
-      prerelease = {
-        type: match[1].toLowerCase(),
-        num: parseInt(match[2], 10) || 0
-      };
-    }
-  }
-
-  return { base, prerelease };
+/** Split a version into its numeric base and its SemVer prerelease identifiers. */
+function parseVersion(version: string): { base: number[]; prerelease: string[] } {
+  // Build metadata (+...) never affects precedence.
+  const [core] = version.replace(/^v/, '').split('+');
+  const dash = core.indexOf('-');
+  const baseStr = dash === -1 ? core : core.slice(0, dash);
+  const prerelease = dash === -1 ? [] : core.slice(dash + 1).toLowerCase().split('.');
+  return { base: baseStr.split('.').map((n) => parseInt(n, 10) || 0), prerelease };
 }
 
 /**
- * Compare semantic versions with proper pre-release support
+ * Compare versions by SemVer precedence.
  * Returns: 1 if a > b, -1 if a < b, 0 if equal
  *
- * Pre-release ordering:
+ * zeenha fork: every prerelease identifier counts, so the fork's own versions
+ * order correctly. A parser that only knew "beta.N" read
+ * 2.8.0-beta.6.zeenha.78 as stable 2.8.0 and called 2.8.0-beta.7 older.
+ *
  * - alpha < beta < rc < stable (no prerelease)
- * - 2.7.2-beta.1 < 2.7.2-beta.2 < 2.7.2 (stable)
- * - 2.7.1 < 2.7.2-beta.1 < 2.7.2
+ * - 2.8.0-beta.6 < 2.8.0-beta.6.zeenha.78 < 2.8.0-beta.6.zeenha.79 < 2.8.0-beta.7 < 2.8.0
  */
 export function compareVersions(a: string, b: string): number {
-  const parsedA = parseVersion(a);
-  const parsedB = parseVersion(b);
+  const left = parseVersion(a);
+  const right = parseVersion(b);
 
-  // Compare base versions first
-  const maxLen = Math.max(parsedA.base.length, parsedB.base.length);
-  for (let i = 0; i < maxLen; i++) {
-    const numA = parsedA.base[i] || 0;
-    const numB = parsedB.base[i] || 0;
-
-    if (numA > numB) return 1;
-    if (numA < numB) return -1;
+  const baseLength = Math.max(left.base.length, right.base.length);
+  for (let i = 0; i < baseLength; i++) {
+    const order = Math.sign((left.base[i] || 0) - (right.base[i] || 0));
+    if (order !== 0) return order;
   }
 
-  // Base versions are equal, compare prereleases
-  // No prerelease = stable = higher than any prerelease of same base
-  if (!parsedA.prerelease && !parsedB.prerelease) return 0;
-  if (!parsedA.prerelease && parsedB.prerelease) return 1;  // a is stable, b is prerelease
-  if (parsedA.prerelease && !parsedB.prerelease) return -1; // a is prerelease, b is stable
+  // No prerelease = stable = higher than any prerelease of the same base.
+  if (left.prerelease.length === 0 || right.prerelease.length === 0) {
+    return Math.sign(right.prerelease.length - left.prerelease.length);
+  }
 
-  // Both have prereleases - compare type then number
-  const prereleaseOrder: Record<string, number> = { alpha: 0, beta: 1, rc: 2 };
-  const typeA = prereleaseOrder[parsedA.prerelease!.type] ?? 1;
-  const typeB = prereleaseOrder[parsedB.prerelease!.type] ?? 1;
-
-  if (typeA > typeB) return 1;
-  if (typeA < typeB) return -1;
-
-  // Same prerelease type, compare numbers
-  if (parsedA.prerelease!.num > parsedB.prerelease!.num) return 1;
-  if (parsedA.prerelease!.num < parsedB.prerelease!.num) return -1;
-
-  return 0;
+  const shared = Math.min(left.prerelease.length, right.prerelease.length);
+  for (let i = 0; i < shared; i++) {
+    const [x, y] = [left.prerelease[i], right.prerelease[i]];
+    if (x === y) continue;
+    const [xNumeric, yNumeric] = [/^\d+$/.test(x), /^\d+$/.test(y)];
+    if (xNumeric && yNumeric) {
+      const order = Math.sign(Number(x) - Number(y));
+      if (order !== 0) return order;
+      continue;
+    }
+    if (xNumeric !== yNumeric) return xNumeric ? -1 : 1;
+    return x < y ? -1 : 1;
+  }
+  return Math.sign(left.prerelease.length - right.prerelease.length);
 }

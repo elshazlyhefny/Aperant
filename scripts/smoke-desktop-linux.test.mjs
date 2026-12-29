@@ -251,9 +251,9 @@ function rehearsal(t, { candidateVersion = B, wrongArtifact = false, changeProbe
         const observed = readFileSync(executablePath, 'utf8');
         const result = {
           platform: 'linux', arch: 'x64', version: observed,
-          evidence: { version: observed, userData, project: { id: 'fixture-id', path: fixture.path, settings: { mainBranch: 'smoke-target' } } },
+          evidence: { version: observed, userData, project: { id: 'fixture-id', path: fixture.path, settings: { mainBranch: 'smoke-target' } }, settings: { theme: 'light' } },
           diagnostics: { startup: 'passed', cleanup: 'closed', checks: {
-            'fixture-before': 'passed', 'profile-before': 'passed', 'ipc-version': 'passed', project: 'passed',
+            'fixture-before': 'passed', 'profile-before': 'passed', 'ipc-version': 'passed', project: 'passed', settings: 'passed',
             pty: 'passed', libsql: 'passed', 'fixture-after': 'passed',
           } },
         };
@@ -264,7 +264,7 @@ function rehearsal(t, { candidateVersion = B, wrongArtifact = false, changeProbe
     };
   };
   return {
-    run: (candidateRef) => rehearseLinux({ work, source, baselineRef: 'baseline', candidateRef, inherited: {
+    run: (candidateRef, candidateVersion) => rehearseLinux({ work, source, baselineRef: 'baseline', candidateRef, candidateVersion, inherited: {
       ...inherited, APERANT_INSTALL_DIR: override,
     }, command, loadProbe, emit: (record) => records.push(record) }).finally(() => {
       work.remove();
@@ -300,6 +300,29 @@ test('rejects a lower candidate version before installing dependencies', linux, 
   await assert.rejects(run('candidate'), /version must be higher/);
   assert.equal(records.at(-1).stage, 'version-order');
   assert.deepEqual(events, []);
+});
+
+test('packages the candidate ref under the version a beta release gives it', linux, async (t) => {
+  // The trunk keeps the installed version in its manifest, so the ref alone is no upgrade.
+  const { run, launches, records } = rehearsal(t, { candidateVersion: A });
+  await run('candidate', '2.8.0-beta.2');
+  assert.deepEqual(launches.map(({ expected }) => expected.version), [A, '2.8.0-beta.2', A]);
+  assert.equal(records.find(({ stage }) => stage === 'version-order').mode, 'two-ref');
+});
+
+test('rejects a release version that is not higher than the baseline', linux, async (t) => {
+  const { run, events } = rehearsal(t, { candidateVersion: A });
+  await assert.rejects(run('candidate', '2.8.0-beta.1'), /version must be higher/);
+  assert.deepEqual(events, []);
+});
+
+test('does not roll back after the upgrade changes saved app settings', linux, async (t) => {
+  const { run, events, records } = rehearsal(t, {
+    changeProbe: ({ mode }, result) => { if (mode === 'resume') result.evidence.settings.theme = 'system'; },
+  });
+  await assert.rejects(run(), /app settings changed/);
+  assert.equal(events.includes('rollback'), false);
+  assert.equal(records.at(-1).stage, 'B:runtime');
 });
 
 test('rejects a build that supplies the wrong package format before invoking the installer', linux, async (t) => {

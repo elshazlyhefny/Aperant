@@ -16,14 +16,16 @@ const TARGET = { platform: 'linux', arch: 'x64' };
 const BUILD_MS = 30 * 60_000;
 const STOP_MS = 5_000;
 const OUTPUT_CAP = 1_000_000;
-const PROBE_CHECKS = ['fixture-before', 'profile-before', 'ipc-version', 'project', 'pty', 'libsql', 'fixture-after'];
+const PROBE_CHECKS = ['fixture-before', 'profile-before', 'ipc-version', 'project', 'settings', 'pty', 'libsql', 'fixture-after'];
 const USAGE = `Usage:
-  node scripts/smoke-desktop-linux.mjs --run --baseline-ref <local-ref> [--candidate-ref <local-ref>] [--keep-diagnostics]
+  node scripts/smoke-desktop-linux.mjs --run --baseline-ref <local-ref> [--candidate-ref <local-ref>]
+    [--candidate-version <version>] [--keep-diagnostics]
 
 Use trusted committed refs on a fresh, credential-free Linux x64 account or VM,
 with Node 24, build tools and an X11 display (or xvfb-run --auto-servernum).
 --run attests that this is a disposable runner; do not run on your everyday account.
-A candidate ref must have a higher desktop version. Without one, a generated copy
+A candidate ref must have a higher desktop version, or be given one with --candidate-version,
+as the beta workflow does when it packages. Without a candidate ref, a generated copy
 of the same ref gets a zeenha.N bump: this tests swapping, not migration compatibility.
 Builds never publish; the installer only writes to a temporary override.
 --keep-diagnostics retains only the sanitized JSON report in a separate temporary directory.
@@ -304,13 +306,15 @@ function requireProbeEvidence(result, expected, profile, fixture, baseline) {
   check(result.evidence.userData === profile && result.evidence.project?.path === fixture.path &&
     result.evidence.project.id && result.evidence.project.settings?.mainBranch, 'Probe did not confirm the isolated profile and fixture');
   check(!baseline || isDeepStrictEqual(result.evidence.project, baseline.project), 'Persisted project identity or settings changed');
+  check(result.evidence.settings && (!baseline || isDeepStrictEqual(result.evidence.settings, baseline.settings)),
+    'Persisted app settings changed');
   check(result.diagnostics?.startup === 'passed' && result.diagnostics.cleanup === 'closed' &&
     PROBE_CHECKS.every((name) => result.diagnostics.checks?.[name] === 'passed'), 'Packaged runtime proof or clean shutdown is incomplete');
   canonical(join(profile, 'memory.db'), profile, 'file');
 }
 
 /** Run stages serially. Injection points permit orchestration tests with no installer or Electron. */
-export async function rehearseLinux({ work, source, baselineRef, candidateRef, signal, emit,
+export async function rehearseLinux({ work, source, baselineRef, candidateRef, candidateVersion, signal, emit,
   inherited = process.env, command = runSmokeCommand, loadProbe = (file) => import(pathToFileURL(file).href) }) {
   const stage = async (name, fn, evidence = () => ({})) => {
     try {
@@ -365,7 +369,8 @@ export async function rehearseLinux({ work, source, baselineRef, candidateRef, s
   const b = await exportRef('B', candidateRef ?? baselineRef);
   await stage('version-order', () => {
     check(candidateRef !== undefined || a.commit === b.commit, 'Baseline ref moved during export');
-    b.expected = candidateRef === undefined ? nextForkVersion(a.version) : b.version;
+    check(candidateVersion === undefined || candidateRef !== undefined, 'A candidate version needs a candidate ref');
+    b.expected = candidateRef === undefined ? nextForkVersion(a.version) : candidateVersion ?? b.version;
     check(compareVersions(b.expected, a.version) > 0, 'Candidate desktop version must be higher than baseline');
     a.expected = a.version;
   }, () => ({ baseline: a.expected, candidate: b.expected, mode: candidateRef === undefined ? 'swap-only' : 'two-ref' }));
@@ -470,7 +475,7 @@ export async function rehearseLinux({ work, source, baselineRef, candidateRef, s
 async function main() {
   const { values } = parseArgs({ options: {
     help: { type: 'boolean', short: 'h' }, run: { type: 'boolean' }, 'baseline-ref': { type: 'string' },
-    'candidate-ref': { type: 'string' }, 'keep-diagnostics': { type: 'boolean' },
+    'candidate-ref': { type: 'string' }, 'candidate-version': { type: 'string' }, 'keep-diagnostics': { type: 'boolean' },
   } });
   if (values.help) {
     process.stdout.write(USAGE);
@@ -486,11 +491,11 @@ async function main() {
   const source = realpathSync(SOURCE);
   const protectedRoots = [source, realpathSync(process.cwd()), realpathSync(userInfo().homedir), resolve(homedir())];
   process.exitCode = await runLinuxSmoke({ parent, source, protectedRoots, baselineRef: values['baseline-ref'],
-    candidateRef: values['candidate-ref'], keepDiagnostics: values['keep-diagnostics'] });
+    candidateRef: values['candidate-ref'], candidateVersion: values['candidate-version'], keepDiagnostics: values['keep-diagnostics'] });
 }
 
 // The CLI owns its disposable paths and reporting, independently of the runtime worker.
-export async function runLinuxSmoke({ parent, source, protectedRoots, baselineRef, candidateRef, keepDiagnostics }, rehearse = rehearseLinux) {
+export async function runLinuxSmoke({ parent, source, protectedRoots, baselineRef, candidateRef, candidateVersion, keepDiagnostics }, rehearse = rehearseLinux) {
   const controller = new AbortController();
   const handlers = new Map(['SIGINT', 'SIGTERM', 'SIGHUP'].map((name) => [name, () => controller.abort()]));
   for (const [name, handler] of handlers) process.on(name, handler);
@@ -516,7 +521,7 @@ export async function runLinuxSmoke({ parent, source, protectedRoots, baselineRe
     work = createOwnedDirectory(parent, 'aperant-smoke-', protectedRoots);
     journal = join(makeDirectory(work.verify(), 'logs'), 'stages.jsonl');
     writeFileSync(journal, '', { flag: 'wx', mode: 0o600 });
-    await rehearse({ work, source, baselineRef, candidateRef, signal: controller.signal, emit });
+    await rehearse({ work, source, baselineRef, candidateRef, candidateVersion, signal: controller.signal, emit });
     passed = !controller.signal.aborted;
   } catch (error) {
     safeToRemove = !error.cleanupUnconfirmed && error.diagnostics?.cleanup !== 'unconfirmed';
