@@ -310,6 +310,11 @@ export class AgentQueueManager {
                 `Dropped ${pruned.duplicates.length} ${ideationType} idea(s) that repeat existing work: ${pruned.duplicates
                   .map((d) => `"${d.title}" (${d.of.kind} ${d.of.id})`).join('; ')}\n`);
             }
+            if (pruned.disabled.length > 0) {
+              this.emitter.emit('ideation-log', projectId,
+                `Dropped ${pruned.disabled.length} ${ideationType} idea(s) about a disabled area: ${pruned.disabled
+                  .map((d) => `"${d.title}" (${d.area})`).join('; ')}\n`);
+            }
             if (pruned.overCap.length > 0) {
               this.emitter.emit('ideation-log', projectId,
                 `Dropped ${pruned.overCap.length} ${ideationType} idea(s) past the maximum of ${maxIdeas}: ${pruned.overCap.map((t) => `"${t}"`).join('; ')}\n`);

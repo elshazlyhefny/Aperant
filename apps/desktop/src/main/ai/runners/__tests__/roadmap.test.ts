@@ -298,6 +298,35 @@ describe('runRoadmapGeneration', () => {
       expect(features).toMatch(/^PROMPT FILE roadmap_features[\s\S]*CHECKOUT NOTE[\s\S]*Evidence rules[\s\S]*PRIOR WORK/);
     });
 
+    it('tells both agents about disabled areas and drops new features about them, keeping preserved ones', async () => {
+      const feature = (id: string, title: string, status: string) => ({ id, title, description: 'Mentions Sentry', status });
+      const roadmap = (features: unknown[]) => JSON.stringify({ ...JSON.parse(VALID_ROADMAP_JSON), features });
+      const saved = feature('s1', 'Sentry dashboards', 'planned');
+      let onDisk = roadmap([saved]);
+      mockExistsSync.mockReturnValue(true);
+      mockReadFileSync.mockImplementation((p: string) => {
+        if (p.endsWith('.aperant.json')) return JSON.stringify({ disabledAreas: [{ name: 'Error reporting', reason: 'No DSN', keywords: ['Sentry'] }] });
+        if (p.endsWith('roadmap_discovery.json')) return VALID_DISCOVERY_JSON;
+        return p.endsWith('roadmap.json') ? onDisk : '{}';
+      });
+      mockStreamText.mockImplementation(({ system }: { system: string }) => {
+        if (system.includes(ROADMAP_EVIDENCE_RULES)) {
+          onDisk = roadmap([feature('n1', 'Scrub Sentry events', 'under_review'), feature('n2', 'Export', 'under_review'), feature('n3', 'Search', 'under_review')]);
+        }
+        return makeStream([]);
+      });
+      const log: string[] = [];
+
+      const result = await runRoadmapGeneration(baseConfig({ refresh: true }), (e) => { if (e.type === 'text-delta') log.push(e.text); });
+
+      expect(result.success).toBe(true);
+      for (const [options] of mockStreamText.mock.calls) expect(options.system).toContain('- **Error reporting**: No DSN');
+      const written = mockWriteFileSync.mock.calls.filter(([p]) => String(p).includes('roadmap.json.tmp')).at(-1);
+      expect(JSON.parse(written?.[1] as string).features.map((f: { id: string }) => f.id)).toEqual(['s1', 'n2', 'n3']);
+      expect(log.join('')).toContain('Dropped roadmap feature "Scrub Sentry events": it is about a disabled area (Error reporting)');
+      expect(log.join('')).not.toContain('Sentry dashboards');
+    });
+
     it('adds no runner notes when there are none', async () => {
       existingFiles();
       await runRoadmapGeneration(baseConfig({ refresh: true }));

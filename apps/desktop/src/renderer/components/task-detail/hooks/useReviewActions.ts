@@ -1,6 +1,7 @@
 // zeenha fork: gives the Human Review mutations (feedback, merge, discard, create PR) one owner so each operation's pending/error/success transitions live together.
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import type { ImageAttachment, Task, WorktreeCreatePROptions, WorktreeCreatePRResult } from '../../../../shared/types';
+import { confirmTaskCompletion } from '../../../stores/completion-gate-store';
 import { submitReview, useTaskStore } from '../../../stores/task-store';
 import { statusAfterPullRequest } from '../../../../shared/utils/pull-request-status';
 
@@ -109,6 +110,8 @@ export function useReviewActions({ task, onClose, onDiscarded }: {
     setIsMerging(true);
     setActionError(null);
     try {
+      if (!stageOnly && !(await confirmTaskCompletion(taskId))) return;
+      if (activeTaskRef.current !== scope) return;
       const result = await window.electronAPI.mergeWorktree(taskId, { noCommit: stageOnly });
       if (activeTaskRef.current !== scope) return;
       if (result.success && result.data?.success) {
@@ -163,6 +166,7 @@ export function useReviewActions({ task, onClose, onDiscarded }: {
     const isCurrentTask = scope?.taskId === taskId;
     if (isCurrentTask) setIsCreatingPR(true);
     try {
+      if (!(await confirmTaskCompletion(taskId))) return { success: false, errorCode: 'TASK_INCOMPLETE' as const };
       const result = await window.electronAPI.createWorktreePR(taskId, options);
       if (result.success && result.data) {
         // Update single task in store with new status and prUrl (more efficient than reloading all tasks)

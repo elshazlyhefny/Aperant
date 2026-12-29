@@ -14,6 +14,7 @@ vi.mock('../../../project-store', () => ({ projectStore: { getTasks: () => tasks
 vi.mock('../create-task', () => ({ createTaskSpec }));
 vi.mock('../plan-file-utils', async (original) => ({ ...(await original<typeof import('../plan-file-utils')>()), persistPlanStatus }));
 
+import { appLogPort } from '../../../log-port';
 import { createFollowUpTasks } from '../follow-up-tasks';
 
 const SPEC = '487-catalogue';
@@ -66,6 +67,28 @@ describe('createFollowUpTasks', () => {
       affectedFiles: ['backend/app/Seo/Graph.php'],
       baseBranch: 'main',
     });
+  });
+
+  it('logs a follow-up about a disabled area instead of creating a task', async () => {
+    writeFileSync(path.join(root, '.aperant.json'), JSON.stringify({
+      disabledAreas: [{ name: 'Error reporting', keywords: ['Sentry'], paths: ['src/report'] }],
+    }));
+    const info = vi.spyOn(appLogPort, 'info');
+    writeSignoff({ status: 'approved', follow_ups: [
+      { kind: 'cleanup', title: 'Rename the Sentry helper' },
+      { kind: 'bug', title: 'Mask the user name', location: 'src/report/send.ts:10' },
+      { kind: 'bug', title: 'Close the file', description: 'Sentry shows it', location: 'src/report/send.ts:10, src/app.ts:3' },
+    ] });
+
+    expect(await createFollowUpTasks(project, parent)).toHaveLength(1);
+
+    expect(createTaskSpec.mock.calls[0][1]).toBe('Close the file');
+    const skipped = info.mock.calls.map(([line]) => line).filter((line) => String(line).includes('disabled area'));
+    expect(skipped).toEqual([
+      `[QA follow-ups] ${SPEC}: "Rename the Sentry helper" is about a disabled area (Error reporting); skipped`,
+      `[QA follow-ups] ${SPEC}: "Mask the user name" is about a disabled area (Error reporting); skipped`,
+    ]);
+    info.mockRestore();
   });
 
   it('does not create them again when the same task is reviewed again', async () => {

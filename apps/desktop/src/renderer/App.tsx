@@ -43,6 +43,7 @@ import { VersionWarningModal } from './components/VersionWarningModal';
 import { AppUpdateNotification } from './components/AppUpdateNotification';
 import { ProactiveSwapListener } from './components/ProactiveSwapListener';
 import { GitHubSetupModal } from './components/GitHubSetupModal';
+import { TaskCompletionDialog } from './components/TaskCompletionDialog';
 import { SandboxOfferDialog } from './components/SandboxOfferDialog';
 import { ProjectReadinessDialog } from './components/project-readiness/ProjectReadinessDialog';
 import { useProjectStore, loadProjects, addProject, initializeProject, removeProject } from './stores/project-store';
@@ -1275,6 +1276,9 @@ export function App() {
             onSkip={() => setSandboxOfferProject(null)}
           />
         )}
+
+        {/* zeenha fork: approval before an unfinished task becomes Done or gets a PR */}
+        <TaskCompletionDialog />
 
         {/* zeenha fork: read-only project readiness check; a fix action opens settings at its section */}
         <ProjectReadinessDialog
