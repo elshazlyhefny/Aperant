@@ -51,6 +51,18 @@ describe('agent prompts', () => {
     expect(prompt('qa_reviewer.md')).toContain('Full test suite: LEFT TO CI');
   });
 
+  it('no planning prompt allows a subtask that only runs checks', () => {
+    for (const name of ['planner.md', 'followup_planner.md', 'spec_quick.md', 'spec_orchestrator_agentic.md']) {
+      expect(prompt(name)).toMatch(/subtask that changes no files and only runs checks/);
+    }
+    expect(prompt('planner.md')).not.toContain('End-to-end analytics verification');
+  });
+
+  it('qa reviewer: does not repeat verify commands the gate already passed', () => {
+    // The heading verifyGateReviewerNote() writes.
+    expect(prompt('qa_reviewer.md')).toContain('`VERIFY COMMANDS ALREADY PASSED` section');
+  });
+
   it('qa reviewer: records known issues as follow_ups, which become tasks', () => {
     expect(prompt('qa_reviewer.md')).toContain('"follow_ups": [');
   });

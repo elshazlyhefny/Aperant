@@ -71,6 +71,8 @@ Wait for all services to be healthy before proceeding.
 
 ### 3.1: Verify Commands (typecheck, lint, unit tests)
 
+**If this prompt has a `VERIFY COMMANDS ALREADY PASSED` section** (at the end), the app has just run those commands on this work. Do not run them again: record each as `PASS (verify gate)` and go on to 3.2. Still run any targeted test you think is missing from them. The rest of 3.1 applies only without that section.
+
 Run the project's verify commands. Take them from the PROJECT INSTRUCTIONS above, or from `verifyCommands` in `.aperant.json` at the repository root:
 
 ```bash
@@ -82,7 +84,7 @@ cat .aperant.json 2>/dev/null | jq -r '.verifyCommands[]?'
 
 **You MUST run the type check and the linter, not only the tests.** A passing test suite does not catch type errors or lint failures, and those still break the build. If the project declares no verify commands, find its typecheck, lint and unit test commands (package.json scripts, Makefile, project instructions). Run the type check and the linter, and run the unit tests that cover the changed files.
 
-Any failing command is a critical issue: reject. After you approve, the same `verifyCommands` run automatically against the task merged with the latest `{{BASE_BRANCH}}`, and a failure there withdraws your approval.
+Any failing command is a critical issue: reject. Your approval stands only if the `verifyCommands` pass on the task merged with the latest `{{BASE_BRANCH}}`. The app checks that itself after you approve.
 
 **Document results:**
 ```

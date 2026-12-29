@@ -16,13 +16,17 @@ This repository is `elshazlyhefny/Aperant`, a fork that Aperant itself develops.
 - **A dev run is isolated.** An unpackaged app keeps its data and its default Claude profile in `apps/desktop/.dev-user-data/` (`src/main/dev-instance-isolation.ts`). It does not use the installed app's accounts, so use it to test the UI, not to run real agents. Start one dev instance at a time, because task worktrees share the Vite cache. If startup fails with `does not provide an export named 'app'`, run `unset ELECTRON_RUN_AS_NODE` first.
 - **Task worktrees share dependencies.** `.aperant.json` links `node_modules` and `apps/desktop/node_modules` to the main checkout, so never run `npm install` or `npm ci` through those links: it would change every other task's dependencies. If a task must change dependencies, first remove the two links in that worktree, then run `npm ci` there.
 
-Checks to run before finishing a task, from `apps/desktop`:
+Checks, from `apps/desktop`:
 
 ```bash
 npm run typecheck
 npm run test:changed   # only the tests related to this branch's changes
 npm run lint:changed
 ```
+
+- **Coder agent working on a subtask in the app's build pipeline:** do not run these three. Run only the tests that cover the code you changed (`npx vitest run <test files>`). The app runs all three on the finished work before each QA review (`verifyCommands` in `.aperant.json`).
+- **QA reviewer or QA fixer in that pipeline:** follow your own prompt on which checks to run. Do not repeat checks it says have already passed.
+- **Any other work** (a direct Claude Code session, for example): run all three once, before you finish.
 
 CI runs the full suites on the pull request, so do not run `npm run test:unit` for every task.
 

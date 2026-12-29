@@ -47,7 +47,7 @@ import {
   filterVerifyCommands,
 } from '../orchestration/verification-evidence';
 import { readTaskHead } from '../orchestration/verification-facts';
-import { runVerifyGate, type VerifyGateResult } from '../orchestration/verify-gate';
+import { runVerifyGate, type VerifyGate } from '../orchestration/verify-gate';
 import { readProjectRepoConfig } from '../worktree/project-repo-config';
 import { SpecOrchestrator } from '../orchestration/spec-orchestrator';
 import type { SpecPhase } from '../orchestration/spec-orchestrator';
@@ -415,20 +415,21 @@ async function assemblePrompt(
 function createVerifyGate(
   session: SerializableSessionConfig,
   securityProfile: SecurityProfile,
-): (signal?: AbortSignal) => Promise<VerifyGateResult> {
-  return (signal) => {
+): VerifyGate {
+  return (signal, run) => {
     const projectPath = session.mainProjectDir ?? session.projectDir;
     const { baseBranch: configuredBase, verifyCommands: commands } = readProjectRepoConfig(projectPath);
     const baseBranch = session.baseBranch ?? configuredBase ?? 'main';
     if (commands) {
       postLog(`Running the QA verify gate: ${commands.join(' ; ')}`);
     }
-    const inner = (gateSignal?: AbortSignal) => runVerifyGate({
+    const inner: VerifyGate = (gateSignal, gateRun) => runVerifyGate({
       worktreePath: session.projectDir,
       projectPath,
       baseBranch,
       commands,
       signal: gateSignal,
+      reuse: gateRun?.reuse,
       env: buildChildEnv(process.env, { passthrough: securityProfile.envPassthrough }),
     });
     return createEvidenceRecordingGate(inner, {
@@ -439,7 +440,7 @@ function createVerifyGate(
       commandCount: filterVerifyCommands(commands).length,
       readTaskHead: () => readTaskHead(session.projectDir),
       log: postLog,
-    })(signal);
+    })(signal, run);
   };
 }
 
@@ -914,6 +915,9 @@ async function runBuildOrchestrator(
           attemptCount: context.attemptCount,
         })}`;
       }
+      if (context.verifyGateNote) {
+        prompt += `\n\n${context.verifyGateNote}`;
+      }
 
       return prompt;
     },
@@ -1085,9 +1089,11 @@ async function runQALoop(
     abortSignal: abortController.signal,
     verifyGate: createVerifyGate(session, toolContext.securityProfile),
 
-    generatePrompt: async (agentType, _context) => {
+    generatePrompt: async (agentType, context) => {
       const promptName = agentType === 'qa_fixer' ? 'qa_fixer' : 'qa_reviewer';
-      return assemblePrompt(promptName, session);
+      const prompt = await assemblePrompt(promptName, session);
+      // zeenha fork: last, so the stable prompt above stays one cacheable prefix.
+      return context.verifyGateNote ? `${prompt}\n\n${context.verifyGateNote}` : prompt;
     },
 
     runSession: async (runConfig) => {
