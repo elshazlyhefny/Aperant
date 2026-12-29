@@ -175,6 +175,7 @@ The `implementation_plan.json` MUST follow this structure:
 - Each phase MUST have `subtasks` array with at least one subtask
 - Each subtask MUST have `id` (string) and `description` (string)
 - Status should be "pending" for all subtasks
+- Do not plan a subtask that changes no files and only runs checks (type check, lint, tests): QA runs the project's verify commands
 
 ---
 

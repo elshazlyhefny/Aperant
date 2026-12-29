@@ -8,6 +8,10 @@
  * passes alone but breaks once combined with newer trunk commits is caught here,
  * not after merge. A failure turns the approval into a rejection and writes a
  * QA_FIX_REQUEST.md for the existing fixer loop.
+ *
+ * The gate also runs before each review, so broken work never costs a reviewer
+ * session and the reviewer need not run the same commands. The approval is still
+ * gated, but only repeats the commands when something changed (canReuse).
  */
 
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
@@ -22,6 +26,7 @@ import { getIsolatedGitEnv } from '../../utils/git-env';
 import { buildChildEnv } from '../security/child-env';
 import { linkWorktreeDependencies } from '../worktree/worktree-dependency-links';
 import { waitForHostLoad } from './host-load';
+import { computeVerificationConfigFingerprint } from './verification-evidence';
 
 /** Per-command limit. A full test suite on a loaded laptop can take a while. */
 const DEFAULT_COMMAND_TIMEOUT_MS = 30 * 60 * 1000;
@@ -57,6 +62,8 @@ export type VerifyGateResult =
       baseMerged: boolean;
       notes: string[];
       facts: VerifyGateFacts;
+      /** What passed. Absent means unknown, so the result is never reused. */
+      commands?: readonly string[];
     }
   | {
       status: 'failed';
@@ -82,6 +89,16 @@ export type VerifyGateResult =
 
 export type VerifyGateFailure = Extract<VerifyGateResult, { status: 'failed' }>;
 
+/** zeenha fork: how one gate run relates to the review around it. */
+export interface VerifyGateRun {
+  /** Nobody has approved this work yet, so a pass must not be recorded as evidence. */
+  beforeReview?: boolean;
+  /** The previous result of this QA run. Its commands are not repeated when canReuse() holds. */
+  reuse?: VerifyGateResult;
+}
+
+export type VerifyGate = (signal?: AbortSignal, run?: VerifyGateRun) => Promise<VerifyGateResult>;
+
 export interface VerifyGateOptions {
   /** The task's worktree (its HEAD is the work being verified). */
   worktreePath: string;
@@ -92,6 +109,8 @@ export interface VerifyGateOptions {
   /** Per-command timeout. */
   timeoutMs?: number;
   signal?: AbortSignal;
+  /** See VerifyGateRun.reuse. */
+  reuse?: VerifyGateResult;
   /** Environment for the commands. Default: the process env without credentials. */
   env?: NodeJS.ProcessEnv;
   /** Injected by tests. */
@@ -243,7 +262,41 @@ async function runCommands(
       };
     }
   }
-  return { status: 'passed', ...context };
+  return { status: 'passed', ...context, commands };
+}
+
+/** Committed work, tested in a snapshot against a base that had just been fetched. */
+export function isFreshSnapshot(facts: Omit<VerifyGateFacts, 'taskHead' | 'baseRef' | 'fetchedCommit'>): boolean {
+  return facts.fetchSucceeded === true &&
+    (facts.baseMode === 'fresh_merged' || facts.baseMode === 'fresh_contained') &&
+    facts.fallbackReason === null &&
+    facts.snapshot === true &&
+    facts.dirtyAtRun === false &&
+    facts.testedTree !== null &&
+    facts.baseCommit !== null;
+}
+
+/**
+ * zeenha fork: whether an earlier pass still proves the work in `facts`, which
+ * this run has just fetched and merged itself. Any doubt means run the commands.
+ */
+function canReuse(
+  earlier: VerifyGateResult | undefined,
+  facts: VerifyGateFacts,
+  { commands, baseBranch }: VerifyGateOptions,
+): boolean {
+  return earlier?.status === 'passed' &&
+    earlier.commands !== undefined &&
+    isFreshSnapshot(earlier.facts) &&
+    isFreshSnapshot(facts) &&
+    // The commands may read history (merge-base), so the same tree on another commit is not enough.
+    facts.taskHead !== null &&
+    earlier.facts.taskHead === facts.taskHead &&
+    earlier.facts.testedTree === facts.testedTree &&
+    earlier.facts.baseRef === facts.baseRef &&
+    earlier.facts.baseCommit === facts.baseCommit &&
+    computeVerificationConfigFingerprint({ commands: earlier.commands, baseBranch }) ===
+      computeVerificationConfigFingerprint({ commands, baseBranch });
 }
 
 async function removeSnapshot(tempDir: string, worktreePath: string, linked: string[]): Promise<void> {
@@ -353,6 +406,11 @@ export async function runVerifyGate(options: VerifyGateOptions): Promise<VerifyG
         facts.testedTree = await revParse(tempDir, `${snapshotHead}^{tree}`);
       }
 
+      if (!opts.signal?.aborted && canReuse(opts.reuse, facts, opts)) {
+        notes.push('The work, the base and the commands have not changed since they last passed, so they were not run again.');
+        return { status: 'passed', base, baseMerged: true, notes, facts, commands };
+      }
+
       linked = await linkWorktreeDependencies(projectPath, tempDir);
       return await runCommands(tempDir, opts, { base, baseMerged: facts.baseMode !== 'unmerged', notes, facts });
     } finally {
@@ -392,9 +450,27 @@ export function describeVerifyGateResult(result: VerifyGateResult): string {
       }`;
     case 'failed':
       return result.reason === 'base_conflict'
-        ? `Verify gate failed: the task branch conflicts with ${result.base} in ${result.files.join(', ')}. QA approval withdrawn.`
-        : `Verify gate failed: \`${result.command}\` did not pass ${describeBase(result)}. QA approval withdrawn.`;
+        ? `Verify gate failed: the task branch conflicts with ${result.base} in ${result.files.join(', ')}. QA cannot approve this task yet.`
+        : `Verify gate failed: \`${result.command}\` did not pass ${describeBase(result)}. QA cannot approve this task yet.`;
   }
+}
+
+/** zeenha fork: tells the reviewer what already passed (prompts/qa_reviewer.md 3.1). Undefined when nothing did. */
+export function verifyGateReviewerNote(result: VerifyGateResult | undefined): string | undefined {
+  if (result?.status !== 'passed' || !result.commands?.length) return undefined;
+  const { taskHead, baseCommit, dirtyAtRun } = result.facts;
+  const base = result.base && result.baseMerged ? ` with ${result.base} (${baseCommit}) merged in` : '';
+  const uncovered = dirtyAtRun === false
+    ? ''
+    : '\n\nThe worktree may hold uncommitted changes that this check did not cover. If it does, run the commands those changes affect.';
+  return (
+    `## VERIFY COMMANDS ALREADY PASSED\n\n` +
+    `Just before this review the app ran these commands on task commit ${taskHead ?? 'HEAD'}${base}, and all of them passed:\n\n` +
+    `${result.commands.map((command) => `- \`${command}\``).join('\n')}\n\n` +
+    `Do not run them again, even if the project instructions list them. ` +
+    `Record each one as \`PASS (verify gate)\`. Still run any targeted test you need that they do not cover.${uncovered}` +
+    `${result.notes.length > 0 ? `\n\nNotes from the check: ${result.notes.join(' ')}` : ''}`
+  );
 }
 
 /** The issue recorded in qa_signoff / iteration history for a gate failure. */
@@ -433,7 +509,7 @@ export function buildVerifyGateFixRequest(result: VerifyGateFailure, date = new 
     `**Status**: REJECTED\n` +
     `**Date**: ${date.toISOString()}\n` +
     `**Source**: Automated verify gate (\`verifyCommands\` in \`.aperant.json\`)\n\n` +
-    `The QA reviewer approved this task, but the project's own checks did not pass, so the approval was withdrawn.\n\n` +
+    `The project's own checks did not pass, so QA cannot approve this task yet.\n\n` +
     `## Critical Issues to Fix\n\n`;
 
   let issue: string;
@@ -453,7 +529,7 @@ export function buildVerifyGateFixRequest(result: VerifyGateFailure, date = new 
       `**Problem**: \`${result.command}\` exited with an error ${describeBase(result)}.\n` +
       `**Location**: See the output below.\n` +
       `**Required Fix**: Fix the cause in the code so \`${result.command}\` passes. Do not skip, disable or weaken the check.\n` +
-      `**Verification**: Run \`${result.command}\` yourself before committing; the verify gate re-runs every verify command after QA approves.\n\n` +
+      `**Verification**: Run \`${result.command}\` yourself before committing; the verify gate runs every verify command again before the next review.\n\n` +
       `Output (last ${OUTPUT_TAIL_CHARS} characters):\n\n` +
       `${fence}text\n${result.outputTail.trimEnd()}\n${fence}\n`;
   }

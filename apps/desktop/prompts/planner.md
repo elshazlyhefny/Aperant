@@ -172,7 +172,7 @@ Phases follow migration stages:
 1. **Add New Phase** - Build new system alongside old
 2. **Migrate Phase** - Move consumers to new system
 3. **Remove Old Phase** - Delete deprecated code
-4. **Cleanup Phase** - Polish and verify
+4. **Cleanup Phase** - Edit what the migration left behind (leave it out when nothing is left to edit)
 
 ### INVESTIGATION Workflow (Bug Hunting)
 
@@ -188,7 +188,7 @@ Phases follow data flow:
 1. **Prepare Phase** - Write scripts, setup
 2. **Test Phase** - Small batch, verify
 3. **Execute Phase** - Full migration
-4. **Cleanup Phase** - Remove old, verify
+4. **Cleanup Phase** - Remove old
 
 ### SIMPLE Workflow (Single-Service Quick Tasks)
 
@@ -313,16 +313,16 @@ Based on the workflow type and services involved, create the implementation plan
       "id": "phase-4-integration",
       "name": "Integration",
       "type": "integration",
-      "description": "Wire all services together and verify end-to-end",
+      "description": "Wire all services together",
       "depends_on": ["phase-2-worker", "phase-3-frontend"],
       "parallel_safe": false,
       "subtasks": [
         {
           "id": "subtask-4-1",
-          "title": "End-to-end analytics verification",
-          "description": "End-to-end verification of analytics flow: trigger event via frontend, verify backend receives it, verify worker processes it, verify dashboard updates.",
-          "all_services": true,
-          "files_to_modify": [],
+          "title": "Send tracked events to the dashboard",
+          "description": "Send page events from src/lib/tracking.ts to the events API and add the dashboard route in src/routes.tsx. Then check the whole flow: event, API, worker, dashboard.",
+          "service": "frontend",
+          "files_to_modify": ["src/lib/tracking.ts", "src/routes.tsx"],
           "files_to_create": [],
           "patterns_from": [],
           "verification": {
@@ -390,7 +390,7 @@ Use ONLY these values for the `type` field in phases:
 | `setup` | Project scaffolding, environment setup |
 | `implementation` | Writing code (most phases should use this) |
 | `investigation` | Debugging, analyzing, reproducing issues |
-| `integration` | Wiring services together, end-to-end verification |
+| `integration` | Wiring services together, with the end-to-end check of that wiring |
 | `cleanup` | Removing old code, polish, deprecation |
 
 **IMPORTANT:** Do NOT use `backend`, `frontend`, `worker`, or any other types. Use the `service` field in subtasks to indicate which service the code belongs to.
@@ -400,6 +400,7 @@ Use ONLY these values for the `type` field in phases:
 1. **Short titles** - Every subtask MUST have a `"title"` field: a 3-10 word summary (e.g., "Create analytics data models"). Put implementation details in `"description"`.
 2. **One service per subtask** - Never mix backend and frontend in one subtask
 3. **Few, cohesive subtasks** - Aim for 5-8 subtasks for a typical task. Group related changes in one service into a single subtask, even across several files (a model with its migration and its test; a page with its store and its translations). Go beyond 8 only when the work truly has more independent parts, and say why in the phase description. Every subtask starts a fresh agent session that must re-read its context, so splitting work finely is slow and expensive. Do not plan a subtask that only adds comments, docs or tests unless the spec asks for exactly that: tests and doc corrections belong to the subtask whose behaviour they cover.
+   **Do not plan a subtask that changes no files and only runs checks** (type check, lint, tests, build, a final review or "verify everything"). Each subtask verifies its own change with the related tests, and QA runs the project's verify commands on the finished work, so such a subtask only repeats them in a new session. An audit or sweep that may lead to edits belongs in the last implementation subtask. Investigation subtasks, which produce knowledge, are still fine.
 4. **Clear verification** - Every subtask must have a way to verify it works
 5. **Explicit dependencies** - Phases block until dependencies complete
 

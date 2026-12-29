@@ -25,7 +25,7 @@ The file is optional. A project without it behaves as before. Put it in the root
 |-----|------|---------|
 | `baseBranch` | string | Project default base branch for creating and merging task worktrees. |
 | `linkDependencies` | array of strings | Folders, relative to the project root, that each task worktree and each terminal worktree gets as links to the main checkout's folders. |
-| `verifyCommands` | array of strings | Shell commands that must pass after QA approves a task. See [Verify commands](#verify-commands). |
+| `verifyCommands` | array of strings | Shell commands that must pass before QA can approve a task. See [Verify commands](#verify-commands). |
 
 A git worktree starts without gitignored folders such as `node_modules`. Linking the folders you list lets a task's agents run the project's tests without a full install per task. The same applies to terminal worktrees. Folders you do not list are left alone.
 
@@ -42,7 +42,9 @@ A git worktree starts without gitignored folders such as `node_modules`. Linking
 
 ### Verify commands
 
-After QA approves a task, the app runs each `verifyCommands` entry from the repository root, in order. It runs them in a temporary checkout of the task's committed work merged with the latest base branch. The first failure withdraws the approval and sends the output back to the QA fixer. A project without `verifyCommands` skips this step, so an approval there rests on the QA review alone.
+Before each QA review, the app runs each `verifyCommands` entry from the repository root, in order. It runs them in a temporary checkout of the task's committed work merged with the latest base branch. The first failure counts as a rejection and sends the output to the QA fixer without a review. When they pass, the reviewer is told not to run them again.
+
+After QA approves, the app fetches the base and merges it again. If the task commit, the merged files, the base commit and the commands are all the same as before the review, and the task worktree has no uncommitted changes, the earlier pass counts. Otherwise the commands run again, and a failure withdraws the approval. A project without `verifyCommands` skips this step, so an approval there rests on the QA review alone.
 
 - **List fast checks of the changed files**: lint, type check and related tests. Leave full test suites to CI. The coder, the QA reviewer and the QA fixer are told to do the same. The exception is a project with no CI, where the QA reviewer runs each full suite once.
 - **`APERANT_BASE_COMMIT`** is set for each command to the base commit the task was merged with. Use `git merge-base HEAD "$APERANT_BASE_COMMIT"` to find what the task changed. When an agent runs the same command itself the variable is not set, so fall back to the base branch.

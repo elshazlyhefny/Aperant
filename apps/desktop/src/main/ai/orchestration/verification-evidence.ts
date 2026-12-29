@@ -12,7 +12,7 @@ import {
   VERIFICATION_FALLBACK_REASONS,
   type VerificationBaseMode,
 } from '../../../shared/types/verification-evidence';
-import type { VerifyGateResult } from './verify-gate';
+import type { VerifyGate, VerifyGateResult } from './verify-gate';
 
 export const VERIFICATION_EVIDENCE_FILE = 'verification_evidence.json';
 const MAX_FILE_BYTES = 16 * 1024;
@@ -312,7 +312,6 @@ export function classifyVerificationEvidence(
   return { ...view, state: 'fallback', reason: fallbackReason };
 }
 
-type VerifyGate = (signal?: AbortSignal) => Promise<VerifyGateResult>;
 interface RecordingDeps {
   specDirs: readonly (string | undefined)[];
   configFingerprint: string;
@@ -335,7 +334,7 @@ export function createEvidenceRecordingGate(gate: VerifyGate, {
   specDirs, configFingerprint, commandCount, readTaskHead, log,
   write = writeVerificationEvidence, now = () => new Date(), randomUUID: newRunId = randomUUID,
 }: RecordingDeps): VerifyGate {
-  return async (signal) => {
+  return async (signal, run) => {
     let warned = false;
     function warn(): void {
       if (warned) return;
@@ -363,13 +362,16 @@ export function createEvidenceRecordingGate(gate: VerifyGate, {
         warn();
       }
       meta = { runId, startedAt, configFingerprint, commandCount, taskHead };
-      await save(startedEvidence(meta));
+      if (!run?.beforeReview) await save(startedEvidence(meta));
     } catch {
       warn();
     }
 
     // A throw or abort deliberately leaves the started marker in place.
-    const result = await gate(signal);
+    const result = await gate(signal, run);
+    // zeenha fork: Create PR trusts a 'passed' record, so a pass before the review
+    // is not recorded: the reviewer may still reject this very tree.
+    if (run?.beforeReview && result.status !== 'failed') return result;
     if (meta && !signal?.aborted && !wasAborted(result)) {
       try {
         const record = evidenceFromGateResult(result, { ...meta, finishedAt: now().toISOString() });
