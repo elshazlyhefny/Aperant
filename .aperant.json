@@ -5,5 +5,36 @@
     "cd apps/desktop && npm run typecheck",
     "cd apps/desktop && npm run test:changed",
     "cd apps/desktop && npm run lint:changed"
+  ],
+  "disabledAreas": [
+    {
+      "name": "Sentry error reporting",
+      "reason": "Builds of this fork have no SENTRY_DSN, so no report is ever sent.",
+      "keywords": ["Sentry"],
+      "paths": [
+        "apps/desktop/src/main/sentry.ts",
+        "apps/desktop/src/renderer/lib/sentry.ts",
+        "apps/desktop/src/shared/utils/sentry-privacy.ts",
+        "apps/desktop/src/shared/utils/__tests__/sentry-privacy-webhook-secret.test.ts",
+        "apps/desktop/src/types/sentry-electron.d.ts",
+        "apps/desktop/src/__mocks__/sentry-electron-main.ts",
+        "apps/desktop/src/__mocks__/sentry-electron-renderer.ts",
+        "apps/desktop/src/__mocks__/sentry-electron-shared.ts"
+      ]
+    },
+    {
+      "name": "In-app updates",
+      "reason": "UPDATES_DISABLED in app-updater.ts is true on purpose. scripts/zeenha-release.sh installs new versions.",
+      "keywords": ["in-app update", "in-app updates", "auto-updater", "app updater", "electron-updater"],
+      "paths": [
+        "apps/desktop/src/main/app-updater.ts",
+        "apps/desktop/src/main/__tests__/app-updater-disabled.test.ts",
+        "apps/desktop/src/main/updater/version-manager.ts",
+        "apps/desktop/src/main/ipc-handlers/app-update-handlers.ts",
+        "apps/desktop/src/preload/api/app-update-api.ts",
+        "apps/desktop/src/shared/types/app-update.ts",
+        "apps/desktop/src/renderer/components/AppUpdateNotification.tsx"
+      ]
+    }
   ]
 }

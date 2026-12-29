@@ -59,6 +59,27 @@ describe('ideation queue context', () => {
     }
   });
 
+  it('drops ideas about a disabled area before they are shown, and logs the idea and the area', async () => {
+    writeFileSync(path.join(project, '.aperant.json'), JSON.stringify({ disabledAreas: [{ name: 'Error reporting', keywords: ['Sentry'] }] }));
+    const dir = path.join(project, '.auto-claude', 'ideation');
+    writeIdeas.fn = (type) => {
+      mkdirSync(dir, { recursive: true });
+      const list = ['Scrub Sentry events', 'Zebra login theme'].map((title, n) => ({ id: `s-${n}`, type, title, description: title, rationale: title }));
+      writeFileSync(path.join(dir, `${type}_ideas.json`), JSON.stringify({ [type]: list }));
+    };
+    const emitter = new EventEmitter();
+    const logs: string[] = [];
+    const shown: string[] = [];
+    emitter.on('ideation-log', (_id: string, line: string) => logs.push(line));
+    emitter.on('ideation-type-complete', (_id: string, _type: string, ideas: Array<{ title: string }>) => shown.push(...ideas.map((i) => i.title)));
+    const queue = new AgentQueueManager(stub() as never, stub() as never, stub() as never, emitter);
+
+    await queue.startIdeationGeneration('p1', project, { enabledTypes: ['security_hardening'] } as never);
+
+    expect(shown).toEqual(['Zebra login theme']);
+    expect(logs.join('')).toContain('Dropped 1 security_hardening idea(s) about a disabled area: "Scrub Sentry events" (Error reporting)');
+  });
+
   it('drops repeats and ideas past the cap before they are shown or saved, and logs them', async () => {
     const dir = path.join(project, '.auto-claude', 'ideation');
     const topics = ['Export payroll rows', 'Zebra login theme', 'Retry failed webhooks', 'Arabic hotkey layout'];

@@ -32,6 +32,8 @@ import type { Project, Task, TaskMetadata } from '../../../shared/types';
 import { DUPLICATE_THRESHOLD, DuplicateDetector } from '../../ai/runners/github/duplicate-detector';
 import { filesInText, isSharedFile } from '../../../shared/utils/file-overlap';
 import { type QAFollowUp, readQAFollowUps } from '../../ai/schema/qa-signoff';
+import { readProjectRepoConfig } from '../../ai/worktree/project-repo-config';
+import { findDisabledArea } from '../../disabled-areas';
 import { appLogPort } from '../../log-port';
 import { projectStore } from '../../project-store';
 import { safeParseJson } from '../../utils/json-repair';
@@ -256,7 +258,15 @@ async function createMissing(project: Project, task: Task): Promise<string[]> {
   const before = [...projectStore.getTasks(project.id)];
   const groups: Record<'bug' | 'decision', QAFollowUp[]> = { bug: [], decision: [] };
 
+  const { disabledAreas } = readProjectRepoConfig(project.path);
+
   for (const followUp of readFollowUps(project, task)) {
+    // zeenha fork: nobody asked for work on an area the repository switched off.
+    const area = findDisabledArea({ title: followUp.title, files: filesInText(followUp.location) }, disabledAreas);
+    if (area) {
+      appLogPort.info(`[QA follow-ups] ${task.specId}: "${followUp.title}" is about a disabled area (${area.name}); skipped`);
+      continue;
+    }
     // Read again each time: this loop adds to the list.
     const tasks = projectStore.getTasks(project.id);
     const same = findSameIssue(followUp, before, detector);

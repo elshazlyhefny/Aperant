@@ -42,6 +42,27 @@ const prune = (type = 'code_quality', over: Partial<Parameters<typeof pruneGener
 const titles = (ideas: Array<{ title: string }>) => ideas.map((i) => i.title);
 
 describe('pruneGeneratedIdeas', () => {
+  it('drops ideas about a disabled area without using a slot, and keeps saved ones', () => {
+    writeFileSync(path.join(project, '.aperant.json'), JSON.stringify({
+      disabledAreas: [{ name: 'Webhooks', reason: 'off', keywords: ['webhooks'], paths: ['src/hooks'] }],
+    }));
+    const saved = idea('old', 'code_quality', 3, { status: 'archived', linked_task_id: '010-webhooks', title: 'Sign webhooks' });
+    writeFileSync(path.join(dir, 'ideation.json'), JSON.stringify({ ideas: [saved] }));
+    write('q_ideas.json', { code_quality: [
+      idea('a', 'code_quality', 3),
+      idea('b', 'code_quality', 0, { affectedFiles: ['src/hooks/a.ts'] }),
+      idea('c', 'code_quality', 1, { affected_areas: ['src/hooks/a.ts', 'src/app.ts'] }),
+      idea('d', 'code_quality', 2, { description: 'Also mentions webhooks' }),
+    ] });
+
+    const result = prune('code_quality', { maxIdeas: 2 });
+
+    expect(result.disabled).toEqual([{ title: TOPICS[3][0], area: 'Webhooks' }, { title: TOPICS[0][0], area: 'Webhooks' }]);
+    expect(result.kept.map((i) => i.id)).toEqual(['c', 'd']);
+    expect(result.overCap).toEqual([]);
+    expect(titles(syncIdeationFile(dir, ['code_quality'])?.ideas ?? [])).toEqual(['Sign webhooks', TOPICS[1][0], TOPICS[2][0]]);
+  });
+
   it('keeps the first ideas up to the cap and rewrites the file', () => {
     write('q_ideas.json', { code_quality: [0, 1, 2, 3, 4].map((t) => idea(`cq-${t}`, 'code_quality', t)), metadata: { n: 5 } });
     const before = statSync(path.join(dir, 'q_ideas.json')).mtimeMs;
@@ -111,7 +132,7 @@ describe('pruneGeneratedIdeas', () => {
   });
 
   it('returns nothing when the category has no file', () => {
-    expect(prune()).toEqual({ kept: [], duplicates: [], overCap: [] });
+    expect(prune()).toEqual({ kept: [], duplicates: [], overCap: [], disabled: [] });
     expect(existsSync(path.join(dir, 'ideation.json'))).toBe(false);
   });
 });

@@ -23,6 +23,7 @@ The file is optional. A project without it behaves as before. Put it in the root
 
 | Key | Type | Purpose |
 |-----|------|---------|
+| `disabledAreas` | array of objects | Parts of the project that are switched off. No idea or task is generated about them. See [Disabled areas](#disabled-areas). |
 | `baseBranch` | string | Project default base branch for creating and merging task worktrees. |
 | `linkDependencies` | array of strings | Folders, relative to the project root, that each task worktree and each terminal worktree gets as links to the main checkout's folders. |
 | `verifyCommands` | array of strings | Shell commands that must pass after QA approves a task. See [Verify commands](#verify-commands). |
@@ -51,6 +52,21 @@ After QA approves a task, the app runs each `verifyCommands` entry from the repo
 - Each command has a 30 minute limit.
 
 In this repository, `npm run lint:changed` and `npm run test:changed` (`apps/desktop/scripts/changed-checks.mjs`) are such commands. They check everything when a lockfile, `package.json` or a shared config changed, or when no base is found.
+
+### Disabled areas
+
+```json
+"disabledAreas": [
+  { "name": "Error reporting", "reason": "Our builds have no DSN.", "keywords": ["Sentry"], "paths": ["src/sentry.ts", "src/telemetry"] }
+]
+```
+
+`name` is required, and so is at least one keyword or path. `paths` are files or folders relative to the project root. An invalid entry, keyword or path is ignored.
+
+An item is about an area when its **title** contains a keyword as a whole word (upper or lower case), or when it lists files and **all** of them are inside the area's paths. A mention in the description, or one of the area's files among others, does not count.
+
+- Ideation and roadmap agents are told about the areas. New ideas, new roadmap features and QA follow-ups that still match are dropped, and the log names the item and the area.
+- Tasks you create yourself are never blocked, and neither are imported issues. Saved ideas and the roadmap features you planned are kept.
 
 ### Terminal worktrees
 

@@ -6,6 +6,8 @@ import { existsSync, readdirSync, readFileSync, statSync, utimesSync, writeFileS
 import path from 'path';
 import { DuplicateDetector, SIMILAR_THRESHOLD } from '../../ai/runners/github/duplicate-detector';
 import { normalizeIdeaKeys } from '../../ai/schema/ideation';
+import { readProjectRepoConfig } from '../../ai/worktree/project-repo-config';
+import { findDisabledArea } from '../../disabled-areas';
 import { readTaskOverviews } from '../../ideation-prior-work';
 import { safeParseJson } from '../../utils/json-repair';
 import type { RawIdea, RawIdeationData } from './types';
@@ -222,12 +224,21 @@ export interface PrunedIdeas {
   duplicates: Array<{ title: string; of: { kind: 'task' | 'idea'; id: string } }>;
   /** Titles of ideas past the per-run cap. */
   overCap: string[];
+  /** Ideas about an area `.aperant.json` declares switched off. */
+  disabled: Array<{ title: string; area: string }>;
+}
+
+/** The files an idea names; which field holds them depends on its category's prompt. */
+function ideaFiles(idea: RawIdea): unknown[] {
+  const fields = normalizeIdeaKeys(idea);
+  return [fields.affected_files, fields.affected_areas, fields.affected_components].flatMap((v) => (Array.isArray(v) ? v : []));
 }
 
 /**
  * zeenha fork: drop the repeats and the ideas past the cap from what a category's
  * agent just wrote, before anything reads or saves it. The prompt already lists the
- * existing work and the maximum, but nothing enforced either.
+ * existing work and the maximum, but nothing enforced either. Ideas about a disabled
+ * area go first, so they use no slot; ideas already saved are not checked.
  *
  * An idea is a repeat when its title equals, or its text scores SIMILAR_THRESHOLD or
  * more against, a task, a dismissed/archived/converted idea, a saved draft of a
@@ -250,7 +261,7 @@ export function pruneGeneratedIdeas(
   const ofType = (value: unknown): value is RawIdea => isIdea(value) && value.type === type;
   const holdsType = ({ data }: CategoryFile) => Object.values(data).some((v) => Array.isArray(v) && v.some(ofType));
   const current = files.filter(holdsType).at(-1);
-  if (!current) return { kept: [], duplicates: [], overCap: [] };
+  if (!current) return { kept: [], duplicates: [], overCap: [], disabled: [] };
 
   let saved: RawIdea[] = [];
   try {
@@ -273,12 +284,18 @@ export function pruneGeneratedIdeas(
   }
 
   const detector = new DuplicateDetector();
-  const result: PrunedIdeas = { kept: [], duplicates: [], overCap: [] };
+  const { disabledAreas } = readProjectRepoConfig(options.projectDir);
+  const result: PrunedIdeas = { kept: [], duplicates: [], overCap: [], disabled: [] };
   const keep = new Set<unknown>();
   for (const value of Object.values(current.data)) {
     if (!Array.isArray(value)) continue;
     for (const idea of value) {
       if (!ofType(idea)) continue;
+      const area = findDisabledArea({ title: idea.title, files: ideaFiles(idea) }, disabledAreas);
+      if (area) {
+        result.disabled.push({ title: idea.title, area: area.name });
+        continue;
+      }
       const text = asCandidate(idea);
       const repeated =
         candidates.find((c) => titleKey(c.title) !== '' && titleKey(c.title) === titleKey(idea.title)) ??
