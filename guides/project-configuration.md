@@ -23,10 +23,10 @@ The file is optional. A project without it behaves as before. Put it in the root
 
 | Key | Type | Purpose |
 |-----|------|---------|
+| `disabledAreas` | array of objects | Parts of the project that are switched off. No idea or task is generated about them. See [Disabled areas](#disabled-areas). |
 | `baseBranch` | string | Project default base branch for creating and merging task worktrees. |
 | `linkDependencies` | array of strings | Folders, relative to the project root, that each task worktree and each terminal worktree gets as links to the main checkout's folders. |
 | `verifyCommands` | array of strings | Shell commands that must pass after QA approves a task. See [Verify commands](#verify-commands). |
-| `disabledAreas` | array of objects | Parts of the project that are switched off. No idea or task is generated about them. See [Disabled areas](#disabled-areas). |
 
 A git worktree starts without gitignored folders such as `node_modules`. Linking the folders you list lets a task's agents run the project's tests without a full install per task. The same applies to terminal worktrees. Folders you do not list are left alone.
 
