@@ -123,6 +123,7 @@ test('packaging never publishes, and a release waits for the rehearsal and the L
   assert.equal(packaging.length, 4);
   for (const line of packaging) assert.match(line, /--publish never/);
   assert.match(jobs['create-release'], /!inputs\.dry_run/);
+  assert.match(workflow, /dry_run:\n(?:.*\n){2}\s+default: true/);
   for (const need of ['resolve-source', 'signing-preflight', 'upgrade-rehearsal', 'build-linux']) {
     assert.match(jobs['create-release'], new RegExp(`needs\\.${need}\\.result == 'success'`));
   }

@@ -18,9 +18,9 @@ on:
         required: true
         type: string
       dry_run:
-        description: 'Test build without creating release'
+        description: 'Test build without creating a release. Turn off only to publish'
         required: false
-        default: false
+        default: true
         type: boolean
       # zeenha fork: a run builds Linux only unless these are on. Only Linux has a tested
       # upgrade and rollback; Windows has no signing account and macOS no test on a real Mac.
