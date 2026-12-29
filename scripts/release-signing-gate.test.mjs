@@ -311,7 +311,9 @@ for (const [workflow, publishStep] of [['release', 'Create Release'], ['beta-rel
 
 test('beta tag creation depends on signing preflight', () => {
   const { jobs } = readWorkflow('beta-release');
-  const tag = jobs.get('create-tag');
-  assert.ok(tag, 'missing create-tag job');
+  const tagging = [...jobs].filter(([, job]) => /\bgit push\b[^\n]*tags/.test(job));
+  assert.deepEqual(tagging.map(([name]) => name), ['create-release']);
+  const [[, tag]] = tagging;
   assert.match(tag, /^    needs: \[(?:[a-z0-9-]+, *)*signing-preflight(?:, *[a-z0-9-]+)*\]$/m);
+  assert.match(tag, /^      && needs\.signing-preflight\.result == 'success'$/m);
 });
