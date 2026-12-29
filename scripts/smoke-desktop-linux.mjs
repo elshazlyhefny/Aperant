@@ -92,11 +92,13 @@ function makeDirectory(parent, name) {
   return path;
 }
 
-function preparePaths(root) {
+export function preparePaths(root) {
   const paths = Object.fromEntries(['cwd', 'home', 'config', 'cache', 'data', 'state', 'runtime', 'tmp']
     .map((name) => [name, makeDirectory(root, name)]));
   paths.emptyConfig = join(root, 'empty-config');
-  writeFileSync(paths.emptyConfig, '', { flag: 'wx', mode: 0o600 });
+  // npm refuses to start when its user and global config are the same file.
+  paths.emptyGlobalConfig = join(root, 'empty-global-config');
+  for (const file of [paths.emptyConfig, paths.emptyGlobalConfig]) writeFileSync(file, '', { flag: 'wx', mode: 0o600 });
   return paths;
 }
 
@@ -126,7 +128,7 @@ export function buildEnvironment(inherited, paths, nodePath = process.execPath) 
     GIT_OPTIONAL_LOCKS: '0',
     GIT_NO_REPLACE_OBJECTS: '1',
     npm_config_userconfig: paths.emptyConfig,
-    npm_config_globalconfig: paths.emptyConfig,
+    npm_config_globalconfig: paths.emptyGlobalConfig,
     npm_config_cache: join(paths.cache, 'npm'),
     npm_config_devdir: join(paths.cache, 'node-gyp'),
     ELECTRON_CACHE: join(paths.cache, 'electron'),

@@ -14,7 +14,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 
 import { createSmokeFixture, exerciseSmokeTerminal, probePackagedRuntime, smokeRuntimeEnvironment } from '../apps/desktop/scripts/smoke-desktop-runtime.mjs';
-import { buildEnvironment, compareVersions, createOwnedDirectory, nextForkVersion, rehearseLinux, runSmokeCommand, selectAppImage } from './smoke-desktop-linux.mjs';
+import { buildEnvironment, compareVersions, createOwnedDirectory, nextForkVersion, preparePaths, rehearseLinux, runSmokeCommand, selectAppImage } from './smoke-desktop-linux.mjs';
 
 const A = '2.8.0-beta.1.zeenha.9';
 const B = '2.8.0-beta.1.zeenha.10';
@@ -104,6 +104,13 @@ test('build and runtime envs allowlist inputs and replace inherited state with i
   assert.equal(runtime.DISPLAY, inherited.DISPLAY);
   assert.equal(runtime.XAUTHORITY, inherited.XAUTHORITY);
   assert.throws(() => buildEnvironment({ PATH: '/tools:./bin' }, paths), /absolute tool directories/);
+});
+
+test('npm starts with the isolated build environment', linux, (t) => {
+  const paths = preparePaths(temp(t));
+  const env = buildEnvironment({ PATH: process.env.PATH }, paths);
+  const { status, stderr } = childProcess.spawnSync('npm', ['config', 'get', 'cache'], { cwd: paths.cwd, env, encoding: 'utf8' });
+  assert.equal(status, 0, stderr);
 });
 
 test('version comparison follows SemVer, including numeric fork suffixes and prerelease ordering', () => {
