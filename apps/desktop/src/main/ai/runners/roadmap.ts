@@ -23,6 +23,8 @@ import { assertWriteAllowed } from '../security/write-guard';
 import { buildToolRegistry } from '../tools/build-registry';
 import type { ToolContext } from '../tools/types';
 import type { ModelShorthand, ThinkingLevel } from '../config/types';
+import { type DisabledArea, readProjectRepoConfig } from '../worktree/project-repo-config';
+import { disabledAreasNote, findDisabledArea } from '../../disabled-areas';
 import { writeFileAtomicSync } from '../../utils/atomic-file';
 import { safeParseJson } from '../../utils/json-repair';
 import { tryLoadPrompt } from '../prompts/prompt-loader';
@@ -313,6 +315,7 @@ async function runFeaturesPhase(
   abortSignal?: AbortSignal,
   onStream?: RoadmapStreamCallback,
   notes = '',
+  disabledAreas?: readonly DisabledArea[],
 ): Promise<RoadmapPhaseResult> {
   const roadmapFile = join(outputDir, 'roadmap.json');
   const discoveryFile = join(outputDir, 'roadmap_discovery.json');
@@ -404,8 +407,18 @@ The JSON must contain: vision, target_audience (object with "primary" key), phas
 
           if (missing.length === 0 && featureCount >= 3) {
             // Merge preserved features — atomic write via temp file + rename
-            if (preservedFeatures.length > 0) {
-              data.features = mergeFeatures(data.features as Record<string, unknown>[], preservedFeatures);
+            const generated = data.features as Record<string, unknown>[];
+            const all = mergeFeatures(generated, preservedFeatures);
+            // zeenha fork: new features about a disabled area are dropped; preserved ones are the user's.
+            const features = all.filter((feature) => {
+              if (preservedFeatures.includes(feature)) return true;
+              const title = String(feature.title ?? '');
+              const area = findDisabledArea({ title }, disabledAreas);
+              if (area) onStream?.({ type: 'text-delta', text: `\nDropped roadmap feature "${title}": it is about a disabled area (${area.name})\n` });
+              return !area;
+            });
+            if (preservedFeatures.length > 0 || features.length < all.length) {
+              data.features = features;
               const merged = JSON.stringify(data, null, 2);
               const tmpFile = `${roadmapFile}.tmp.${process.pid}`;
               writeFileSync(tmpFile, merged, 'utf-8');
@@ -557,12 +570,14 @@ export async function runRoadmapGeneration(
   });
 
   const phases: RoadmapPhaseResult[] = [];
+  const { disabledAreas } = readProjectRepoConfig(projectDir);
+  const disabledNote = disabledAreasNote(disabledAreas);
 
   // Phase 1: Discovery
   onStream?.({ type: 'phase-start', phase: 'discovery' });
   const discoveryResult = await runDiscoveryPhase(
     projectDir, outputDir, refresh, client, abortSignal, onStream,
-    runnerNotes(checkoutNote, priorWorkNote),
+    runnerNotes(checkoutNote, disabledNote, priorWorkNote),
   );
   phases.push(discoveryResult);
   onStream?.({ type: 'phase-complete', phase: 'discovery', success: discoveryResult.success });
@@ -579,7 +594,8 @@ export async function runRoadmapGeneration(
   onStream?.({ type: 'phase-start', phase: 'features' });
   const featuresResult = await runFeaturesPhase(
     projectDir, outputDir, refresh, client, abortSignal, onStream,
-    runnerNotes(checkoutNote, ROADMAP_EVIDENCE_RULES, priorWorkNote),
+    runnerNotes(checkoutNote, ROADMAP_EVIDENCE_RULES, disabledNote, priorWorkNote),
+    disabledAreas,
   );
   phases.push(featuresResult);
   onStream?.({ type: 'phase-complete', phase: 'features', success: featuresResult.success });

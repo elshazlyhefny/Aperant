@@ -46,7 +46,7 @@ In the first QA session, the reviewer sends back a small bug in a file the task 
 
 A bug or decision joins an existing task instead when that task holds follow-ups of the same kind, still waits in Planning, and names the same code file or describes a similar problem. Its title then ends with "(+N more)", and it also waits for the newly reviewed task.
 
-A follow-up's own review can report follow-ups as well. From the third generation on, they wait in Planning even when the setting is on, so the chain stops for a person. The code is in `apps/desktop/src/main/ipc-handlers/task/follow-up-tasks.ts`.
+A follow-up's own review can report follow-ups as well. From the third generation on, they wait in Planning even when the setting is on, so the chain stops for a person. A follow-up about an area the repository [switched off](project-configuration.md#disabled-areas) is only logged. The code is in `apps/desktop/src/main/ipc-handlers/task/follow-up-tasks.ts`.
 
 ## Keeping the code and this guide in sync
 
