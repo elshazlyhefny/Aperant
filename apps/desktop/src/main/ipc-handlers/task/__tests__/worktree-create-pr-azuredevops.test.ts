@@ -19,6 +19,11 @@ vi.mock('electron', () => ({
 }));
 
 const ref = vi.hoisted(() => ({ path: '', worktree: '', settings: {} as Record<string, unknown>, noTask: false }));
+// zeenha fork: the completion rule has its own tests (completion-gate.test.ts).
+vi.mock('../completion-gate', async (original) => ({
+  ...(await original<typeof import('../completion-gate')>()),
+  findCompletionGaps: () => null,
+}));
 vi.mock('../shared', () => ({
   findTaskAndProject: () => ({
     task: ref.noTask ? undefined : { id: 't1', specId: '001-x', status: 'human_review', reviewReason: 'completed' },

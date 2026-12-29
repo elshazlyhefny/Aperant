@@ -20,6 +20,7 @@ import { registerTaskDeliveryReceiptsHandlers } from './delivery-receipts-handle
 import { registerTaskVerificationEvidenceHandlers } from './verification-evidence-handlers';
 import { registerProjectRunMetricsHandlers } from './project-run-metrics-handlers';
 import { registerTaskArchiveHandlers } from './archive-handlers';
+import { registerCompletionGateHandlers } from './completion-gate';
 import { registerMergedCleanupHandlers } from './merged-cleanup-handlers';
 import { registerPRFollowUpHandlers } from './pr-followup-handlers';
 
@@ -56,6 +57,9 @@ export function registerTaskHandlers(
 
   // Register archive handlers (archive, unarchive)
   registerTaskArchiveHandlers();
+
+  // zeenha fork: no Done and no PR for unfinished or unreviewed work without the user's approval
+  registerCompletionGateHandlers();
 
   // zeenha fork: remove worktrees whose PR merged (IPC + background timer)
   registerMergedCleanupHandlers(agentManager);

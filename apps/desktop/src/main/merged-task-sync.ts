@@ -30,6 +30,8 @@ export interface MergedTaskSyncDeps {
   fetchBase(projectPath: string, branch: string): Promise<boolean>;
   branchTip(projectPath: string, branch: string): Promise<string | null>;
   wasMergedInto(projectPath: string, commit: string, baseRef: string): Promise<boolean>;
+  /** False when the task has gaps the user has not accepted (completion-gate.ts). */
+  mayComplete(task: Task, project: Project): boolean;
   markDone(task: Task, project: Project): void;
 }
 
@@ -48,6 +50,7 @@ export async function syncMergedTasks(deps: MergedTaskSyncDeps): Promise<string[
         // Checked again: the user may have moved or started the task meanwhile.
         const current = deps.listTasks(project.id).find((t) => t.id === task.id);
         if (!current || !awaitsLanding(current) || deps.isRunning(task.id)) continue;
+        if (!deps.mayComplete(current, project)) continue;
         deps.markDone(current, project);
         done.push(task.id);
       } catch {

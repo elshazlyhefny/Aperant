@@ -158,7 +158,9 @@ export function CreatePRDialog({
         setError(
           prResult.errorCode === 'BASE_CONFLICT'
             ? t('taskReview:bulkPR.errors.baseConflict', { files: (prResult.conflictFiles ?? []).join(', ') })
-            : prResult.error || t('taskReview:pr.errors.unknown')
+            : prResult.errorCode === 'TASK_INCOMPLETE'
+              ? t('taskReview:bulkPR.errors.taskIncomplete')
+              : prResult.error || t('taskReview:pr.errors.unknown')
         );
       }
     } catch (err) {

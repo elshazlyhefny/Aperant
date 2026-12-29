@@ -2,6 +2,7 @@ import { AlertCircle, GitMerge, Loader2, Check, RotateCcw, Play } from 'lucide-r
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '../../ui/button';
+import { confirmTaskCompletion } from '../../../stores/completion-gate-store';
 import { persistTaskStatus, startTaskOrQueue } from '../../../stores/task-store';
 import type { Task } from '../../../../shared/types';
 
@@ -115,7 +116,7 @@ export function NoWorkspaceMessage({ task, onClose }: NoWorkspaceMessageProps) {
 
     setIsMarkingDone(true);
     try {
-      await persistTaskStatus(task.id, 'done');
+      if ((await persistTaskStatus(task.id, 'done')).cancelled) return;
       // Auto-close modal after marking as done
       onClose?.();
     } catch (err) {
@@ -270,6 +271,9 @@ export function StagedInProjectMessage({
     setError(null);
 
     try {
+      // zeenha fork: ask first; deleting the worktree deletes the evidence.
+      if (!(await confirmTaskCompletion(task.id))) return;
+
       // Call the discard/delete worktree command
       // Pass skipStatusChange=true to prevent backend from resetting to 'backlog'
       // since we explicitly set status to 'done' immediately after
@@ -304,6 +308,7 @@ export function StagedInProjectMessage({
 
     try {
       const result = await persistTaskStatus(task.id, 'done', { keepWorktree: true });
+      if (result.cancelled) return;
       if (!result.success) {
         setError(result.error || 'Failed to mark as done');
         return;

@@ -208,6 +208,7 @@
     "noWorktree": "No worktree found for this task",
     "automatedChecksNotConfigured": "Automated checks are not configured. These pull requests reflect human approval only.",
     "errors": {
+      "taskIncomplete": "The task is unfinished or QA has not approved it, so no pull request was created. Finish it, or open the task and create the pull request there to approve it as it is.",
       "verificationMismatch": "Nothing was pushed: verification does not match this branch. Open the task’s Create PR dialog to refresh verification and retry.",
       "verificationUnavailable": "Nothing was pushed: the target or task branch could not be verified. Open the task’s Create PR dialog to refresh verification and retry.",
       "taskNotFound": "Task not found",

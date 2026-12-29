@@ -208,6 +208,7 @@
     "noWorktree": "Aucun worktree trouvé pour cette tâche",
     "automatedChecksNotConfigured": "Aucun contrôle automatisé n’est configuré. Ces pull requests reposent uniquement sur une approbation humaine.",
     "errors": {
+      "taskIncomplete": "La tâche est inachevée ou n’a pas été approuvée par la QA : aucune pull request n’a été créée. Terminez-la, ou ouvrez la tâche et créez-y la pull request pour l’approuver telle quelle.",
       "verificationMismatch": "Rien n’a été poussé : la vérification ne correspond pas à cette branche. Ouvrez la boîte de dialogue de création de PR de la tâche pour relancer la vérification, puis réessayez.",
       "verificationUnavailable": "Rien n’a été poussé : la branche cible ou la branche de la tâche n’a pas pu être vérifiée. Ouvrez la boîte de dialogue de création de PR de la tâche pour relancer la vérification, puis réessayez.",
       "taskNotFound": "Tâche introuvable",

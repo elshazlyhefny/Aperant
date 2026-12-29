@@ -30,6 +30,7 @@ import {
 } from '../../ai/runners/github/pr-creator';
 import { readProjectRepoConfig } from '../../ai/worktree/project-repo-config';
 import { capPRTitle } from '../../../shared/utils/pr-title';
+import { clearCompletionRecord, describeCompletionGaps, findCompletionGaps } from './completion-gate';
 import { statusAfterPullRequest } from '../../../shared/utils/pull-request-status';
 import { findTaskAndProject } from './shared';
 import { updateRoadmapFeatureOutcome } from '../../utils/roadmap-utils';
@@ -204,6 +205,10 @@ export async function createTaskPullRequest(
       return fail('NO_WORKTREE', 'No worktree found for this task');
     }
     debug('Worktree path:', worktreePath);
+
+    // zeenha fork: covers the button, the bulk dialog and the automatic pull request.
+    const gaps = findCompletionGaps(task, project);
+    if (gaps) return fail('TASK_INCOMPLETE', describeCompletionGaps(gaps));
 
     // Validate options
     if (options?.targetBranch && !GIT_BRANCH_REGEX.test(options.targetBranch)) {
@@ -779,6 +784,7 @@ export function registerWorktreeHandlers(
         // Only send status change to backlog if not skipped
         // (skip when caller will set a different status, e.g., 'done')
         if (!skipStatusChange) {
+          clearCompletionRecord(task, project);
           // Route through TaskStateManager (XState) to avoid dual emission
           taskStateManager.handleManualStatusChange(taskId, 'backlog', task, project);
         }

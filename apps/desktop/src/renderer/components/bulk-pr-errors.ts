@@ -51,6 +51,8 @@ export function getBulkPRErrorMessageKey(code: WorktreeCreatePRErrorCode | undef
       return 'taskReview:bulkPR.errors.verificationMismatch';
     case 'VERIFICATION_UNAVAILABLE':
       return 'taskReview:bulkPR.errors.verificationUnavailable';
+    case 'TASK_INCOMPLETE':
+      return 'taskReview:bulkPR.errors.taskIncomplete';
     default:
       // NO_CHANGES, SECRETS_DETECTED (the server message lists the files and lines), GH_FAILED, MR_FAILED, UNKNOWN, undefined: use the server message
       return null;

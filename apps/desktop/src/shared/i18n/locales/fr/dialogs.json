@@ -65,6 +65,15 @@
     "deleting": "Suppression...",
     "deleteSelected": "Supprimer la sélection"
   },
+  "taskCompletion": {
+    "title": "Cette tâche n’est pas terminée",
+    "noPlan": "Elle n’a pas de plan : rien ne montre que le travail a été fait.",
+    "unfinished": "{{unfinished}} sous-tâches sur {{total}} ne sont pas terminées :",
+    "more": "et {{more}} de plus",
+    "qaMissing": "La QA n’a pas examiné ce travail.",
+    "qaNotApproved": "La dernière revue QA n’a pas approuvé ce travail.",
+    "accept": "Approuver telle quelle"
+  },
   "worktreeCleanup": {
     "title": "Terminer la tâche",
     "hasWorktree": "La tâche <strong>\"{{taskTitle}}\"</strong> a encore un espace de travail isolé (worktree).",

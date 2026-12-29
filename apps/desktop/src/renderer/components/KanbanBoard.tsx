@@ -1161,7 +1161,7 @@ export function KanbanBoard({ tasks, onTaskClick, onNewTaskClick, onRefresh, isR
           isProcessing: false,
           error: undefined
         });
-      } else {
+      } else if (!result.cancelled) {
         // Show error toast for other failures
         toast({
           title: t('common:errors.operationFailed'),

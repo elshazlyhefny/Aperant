@@ -17,6 +17,12 @@ A task that failed before doing any work is not here. It is in the Failed column
 
 The task paused because its account could not be used, for example because the login expired or the account reached its limit. Nothing is wrong with the task. It [continues on its own](task-dependencies.md#tasks-that-continue-on-their-own) once an account is usable again. To continue at once, check the account in Settings > Accounts, then press **Resume** on the card. The pause message is shown in the task's detail view and when you hover over the note on the card.
 
+## Unfinished tasks and tasks without QA
+
+A task becomes Done, or gets a pull request, only when every subtask is completed and QA approved the work. Otherwise a dialog lists what is missing, and **Approve as it is** lets the task through. The approval covers only the gaps it listed: if the task changes later, you are asked again.
+
+Nothing automatic can give that approval. An automatic or bulk pull request is refused, and a task whose work already landed stays where it is until you move it to Done yourself. The code is in `apps/desktop/src/main/ipc-handlers/task/completion-gate.ts`.
+
 ## Creating pull requests in bulk
 
 "Select all" selects both sections. **Create PRs** leaves out the tasks from the stopped section, and the selection bar says how many. To open a pull request for a stopped task anyway, do it from that task's detail view. **Delete** applies to every selected task.

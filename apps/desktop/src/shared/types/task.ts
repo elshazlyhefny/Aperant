@@ -530,6 +530,16 @@ export interface WorktreeCreatePROptions {
   draft?: boolean;
 }
 
+/** zeenha fork: why a task may not be Done or get a pull request yet (completion-gate.ts). */
+export interface TaskCompletionGaps {
+  /** Identifies exactly these gaps; an approval is bound to it. */
+  key: string;
+  unfinishedSubtasks: Array<{ id: string; title: string }>;
+  /** 0 when the task has no plan. */
+  totalSubtasks: number;
+  qa: 'approved' | 'not_approved' | 'missing';
+}
+
 /**
  * zeenha fork: machine-readable reason a PR creation failed, so callers do not
  * have to match on error message text.
@@ -553,6 +563,7 @@ export const WORKTREE_CREATE_PR_ERROR_CODES = [
   'RETRIES_EXHAUSTED',
   'VERIFICATION_MISMATCH',
   'VERIFICATION_UNAVAILABLE',
+  'TASK_INCOMPLETE',
   'UNKNOWN'
 ] as const;
 
