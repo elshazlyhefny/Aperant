@@ -4,7 +4,7 @@ name: Beta Release
 
 # zeenha fork: every job builds the one zeenha commit given as input, so a dry run and
 # the release that follows it build the same code. See RELEASE.md, "Beta release".
-run-name: "Beta ${{ inputs.version }} from ${{ inputs.commit }}${{ inputs.dry_run && ' (dry run)' || '' }}"
+run-name: "Beta ${{ inputs.version }} from ${{ inputs.commit }}${{ inputs.dry_run && ' (dry run)' || '' }}: Linux${{ inputs.include_windows && ', Windows' || '' }}${{ inputs.include_macos && ', macOS' || '' }}"
 
 on:
   workflow_dispatch:
@@ -18,13 +18,19 @@ on:
         required: true
         type: string
       dry_run:
-        description: 'Test build without creating release'
+        description: 'Test build without creating a release. Turn off only to publish'
+        required: false
+        default: true
+        type: boolean
+      # zeenha fork: a run builds Linux only unless these are on. Only Linux has a tested
+      # upgrade and rollback; Windows has no signing account and macOS no test on a real Mac.
+      include_windows:
+        description: 'Also build Windows. Publishing it requires the Azure signing settings'
         required: false
         default: false
         type: boolean
-      # zeenha fork: no macOS build has been verified on a real Mac yet.
       include_macos:
-        description: 'Attach the macOS builds to the release. Leave off until one has been tested on a Mac'
+        description: 'Also build macOS. Do not publish it until a build has been tested on a Mac'
         required: false
         default: false
         type: boolean
@@ -35,7 +41,7 @@ on:
         type: string
 
 jobs:
-  # zeenha fork: Require all Windows signing settings before pushing an official beta tag.
+  # zeenha fork: Require all Windows signing settings before a release that includes Windows.
   signing-preflight:
     runs-on: ubuntu-latest
     permissions:
@@ -47,7 +53,7 @@ jobs:
 
       - name: Check Windows signing configuration
         id: preflight
-        run: node scripts/release-signing-gate.mjs preflight --official ${{ github.event.inputs.dry_run != 'true' }}
+        run: node scripts/release-signing-gate.mjs preflight --official ${{ !inputs.dry_run && inputs.include_windows }}
         env:
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
@@ -128,7 +134,7 @@ jobs:
   # Intel build on Intel runner for native compilation
   build-macos-intel:
     needs: resolve-source
-    if: ${{ inputs.dry_run || inputs.include_macos }}
+    if: ${{ inputs.include_macos }}
     runs-on: macos-15-intel
     outputs:
       notarization_id: ${{ steps.notarize.outputs.notarization-id }}
@@ -180,7 +186,7 @@ jobs:
   # Apple Silicon build on ARM64 runner for native compilation
   build-macos-arm64:
     needs: resolve-source
-    if: ${{ inputs.dry_run || inputs.include_macos }}
+    if: ${{ inputs.include_macos }}
     runs-on: macos-15
     outputs:
       notarization_id: ${{ steps.notarize.outputs.notarization-id }}
@@ -231,6 +237,7 @@ jobs:
 
   build-windows:
     needs: [resolve-source, signing-preflight]
+    if: ${{ inputs.include_windows }}
     runs-on: windows-latest
     permissions:
       id-token: write  # Required for OIDC authentication with Azure
@@ -475,14 +482,14 @@ jobs:
   create-release:
     needs: [resolve-source, signing-preflight, upgrade-rehearsal, finalize-notarization, build-windows, build-linux]
     runs-on: ubuntu-latest
-    # Each result is named, because the macOS jobs are skipped unless include_macos is set.
+    # Each result is named, because the Windows and macOS jobs are skipped unless asked for.
     if: >-
       ${{ !cancelled() && !inputs.dry_run
       && needs.resolve-source.result == 'success'
       && needs.signing-preflight.result == 'success'
       && needs.upgrade-rehearsal.result == 'success'
-      && needs.build-windows.result == 'success'
       && needs.build-linux.result == 'success'
+      && (needs.build-windows.result == 'success' || !inputs.include_windows)
       && (needs.finalize-notarization.result == 'success' || !inputs.include_macos) }}
     permissions:
       contents: write
@@ -550,6 +557,7 @@ jobs:
 
       - name: Rename and validate beta manifests
         env:
+          INCLUDE_WINDOWS: ${{ inputs.include_windows }}
           INCLUDE_MACOS: ${{ inputs.include_macos }}
         run: |
           cd release-assets
@@ -596,7 +604,7 @@ jobs:
             missing_manifests="$missing_manifests beta-mac.yml"
           fi
 
-          if [ ! -f "beta.yml" ]; then
+          if [ "$INCLUDE_WINDOWS" = "true" ] && [ ! -f "beta.yml" ]; then
             missing_manifests="$missing_manifests beta.yml"
           fi
 
@@ -613,15 +621,25 @@ jobs:
           echo ""
           echo "All required beta manifests present:"
           [ "$INCLUDE_MACOS" != "true" ] || echo "  - beta-mac.yml (macOS)"
-          echo "  - beta.yml (Windows)"
+          [ "$INCLUDE_WINDOWS" != "true" ] || echo "  - beta.yml (Windows)"
           echo "  - beta-linux.yml (Linux)"
 
       # zeenha fork: Match the final installer bytes to the signed Windows attestation before publishing.
+      # This step always runs: a release without Windows must not contain an installer at all.
       - name: Verify Windows installers are signed
-        run: >-
-          node release-tools/scripts/release-signing-gate.mjs verify-attestation --assets release-assets
+        run: |
+          if [ "$INCLUDE_WINDOWS" != "true" ]; then
+            if [ -n "$(find release-assets -iname '*.exe' -o -name 'beta.yml')" ]; then
+              echo "::error::Windows files found in a release that does not include Windows."
+              exit 1
+            fi
+            echo "This release has no Windows files."
+            exit 0
+          fi
+          node release-tools/scripts/release-signing-gate.mjs verify-attestation --assets release-assets \
           --attestation dist/windows-builds/windows-signature-attestation.json --require-signed
         env:
+          INCLUDE_WINDOWS: ${{ inputs.include_windows }}
           WINDOWS_SIGNING_PUBLISHER: ${{ vars.WINDOWS_SIGNING_PUBLISHER }}
 
       - name: Generate checksums
@@ -656,7 +674,9 @@ jobs:
             ### Before you install
             - This build does not update itself. Download each new version from this page.
             - Close the app and back up its data folder first. On Linux that is `~/.config/aperant`.
-            - ${{ inputs.include_macos && 'macOS builds are attached.' || 'macOS is not supported in this release.' }}
+            - Upgrade and rollback were tested on Linux with the AppImage only. The deb and Flatpak packages were built and checked, but not upgraded.
+            - Windows: ${{ inputs.include_windows && 'signed installer attached.' || 'not included in this release.' }}
+            - macOS: ${{ inputs.include_macos && 'builds attached.' || 'not included in this release.' }}
 
             Report issues at https://github.com/${{ github.repository }}/issues
           files: release-assets/*
@@ -668,7 +688,13 @@ jobs:
   dry-run-summary:
     needs: [resolve-source, upgrade-rehearsal, finalize-notarization, build-windows, build-linux]
     runs-on: ubuntu-latest
-    if: ${{ inputs.dry_run }}
+    if: >-
+      ${{ !cancelled() && inputs.dry_run
+      && needs.resolve-source.result == 'success'
+      && needs.upgrade-rehearsal.result == 'success'
+      && needs.build-linux.result == 'success'
+      && (needs.build-windows.result == 'success' || !inputs.include_windows)
+      && (needs.finalize-notarization.result == 'success' || !inputs.include_macos) }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -703,6 +729,7 @@ jobs:
 
       # Merge macOS manifests (same logic as real release)
       - name: Merge macOS manifests
+        if: ${{ inputs.include_macos }}
         uses: ./.github/actions/merge-macos-manifests
         with:
           dist-path: dist
@@ -710,20 +737,23 @@ jobs:
           copy-other-manifests: 'true'
 
       - name: Validate and rename beta manifests
+        env:
+          INCLUDE_WINDOWS: ${{ inputs.include_windows }}
+          INCLUDE_MACOS: ${{ inputs.include_macos }}
         run: |
           cd release-assets
 
           # Rename latest*.yml to beta*.yml
-          [ -f "latest.yml" ] && mv latest.yml beta.yml
-          [ -f "latest-mac.yml" ] && mv latest-mac.yml beta-mac.yml
-          [ -f "latest-linux.yml" ] && mv latest-linux.yml beta-linux.yml
-          [ -f "latest-linux-arm64.yml" ] && mv latest-linux-arm64.yml beta-linux-arm64.yml
+          [ ! -f "latest.yml" ] || mv latest.yml beta.yml
+          [ ! -f "latest-mac.yml" ] || mv latest-mac.yml beta-mac.yml
+          [ ! -f "latest-linux.yml" ] || mv latest-linux.yml beta-linux.yml
+          [ ! -f "latest-linux-arm64.yml" ] || mv latest-linux-arm64.yml beta-linux-arm64.yml
 
           # Validate required manifests
           missing=""
-          [ ! -f "beta-mac.yml" ] && missing="$missing beta-mac.yml"
-          [ ! -f "beta.yml" ] && missing="$missing beta.yml"
-          [ ! -f "beta-linux.yml" ] && missing="$missing beta-linux.yml"
+          if [ "$INCLUDE_MACOS" = "true" ] && [ ! -f "beta-mac.yml" ]; then missing="$missing beta-mac.yml"; fi
+          if [ "$INCLUDE_WINDOWS" = "true" ] && [ ! -f "beta.yml" ]; then missing="$missing beta.yml"; fi
+          if [ ! -f "beta-linux.yml" ]; then missing="$missing beta-linux.yml"; fi
 
           if [ -n "$missing" ]; then
             echo "::warning::DRY RUN: Missing required beta manifests:$missing"
@@ -731,10 +761,8 @@ jobs:
           else
             echo "MANIFEST_STATUS=PASSED" >> $GITHUB_ENV
 
-            # Show merged manifest content for verification
-            echo ""
-            echo "=== beta-mac.yml content (should have both architectures) ==="
-            cat beta-mac.yml
+            # Show the manifests for verification (beta-mac.yml should have both architectures)
+            tail -n +1 beta*.yml
           fi
 
       - name: Dry run summary
@@ -754,19 +782,18 @@ jobs:
           echo "### Update Manifests (Required for Auto-Update)" >> $GITHUB_STEP_SUMMARY
           if [ "$MANIFEST_STATUS" = "PASSED" ]; then
             echo "All required beta manifests present:" >> $GITHUB_STEP_SUMMARY
-            echo "- beta-mac.yml (macOS)" >> $GITHUB_STEP_SUMMARY
-            echo "- beta.yml (Windows)" >> $GITHUB_STEP_SUMMARY
-            echo "- beta-linux.yml (Linux)" >> $GITHUB_STEP_SUMMARY
+            (cd release-assets && printf -- '- %s\n' beta*.yml) >> $GITHUB_STEP_SUMMARY
           else
             echo "**WARNING: Missing required manifests! Auto-update will fail.**" >> $GITHUB_STEP_SUMMARY
             echo "Check build logs for details." >> $GITHUB_STEP_SUMMARY
           fi
           echo "" >> $GITHUB_STEP_SUMMARY
 
-          echo "To create a real release, run this workflow again with the same commit and version, and dry_run unchecked." >> $GITHUB_STEP_SUMMARY
+          echo "To create a real release, run this workflow again with the same commit, version and platforms, and dry_run unchecked." >> $GITHUB_STEP_SUMMARY
 
       # zeenha fork: Report Windows signing status without requiring signatures for build-only artifacts.
       - name: Report Windows installer signing status
+        if: ${{ inputs.include_windows }}
         continue-on-error: true
         run: >-
           node release-tools/scripts/release-signing-gate.mjs verify-attestation --assets release-assets

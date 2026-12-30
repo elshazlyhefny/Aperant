@@ -118,20 +118,54 @@ test('every job that builds, tests or publishes the app uses the resolved commit
   assert.match(jobs['upgrade-rehearsal'], /COMMIT: \$\{\{ needs\.resolve-source\.outputs\.commit \}\}/);
 });
 
-test('packaging never publishes, and a release waits for the rehearsal and both supported builds', () => {
+test('packaging never publishes, and a release waits for the rehearsal and the Linux build', () => {
   const packaging = workflow.match(/npm run package:.*/g);
   assert.equal(packaging.length, 4);
   for (const line of packaging) assert.match(line, /--publish never/);
   assert.match(jobs['create-release'], /!inputs\.dry_run/);
-  for (const need of ['resolve-source', 'signing-preflight', 'upgrade-rehearsal', 'build-windows', 'build-linux']) {
+  assert.match(workflow, /dry_run:\n(?:.*\n){2}\s+default: true/);
+  for (const need of ['resolve-source', 'signing-preflight', 'upgrade-rehearsal', 'build-linux']) {
     assert.match(jobs['create-release'], new RegExp(`needs\\.${need}\\.result == 'success'`));
   }
   assert.deepEqual(Object.keys(jobs).filter((name) => /git push|action-gh-release/.test(jobs[name])), ['create-release']);
 });
 
-test('macOS builds are left out of a release unless include_macos is set', () => {
-  assert.match(workflow, /include_macos:\n(?:.*\n){2}\s+default: false/);
-  for (const name of ['build-macos-intel', 'build-macos-arm64']) {
-    assert.match(jobs[name], /if: \$\{\{ inputs\.dry_run \|\| inputs\.include_macos \}\}/);
+test('a run covers Linux only unless Windows or macOS is asked for, dry run or not', () => {
+  for (const [input, names] of [['include_windows', ['build-windows']], ['include_macos', ['build-macos-intel', 'build-macos-arm64']]]) {
+    assert.match(workflow, new RegExp(`${input}:\\n(?:.*\\n){2}\\s+default: false`));
+    for (const name of names) assert.match(jobs[name], new RegExp(`^    if: \\$\\{\\{ inputs\\.${input} \\}\\}$`, 'm'), name);
   }
+  assert.doesNotMatch(jobs['build-linux'], /^ {4}if:/m);
+  // Skipped is fine only for a platform nobody asked for; a failed build always blocks.
+  for (const name of ['create-release', 'dry-run-summary']) {
+    assert.match(jobs[name], /&& \(needs\.build-windows\.result == 'success' \|\| !inputs\.include_windows\)/);
+    assert.match(jobs[name], /&& \(needs\.finalize-notarization\.result == 'success' \|\| !inputs\.include_macos\)/);
+  }
+});
+
+// Run the real publish-side shell steps on fixture files.
+function runStep(stepName, files, env) {
+  const cwd = mkdtempSync(join(root, 'step-'));
+  mkdirSync(join(cwd, 'release-assets'));
+  for (const name of files) writeFileSync(join(cwd, 'release-assets', name), name);
+  const step = jobs['create-release'].split(/^ {6}- /m).find((text) => text.startsWith(`name: ${stepName}\n`));
+  const body = /^ {8}run: \|\n((?: {10}.*\n|\n)+)/m.exec(step)[1].replace(/^ {10}/gm, '');
+  return spawnSync('bash', ['-eo', 'pipefail', '-c', body], { cwd, encoding: 'utf8', env: { PATH: process.env.PATH, ...env } });
+}
+
+const linuxOnly = { INCLUDE_WINDOWS: 'false', INCLUDE_MACOS: 'false' };
+
+test('a Linux-only release needs only the Linux manifest and refuses Windows files', () => {
+  const manifests = 'Rename and validate beta manifests';
+  assert.equal(runStep(manifests, ['latest-linux.yml'], linuxOnly).status, 0);
+  assert.equal(runStep(manifests, [], linuxOnly).status, 1);
+  assert.match(runStep(manifests, ['latest-linux.yml'], { ...linuxOnly, INCLUDE_WINDOWS: 'true' }).stdout, /Missing required beta manifests: beta\.yml/);
+
+  const signing = 'Verify Windows installers are signed';
+  assert.equal(runStep(signing, ['app.AppImage', 'beta-linux.yml'], linuxOnly).status, 0);
+  for (const name of ['Setup.exe', 'SETUP.EXE', 'beta.yml']) {
+    assert.equal(runStep(signing, ['app.AppImage', name], linuxOnly).status, 1, name);
+  }
+  // With Windows on, the signature check runs; here its tool is absent, so it must fail.
+  assert.notEqual(runStep(signing, ['Setup.exe'], { ...linuxOnly, INCLUDE_WINDOWS: 'true' }).status, 0);
 });

@@ -59,23 +59,25 @@ Running from an extracted ZIP is not an NSIS installation test. Launching the ap
 The **Beta Release** workflow builds one commit of `zeenha`, chosen by its full SHA. It never builds `develop`, which is a frozen copy of upstream.
 
 1. Pick a commit on `zeenha` whose CI passed, and copy its full SHA.
-2. Run the workflow from the `zeenha` branch with that `commit`, a `version` and `dry_run` on. Nothing is tagged or published.
+2. Run the workflow from the `zeenha` branch with that `commit`, a `version` and `dry_run` on. Nothing is tagged or published. It builds **Linux only** unless you turn on `include_windows` or `include_macos`.
 3. Read the results. The **Rehearse upgrade and rollback (Linux)** job must pass.
-4. To publish, run it again with the **same** `commit` and `version` and `dry_run` off. The run title shows both, so compare them.
+4. To publish, run it again with the **same** `commit`, `version` and platforms, and `dry_run` off. The run title shows them, so compare the two.
 
 | Check | What it refuses |
 | --- | --- |
 | Commit | A branch name, a short SHA, a commit that is not on `zeenha`, or one older than `upgrade_from` |
 | Version | Anything not higher than the version at that commit and at `upgrade_from`, or already tagged |
 | Branch | Publishing from any branch except `zeenha` |
-| Windows signing | Publishing without the Azure signing settings |
-| macOS | macOS files are left out of a release unless `include_macos` is on |
+| Windows | Publishing with `include_windows` on but without the Azure signing settings, or Windows files in a release with it off |
+| macOS | Nothing: `include_macos` is off by default, and the rule below is yours to keep |
 
 The tag is pushed only after every required build and the rehearsal pass.
 
 **Versions.** The installed `2.8.0-beta.6.zeenha.78` is higher than `2.8.0-beta.6` and lower than `2.8.0-beta.7`, so the first release must be `2.8.0-beta.7` or higher. `scripts/zeenha-release.sh` counts up from the version in `apps/desktop/package.json`. After publishing `2.8.0-beta.7`, set that to `2.8.0-beta.7.zeenha.0`, or the next local build (`2.8.0-beta.6.zeenha.79`) will be lower than the release.
 
-**macOS is not approved.** Leave `include_macos` off until someone has installed a dry-run DMG on a real Mac, opened it, run a task and confirmed the result. An automated build or launch check is not enough.
+**The first release is Linux only.** Only the AppImage has a tested upgrade and rollback; the deb and Flatpak packages are built and checked, not upgraded. Windows waits for an Azure signing account.
+
+**macOS is not approved.** Do not publish with `include_macos` on until someone has installed a DMG from a dry run with `include_macos` on a real Mac, opened it, run a task and confirmed the result. An automated build or launch check is not enough.
 
 **Automatic updates stay off** (`UPDATES_DISABLED`). Nobody receives a release unless they download it.
 

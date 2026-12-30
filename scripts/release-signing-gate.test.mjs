@@ -309,6 +309,11 @@ for (const [workflow, publishStep] of [['release', 'Create Release'], ['beta-rel
   });
 }
 
+test('a beta release that includes Windows requires every signing setting', () => {
+  const { jobs } = readWorkflow('beta-release');
+  assert.match(jobs.get('signing-preflight'), /preflight --official \$\{\{ !inputs\.dry_run && inputs\.include_windows \}\}$/m);
+});
+
 test('beta tag creation depends on signing preflight', () => {
   const { jobs } = readWorkflow('beta-release');
   const tagging = [...jobs].filter(([, job]) => /\bgit push\b[^\n]*tags/.test(job));
