@@ -73,7 +73,7 @@ The **Beta Release** workflow builds one commit of `zeenha`, chosen by its full 
 
 The tag is pushed only after every required build and the rehearsal pass.
 
-**Versions.** The installed `2.8.0-beta.6.zeenha.78` is higher than `2.8.0-beta.6` and lower than `2.8.0-beta.7`, so the first release must be `2.8.0-beta.7` or higher. `scripts/zeenha-release.sh` counts up from the version in `apps/desktop/package.json`. After publishing `2.8.0-beta.7`, set that to `2.8.0-beta.7.zeenha.0`, or the next local build (`2.8.0-beta.6.zeenha.79`) will be lower than the release.
+**Versions.** `scripts/zeenha-release.sh` counts up from the version in `apps/desktop/package.json`. After publishing a beta, set that to the released version plus `.zeenha.0`, or the next local build will be lower than the release. `2.8.0-beta.7` is published, so it is now `2.8.0-beta.7.zeenha.0`: the next local build is `2.8.0-beta.7.zeenha.1`, and the next release must be `2.8.0-beta.8` or higher.
 
 **The first release is Linux only.** Only the AppImage has a tested upgrade and rollback; the deb and Flatpak packages are built and checked, not upgraded. Windows waits for an Azure signing account.
 

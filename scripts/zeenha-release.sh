@@ -110,14 +110,15 @@ install_appimage() {
   log "Installed $(installed_version "$INSTALL_DIR")"
 }
 
-# Matches only this script's own zeenha.N AppImages and orders them by N, so
-# nothing else in dist is ever deleted.
+# Matches only this script's own zeenha.N AppImages, so nothing else in dist is
+# ever deleted. Orders them by the whole version, because N restarts after each
+# published beta: beta.7.zeenha.1 is newer than beta.6.zeenha.78.
 prune_old_builds() {
   local file
   for file in "$DESKTOP_DIR"/dist/Aperant-*.AppImage; do
-    [[ "$file" =~ \.zeenha\.([0-9]+)-linux-x86_64\.AppImage$ ]] || continue
-    printf '%d\t%s\n' "${BASH_REMATCH[1]}" "$file"
-  done | sort -n | head -n "-$KEEP_BUILDS" | cut -f2- | while IFS= read -r file; do
+    [[ "$file" =~ /Aperant-([^/]+\.zeenha\.[0-9]+)-linux-x86_64\.AppImage$ ]] || continue
+    printf '%s\t%s\n' "${BASH_REMATCH[1]}" "$file"
+  done | sort -V | head -n "-$KEEP_BUILDS" | cut -f2- | while IFS= read -r file; do
     log "Deleting old build $(basename "$file")"
     rm -f -- "$file"
   done
